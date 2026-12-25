@@ -3,7 +3,9 @@
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <numeric>
 #include <ostream>
 
 namespace fd3 {
@@ -74,7 +76,7 @@ struct Bank {
     int slot[256];
     int resident[256];
     uint64_t age[256]{};
-    uint64_t calls=0, hits=0;
+    uint64_t calls=0, hits=0, warm_calls=0, split_calls=0;
     Bank() {
         std::fill_n(slot,256,-1);
         std::fill_n(resident,256,-1);
@@ -84,7 +86,8 @@ constexpr size_t workspace = 2048 + 512*8 + 2048*8;
 } // namespace
 
 size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
-    if (cpu_layers<0 || cpu_layers>40 || slots<0 || slots>256 || (cpu_layers<40 && slots<8))
+    if (cpu_layers<0 || cpu_layers>40 || slots<0 || slots>256 || (cpu_layers<40 && slots<8) ||
+        (cpu_layers==40 && (slots>24 || (slots && FD3_HOST_Q3_PERCENT))))
         throw std::invalid_argument("invalid CPU prefix or expert capacity");
     for (int i=0; i<40; ++i)
         for (auto part : {"gate","up","down"}) {
@@ -93,11 +96,13 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
             if (model[name].type!=12 || model[name].bytes!=256*projection)
                 throw std::invalid_argument("hybrid experts require Q4_K: "+name);
         }
-    return cpu_layers==40 ? 0 : (40-cpu_layers)*slots*stride + workspace*sizeof(float);
+    return slots ? (cpu_layers==40 ? 40 : 40-cpu_layers)*slots*stride + workspace*sizeof(float) : 0;
 }
 
 struct Experts::Impl {
     int cpu, capacity;
+    bool hot, frozen=false;
+    double freeze_ms=0;
     Bank banks[40];
     gpu::Device<Byte> cache;
     gpu::Device<float> work;
@@ -105,8 +110,9 @@ struct Experts::Impl {
     cudaStream_t stream = nullptr;
 
     Impl(const Model& model, int cpu_layers, int slots) :
-        cpu(cpu_layers), capacity(slots), cache((40-cpu)*capacity*stride),
-        work(cpu<40 ? workspace : 0), stage(cpu<40 ? 8*stride : 0) {
+        cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0),
+        cache((hot ? 40 : 40-cpu)*capacity*stride),
+        work(capacity ? workspace : 0), stage(hot ? 9*2048*sizeof(float) : cpu<40 ? 8*stride : 0) {
         for (int i=0; i<40; ++i) {
             int k=0;
             for (auto part : {"gate","up","down"})
@@ -114,12 +120,73 @@ struct Experts::Impl {
                     std::to_string(i)+".mlp.experts."+part+"_proj.weight"].data;
             if (i<cpu) banks[i].packed=Experts::prepare(banks[i].weights);
         }
-        if (cpu<40) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+        if (capacity) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     }
     ~Impl() {
         if (stream) {
             cudaStreamSynchronize(stream);
             cudaStreamDestroy(stream);
+        }
+    }
+
+    // One calibration request, no online replacement or speculative routing.
+    void freeze() {
+        if (!hot || frozen || !banks[39].calls) return;
+        auto start=std::chrono::steady_clock::now();
+        for (int layer=0; layer<40; ++layer) {
+            Bank& b=banks[layer];
+            b.warm_calls=b.calls;
+            std::iota(b.resident,b.resident+256,0);
+            std::partial_sort(b.resident,b.resident+capacity,b.resident+256,[&](int a,int c) {
+                return b.age[a]==b.age[c] ? a<c : b.age[a]>b.age[c];
+            });
+            for (int k=0; k<capacity; ++k) {
+                int id=b.resident[k];
+                b.slot[id]=k;
+                Byte* dest=cache.get()+size_t(layer*capacity+k)*stride;
+                for (int p=0; p<3; ++p)
+                    check(cudaMemcpyAsync(dest+p*projection,b.weights[p]+id*projection,
+                                          projection,cudaMemcpyHostToDevice,stream));
+            }
+        }
+        check(cudaStreamSynchronize(stream));
+        frozen=true;
+        freeze_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
+
+    void split(int layer, const float* input, const int* ids, const float* probs, float* residual) {
+        Bank& b=banks[layer];
+        Selection selection{};
+        int count=0;
+        unsigned mask=0;
+        for (int j=0; j<8; ++j) {
+            int slot=b.slot[ids[j]];
+            if (slot<0) continue;
+            mask |= 1u<<j;
+            selection.slots[count]=slot;
+            selection.probs[count++]=1.f; // merge once in router order
+        }
+        if (!count) return Experts::host(b.weights,nullptr,input,ids,probs,residual);
+        b.hits+=count;
+        ++b.split_calls;
+        const Byte* bank=cache.get()+size_t(layer)*capacity*stride;
+        float* x=work.get();
+        float* mid=x+2048;
+        float* y=mid+8*512;
+        float* pinned=reinterpret_cast<float*>(stage.ptr);
+        std::memcpy(pinned,input,2048*sizeof(float));
+        check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,stream));
+        gated<<<dim3(128,count),128,0,stream>>>(bank,selection,x,mid);
+        down<<<dim3(512,count),128,0,stream>>>(bank,selection,mid,y);
+        check(cudaGetLastError());
+        check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
+        alignas(64) float outputs[8*2048];
+        if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
+        check(cudaStreamSynchronize(stream));
+        int rank=0;
+        for (int j=0; j<8; ++j) {
+            const float* row=(mask&(1u<<j)) ? pinned+(++rank)*2048 : outputs+j*2048;
+            for (int k=0; k<2048; ++k) residual[k]+=probs[j]*row[k];
         }
     }
 
@@ -186,12 +253,31 @@ Experts::Experts(const Model& model, int cpu_layers, int slots) {
 }
 Experts::~Experts() = default;
 
+void Experts::freeze_hot() { impl_->freeze(); }
+
+void Experts::batch(int layer, int count, const float* inputs, const int* ids,
+                    const float* probs, float* residuals) {
+    if (layer<0 || layer>=40 || count<0) throw std::out_of_range("expert batch");
+    for (size_t j=0; j<size_t(count)*8; ++j)
+        if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
+    if (layer>=impl_->cpu || FD3_HOST_Q3_PERCENT) {
+        for (int i=0;i<count;++i)
+            add(layer,inputs+i*2048,ids+i*8,probs+i*8,residuals+i*2048);
+        return;
+    }
+    if (count) host_batch(impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
+}
+
 void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual) {
     if (layer<0 || layer>=40) throw std::out_of_range("expert layer");
     for (int j=0; j<8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     auto& b=impl_->banks[layer];
     ++b.calls;
+    if (impl_->hot) {
+        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual);
+        for (int j=0; j<8; ++j) ++b.age[ids[j]];
+    }
     if (layer<impl_->cpu) host(b.weights,b.packed.get(),input,ids,probs,residual);
     else impl_->execute(layer,input,ids,probs,residual);
 }
@@ -203,10 +289,20 @@ void Experts::report(std::ostream& out) const {
 #else
        <<" activation_bits=15\n";
 #endif
+    if (impl_->hot)
+        out<<"expert_hot frozen="<<impl_->frozen<<" freeze_ms="<<impl_->freeze_ms<<'\n';
     for (int i=0;i<40;++i) {
         auto& b=impl_->banks[i];
         out<<"expert layer="<<i<<" calls="<<b.calls;
-        if (i<impl_->cpu) out<<" device=cpu";
+        if (impl_->hot) {
+            out<<" device=split slots="<<impl_->capacity<<" hits="<<b.hits
+               <<" calibrated_calls="<<(impl_->frozen ? b.calls-b.warm_calls : 0)
+               <<" split_calls="<<b.split_calls<<" upload_bytes="<<(impl_->frozen ? impl_->capacity*stride : 0);
+            if (impl_->frozen) {
+                out<<" hot_ids=";
+                for (int j=0; j<impl_->capacity; ++j) out<<(j ? "," : "")<<b.resident[j];
+            }
+        } else if (i<impl_->cpu) out<<" device=cpu";
         else out<<" device=cuda slots="<<impl_->capacity<<" hits="<<b.hits
                 <<" upload_bytes="<<(8*b.calls-b.hits)*stride;
         out<<'\n';

@@ -1,5 +1,7 @@
 #include "experts.hpp"
 #include <cmath>
+#include <algorithm>
+#include <numeric>
 #include "expert_quant.hpp"
 
 namespace fd3 {
@@ -41,15 +43,17 @@ inline float dot(const Byte* p, const Block<use_int8>* x) {
 
 template<bool use_vnni>
 void run(const Byte* const* weights, const Byte* bank, const float* input, const int* ids,
-         const float* probs, float* residual) {
+         const float* probs, float* residual, unsigned mask=0, float* split=nullptr) {
     Block<use_int8> x[8], packed[8][2];
     for (int i=0; i<8; ++i) pack(x[i], input+i*256);
-    alignas(64) float outputs[8][2048], mid[8][512];
+    alignas(64) float outputs[8*2048], mid[8][512];
+    auto out = split ? split : outputs;
     #pragma omp parallel num_threads(8)
     {
         #pragma omp for schedule(dynamic,1)
         for (int k=0; k<8*8; ++k) {
             int e=k/8, start=k%8*64;
+            if (mask & (1u<<e)) continue;
             dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
                 for (int j=start; j<start+64; ++j) {
                     size_t pos=j*8*(q ? 112 : 144);
@@ -59,19 +63,21 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
             });
         }
         #pragma omp for schedule(static)
-        for (int k=0; k<16; ++k) pack(packed[k/2][k%2],mid[k/2]+(k%2)*256);
+        for (int k=0; k<16; ++k) if (!(mask & (1u<<(k/2)))) pack(packed[k/2][k%2],mid[k/2]+(k%2)*256);
         #pragma omp for schedule(dynamic,1)
         for (int k=0; k<8*32; ++k) {
             int e=k/32, start=k%32*64;
+            if (mask & (1u<<e)) continue;
             dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
                 for (int j=start; j<start+64; ++j)
-                    outputs[e][j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
+                    out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
             });
         }
     }
+    if (split) return;
     for (int k=0; k<8; ++k)
         for (int j=0; j<2048; ++j)
-            residual[j] += probs[k]*outputs[k][j];
+            residual[j] += probs[k]*outputs[k*2048+j];
 }
 } // namespace
 
@@ -94,5 +100,72 @@ void Experts::host(const Byte* const* weights, const Byte* bank, const float* in
         return run<true>(weights,bank,input,ids,probs,residual);
 #endif
     run<false>(weights,bank,input,ids,probs,residual);
+}
+void Experts::host_split(const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
+#if defined(__GNUC__) && __GNUC__ >= 12
+    if (__builtin_cpu_supports("avxvnni"))
+        return run<true>(w,nullptr,x,ids,nullptr,nullptr,mask,out);
+#endif
+    run<false>(w,nullptr,x,ids,nullptr,nullptr,mask,out);
+}
+
+// Group token/rank pairs by expert. Each weight tile stays hot across all
+// its tokens. Scatter into rank order before doing the original reduction.
+void Experts::host_batch(const Byte* const* w,int n,const float* input,const int* ids,
+                         const float* probs,float* residual) {
+    const int pairs=n*8;
+    std::vector<int> order(pairs), boundaries{0};
+    std::iota(order.begin(),order.end(),0);
+    std::sort(order.begin(),order.end(),[&](int a,int b){ return ids[a]<ids[b]; });
+    for (int i=1;i<pairs;++i)
+        if (ids[order[i]]!=ids[order[i-1]]) boundaries.push_back(i);
+    const int groups=int(boundaries.size());
+    boundaries.push_back(pairs);
+    auto x=std::make_unique_for_overwrite<Block<use_int8>[]>(pairs*3);
+    auto mid=std::make_unique_for_overwrite<float[]>(pairs*512);
+    auto out=std::make_unique_for_overwrite<float[]>(pairs*2048);
+    auto packed=x.get()+pairs;
+    auto compute=[&]<bool v>() {
+        #pragma omp parallel num_threads(8)
+        {
+            #pragma omp for schedule(static)
+            for (int i=0;i<pairs;++i) pack(x[i],input+i*256);
+            #pragma omp for schedule(dynamic,1)
+            for (int k=0;k<groups*8;++k) {
+                int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
+                size_t offset=ids[order[a]]*blocks_per_matrix*144;
+                for (int j=start;j<start+64;++j) {
+                    size_t p=offset+j*8*144;
+                    for (int t=a;t<b;++t) {
+                        int r=order[t];
+                        auto in=x.get()+(r/8)*8;
+                        float g=dot<v,8,false>(w[0]+p,in);
+                        mid[r*512+j]=(g/(1.f+std::exp(-g)))*dot<v,8,false>(w[1]+p,in);
+                    }
+                }
+            }
+            #pragma omp for schedule(static)
+            for (int i=0;i<pairs*2;++i) pack(packed[i],mid.get()+i*256);
+            #pragma omp for schedule(dynamic,1)
+            for (int k=0;k<groups*32;++k) {
+                int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
+                auto down=w[2]+ids[order[a]]*blocks_per_matrix*144;
+                for (int j=start;j<start+64;++j)
+                    for (int t=a;t<b;++t) {
+                        int r=order[t];
+                        out[r*2048+j]=dot<v,2,false>(down+j*2*144,packed+r*2);
+                    }
+            }
+            #pragma omp for schedule(static)
+            for (int i=0;i<n;++i)
+                for (int r=i*8;r<i*8+8;++r)
+                    for (int j=0;j<2048;++j)
+                        residual[i*2048+j]+=probs[r]*out[r*2048+j];
+        }
+    };
+#if defined(__GNUC__) && __GNUC__ >= 12
+    if (__builtin_cpu_supports("avxvnni")) return compute.template operator()<true>();
+#endif
+    compute.template operator()<false>();
 }
 } // namespace fd3

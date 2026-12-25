@@ -10,12 +10,19 @@ public:
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
     void add(int layer, const float* input, const int* ids, const float* probs, float* residual);
+    void freeze_hot();
+    void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
+               float* residuals);
     void report(std::ostream&) const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     static std::unique_ptr<unsigned char[]> prepare(const unsigned char* const*);
+    static void host_batch(const unsigned char* const* weights, int count, const float* inputs,
+                           const int* ids, const float* probs, float* residuals);
+    static void host_split(const unsigned char* const* weights, const float* input, const int* ids,
+                           unsigned mask, float* outputs);
     static void host(const unsigned char* const* weights, const unsigned char* bank, const float* input,
                      const int* ids, const float* probs, float* residual);
 };
