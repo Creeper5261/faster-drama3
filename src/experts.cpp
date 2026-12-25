@@ -57,9 +57,8 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
     auto out = split ? split : outputs;
     int active[8], count=0;
     for (int i=0;i<8;++i) if (!(mask & (1u<<i))) active[count++]=i;
-    // Smaller gate tiles keep all workers occupied on sparse misses.
-    int tile=count<5 ? 32 : 64;
-    int chunks=512/tile;
+    // Constant tile sizes keep rank lookup out of integer division.
+    constexpr int tile=32, chunks=512/tile;
     #pragma omp parallel num_threads(8)
     {
         #pragma omp for schedule(dynamic,1)
@@ -79,10 +78,10 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
             pack(packed[e][k%2],mid[e]+(k%2)*256);
         }
         #pragma omp for schedule(dynamic,1)
-        for (int k=0; k<count*32; ++k) {
-            int e=active[k/32], start=k%32*64;
+        for (int k=0; k<count*16; ++k) {
+            int e=active[k/16], start=k%16*128;
             dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
-                for (int j=start; j<start+64; ++j)
+                for (int j=start; j<start+128; ++j)
                     out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
             });
         }
