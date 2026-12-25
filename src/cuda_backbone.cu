@@ -357,8 +357,8 @@ struct CudaBackbone::Impl {
     int cap, position=0;
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
-    Impl(const Model& m,int n,int prefix,int slots)
-        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots),
+    Impl(const Model& m,int n,int prefix,int slots,bool adaptive)
+        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
@@ -452,8 +452,8 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     return (size_t(1680)<<20)+sizeof(float)*(30*(4096*128+4*8192)+
         n*20*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
 }
-CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots)
-    : impl_(std::make_unique<Impl>(m,n,cpu,slots)) { reset(nullptr); }
+CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive)
+    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive)) { reset(nullptr); }
 CudaBackbone::~CudaBackbone()=default;
 void CudaBackbone::reset(std::ostream* trace) {
     auto& b=*impl_;

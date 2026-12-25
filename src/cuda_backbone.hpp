@@ -5,7 +5,7 @@ namespace fd3 {
 class CudaBackbone {
 public:
     static size_t budget(const Model&, size_t positions);
-    CudaBackbone(const Model&, size_t positions, int cpu_layers, int slots);
+    CudaBackbone(const Model&, size_t positions, int cpu_layers, int slots, bool adaptive);
     ~CudaBackbone();
     void reset(std::ostream*);
     void save_prefix();

@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "hot_layout.hpp"
 #include "cuda_common.cuh"
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -118,7 +119,9 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
 
 struct Experts::Impl {
     int cpu, capacity;
-    bool hot, frozen=false;
+    bool hot, adaptive, frozen=false;
+    HotOffsets offsets{};
+    int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
     int uploaded=0;
     Bank banks[40];
@@ -127,8 +130,8 @@ struct Experts::Impl {
     Pinned stage;
     cudaStream_t stream = nullptr;
 
-    Impl(const Model& model, int cpu_layers, int slots) :
-        cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0),
+    Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots) :
+        cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0), adaptive(dynamic_slots),
         cache((hot ? 40 : 40-cpu)*capacity*stride),
         work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0) {
         for (int i=0; i<40; ++i) {
@@ -138,6 +141,7 @@ struct Experts::Impl {
                     std::to_string(i)+".mlp.experts."+part+"_proj.weight"].data;
             if (i<cpu) banks[i].packed=Experts::prepare(banks[i].weights);
         }
+        for (int i=0;i<=40;++i) offsets[i]=i*capacity;
         if (capacity) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     }
     ~Impl() {
@@ -152,17 +156,20 @@ struct Experts::Impl {
     void stage_until(int end) {
         if (uploaded>=end) return;
         auto start=std::chrono::steady_clock::now();
+        if (adaptive && !uploaded)
+            offsets=hot_offsets(capacity,[&](int i,int j){ return banks[i].age[j]; });
         for (;uploaded<end; ++uploaded) {
             int layer=uploaded;
             Bank& b=banks[layer];
+            int count=slots_in(layer);
             std::iota(b.resident,b.resident+256,0);
-            std::partial_sort(b.resident,b.resident+capacity,b.resident+256,[&](int a,int c) {
+            std::partial_sort(b.resident,b.resident+count,b.resident+256,[&](int a,int c) {
                 return b.age[a]==b.age[c] ? a<c : b.age[a]>b.age[c];
             });
-            for (int k=0; k<capacity; ++k) {
+            for (int k=0; k<count; ++k) {
                 int id=b.resident[k];
                 b.slot[id]=k;
-                Byte* dest=cache.get()+size_t(layer*capacity+k)*stride;
+                Byte* dest=cache.get()+size_t(offsets[layer]+k)*stride;
                 for (int p=0; p<3; ++p)
                     check(cudaMemcpyAsync(dest+p*projection,b.weights[p]+id*projection,
                                           projection,cudaMemcpyHostToDevice,stream));
@@ -195,7 +202,7 @@ struct Experts::Impl {
         float* mid=reinterpret_cast<float*>(routes+count);
         float* device_out=mid+512*count;
         float* results=reinterpret_cast<float*>(pairs+count);
-        const Byte* bank=cache.get()+size_t(layer)*capacity*stride;
+        const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
         check(cudaMemcpyAsync(routes,pairs,sizeof(Pair)*count,cudaMemcpyHostToDevice,stream));
         gated<<<dim3(128,count),128,0,stream>>>(bank,routes,device_inputs,mid);
         down<<<dim3(512,count),128,0,stream>>>(bank,routes,mid,device_out);
@@ -234,7 +241,7 @@ struct Experts::Impl {
         cudaStream_t queue=upstream ? upstream : stream;
         b.hits+=count;
         ++b.split_calls;
-        const Byte* bank=cache.get()+size_t(layer)*capacity*stride;
+        const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
         float* x=work.get();
         float* mid=x+2048;
         float* y=mid+8*512;
@@ -311,13 +318,13 @@ struct Experts::Impl {
     }
 };
 
-Experts::Experts(const Model& model, int cpu_layers, int slots) {
+Experts::Experts(const Model& model, int cpu_layers, int slots, bool adaptive) {
     budget(model,cpu_layers,slots);
     // The immutable GGUF remains live. Budget the additional CPU bank
     // against memory available *after* any model preload.
     const size_t bytes = size_t(cpu_layers)*256*FD3_HOST_Q3_PERCENT/100*3*4096*112;
     if (bytes) require_host_memory(bytes,"CPU expert repack");
-    impl_=std::make_unique<Impl>(model,cpu_layers,slots);
+    impl_=std::make_unique<Impl>(model,cpu_layers,slots,adaptive);
 }
 Experts::~Experts() = default;
 
@@ -348,7 +355,7 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
         if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream);
-        if (layer>=impl_->uploaded)
+        if (layer>=impl_->uploaded && (!impl_->adaptive || !impl_->uploaded))
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
         if (layer==39 && b.calls>=32 && impl_->uploaded<40)
             impl_->stage_until(impl_->uploaded+1);
@@ -370,13 +377,13 @@ void Experts::report(std::ostream& out) const {
         auto& b=impl_->banks[i];
         out<<"expert layer="<<i<<" calls="<<b.calls;
         if (impl_->hot) {
-            out<<" device=split slots="<<impl_->capacity<<" hits="<<b.hits
+            out<<" device=split slots="<<impl_->slots_in(i)<<" hits="<<b.hits
                <<" calibrated_calls="<<(impl_->frozen ? b.calls-b.warm_calls : 0)
                <<" prompt_hits="<<b.prompt_hits<<" prompt_pairs="<<b.prompt_pairs
-               <<" split_calls="<<b.split_calls<<" upload_bytes="<<(i<impl_->uploaded ? impl_->capacity*stride : 0);
+               <<" split_calls="<<b.split_calls<<" upload_bytes="<<(i<impl_->uploaded ? impl_->slots_in(i)*stride : 0);
             if (impl_->frozen) {
                 out<<" hot_ids=";
-                for (int j=0; j<impl_->capacity; ++j) out<<(j ? "," : "")<<b.resident[j];
+                for (int j=0; j<impl_->slots_in(i); ++j) out<<(j ? "," : "")<<b.resident[j];
             }
         } else if (i<impl_->cpu) out<<" device=cpu";
         else out<<" device=cuda slots="<<impl_->capacity<<" hits="<<b.hits
