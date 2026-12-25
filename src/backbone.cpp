@@ -123,7 +123,7 @@ Vec Backbone::recurrent(Layer& l, const Vec& input) {
     for (float& v : qkv) v = silu(v);
     for (size_t i = 0; i < 4096; i += 128) {
         float* head = qkv.data() + i;
-        const float length = std::max(std::sqrt(dot(head, head, 128)), 1e-6f);
+        const float length = std::sqrt(dot(head, head, 128) + 1e-6f);
         for (int j = 0; j < 128; ++j) head[j] /= length;
     }
 
