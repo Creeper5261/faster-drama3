@@ -1,4 +1,4 @@
-# Faster-Drama3
+# faster-drama3
 
 面向个人电脑的 Drama-3 流式语音推理引擎。C++20 执行模型，Rust 静态库负责分词。提供 CPU 参考路径和 NVIDIA CUDA 混合路径，运行时无需 Python 或其他推理框架。
 

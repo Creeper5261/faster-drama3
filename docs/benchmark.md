@@ -4,7 +4,7 @@
 
 ## 六次热请求
 
-| 指标 | Faster-Drama3 | audio.cpp |
+| 指标 | faster-drama3 | audio.cpp |
 |---|---:|---:|
 | 首包中位数 | 271.5 ms | 1474.9 ms |
 | 最慢首包 | 294.7 ms | 2452.1 ms |
@@ -48,7 +48,7 @@
 
 ## 执行配置和可复现范围
 
-- Faster-Drama3 `34e0c31`，通过 Python ctypes 计时[流式 C 接口](streaming.md)，PCM16。`fd3_cuda_ex(m, 40, 7, 0, 1, 63)` 启用紧凑 Tower、前缀缓存、批量预填充、跨帧流水线、异步 DAC、短包和逐层配额。Q4_K 路由专家共 280 个 GPU 槽，其余专家仍可在 CPU 执行。
+- faster-drama3 `34e0c31`，通过 Python ctypes 计时[流式 C 接口](streaming.md)，PCM16。`fd3_cuda_ex(m, 40, 7, 0, 1, 63)` 启用紧凑 Tower、前缀缓存、批量预填充、跨帧流水线、异步 DAC、短包和逐层配额。Q4_K 路由专家共 280 个 GPU 槽，其余专家仍可在 CPU 执行。
 - [audio.cpp 本地分支](audio-cpp.md) 工作树 `b1b73027`。在 CLI 副本中循环调用 `minitts::app::run_streaming_task`，每次更新文本并接收浮点 PCM。复用了 Release 对象，构建头仍标记 `dc7d0692`。无法将结果归为某个提交的干净重编译。测试夹具留在仓库外，原版单请求 CLI 无法直接复现热请求计时。
 - audio.cpp 使用 `--task tts --family fish_drama3 --backend cuda --mode streaming --threads 6`。会话选项如下，每行对应一个 `--session-option`。0–29 层路由专家走 CPU，30–39 层每层 GPU 缓存 32 个专家。
 
