@@ -178,6 +178,10 @@ struct Experts::Impl {
 
 Experts::Experts(const Model& model, int cpu_layers, int slots) {
     budget(model,cpu_layers,slots);
+    // The immutable GGUF remains live. Budget the additional CPU bank
+    // against memory available *after* any model preload.
+    const size_t bytes = size_t(cpu_layers)*256*FD3_HOST_Q3_PERCENT/100*3*4096*112;
+    if (bytes) require_host_memory(bytes,"CPU expert repack");
     impl_=std::make_unique<Impl>(model,cpu_layers,slots);
 }
 Experts::~Experts() = default;

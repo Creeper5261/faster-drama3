@@ -27,10 +27,9 @@ void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error("Drama-3 GGUF: " + what);
 }
 
-// Read directly into the sole backing allocation. Avoid millions of
-// demand faults on remote or virtualized filesystems during generation.
-std::shared_ptr<const Byte> preload_file(const std::filesystem::path& path, size_t& length) {
-    length=std::filesystem::file_size(path);
+}
+
+void require_host_memory(size_t length, const char* purpose) {
     size_t available=0;
 #ifdef _WIN32
     MEMORYSTATUSEX status{};
@@ -46,7 +45,16 @@ std::shared_ptr<const Byte> preload_file(const std::filesystem::path& path, size
 #endif
     constexpr size_t reserve=size_t(2)<<30;
     require(length && available>reserve && length<=available-reserve,
-            "preload needs available host RAM for all weights and 2 GiB reserve");
+            std::string(purpose)+" needs available host RAM for "+
+            std::to_string(length/(1u<<20))+" MiB and 2 GiB reserve");
+}
+
+namespace {
+// Read directly into the sole backing allocation. Avoid millions of
+// demand faults on remote or virtualized filesystems during generation.
+std::shared_ptr<const Byte> preload_file(const std::filesystem::path& path, size_t& length) {
+    length=std::filesystem::file_size(path);
+    require_host_memory(length,"preload");
     std::shared_ptr<Byte[]> data(new Byte[length]);
     constexpr size_t chunk=8u<<20;
     std::ifstream input(path,std::ios::binary);

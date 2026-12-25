@@ -24,6 +24,8 @@ struct Tensor {
     Vec values() const;
 };
 
+void require_host_memory(size_t bytes, const char* purpose);
+
 class Model {
 public:
     explicit Model(const std::filesystem::path& path, bool preload=false);
