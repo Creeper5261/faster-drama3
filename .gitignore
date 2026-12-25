@@ -30,3 +30,4 @@ __pycache__/
 /weights/
 /checkpoints/
 /.cache/
+/tokenizer/target/
