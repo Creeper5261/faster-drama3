@@ -1,6 +1,6 @@
 #include "session.hpp"
 #include "../include/fd3.h"
-#include <future>
+#include "serial_worker.hpp"
 #include <optional>
 #include "backbone.hpp"
 #include "dac.hpp"
@@ -107,26 +107,41 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         }
         return Packet{std::move(data),elapsed()-before};
     };
-    auto drain = [&] {
-        if (!decoding.valid()) return true;
-        auto [data,seconds]=decoding.get();
+    std::optional<SerialWorker> audio,books;
+    int device=0;
+#ifdef FD3_CUDA
+    if (flags & (FD3_PIPELINE|FD3_ASYNC_DAC)) {
+        if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
+        if (flags & FD3_ASYNC_DAC) audio.emplace();
+        if (flags & FD3_PIPELINE) books.emplace();
+    }
+#endif
+    auto bind=[device] {
+#ifdef FD3_CUDA
+        if (cudaSetDevice(device)!=cudaSuccess) throw std::runtime_error("CUDA worker device unavailable");
+#endif
+    };
+    auto deliver = [&](Packet packet) {
+        auto& [data,seconds]=packet;
         if (trace) *trace << "dac_s " << seconds << '\n';
         if (trace) *trace << "pcm " << data.size() << ' ' << elapsed() << std::endl;
         return sink(data);
     };
+    auto drain = [&]{ return !decoding.valid() || deliver(decoding.get()); };
     auto emit = [&](bool overlap) {
         if (!drain()) return false;
         if (pending.empty()) return true;
         if (overlap && (flags & FD3_ASYNC_DAC)) {
-            decoding=std::async(std::launch::async,decode,std::move(pending));
+            decoding=audio->submit([decode,bind,rows=std::move(pending)] {
+                bind();
+                return decode(rows);
+            });
             pending.clear();
             return true;
         }
-        auto [data,seconds]=decode(pending);
+        auto packet=decode(pending);
         pending.clear();
-        if (trace) *trace<<"dac_s "<<seconds<<"\n";
-        if (trace) *trace<<"pcm "<<data.size()<<' '<<elapsed()<<std::endl;
-        return sink(data);
+        return deliver(std::move(packet));
     };
     Codes last{};
     bool advanced=false;
@@ -146,7 +161,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                 frame=speech.begin_frame(hidden);
                 if (frame) {
                     auto next=speech.feedback(*frame);
-                    auto tail=std::async(std::launch::async,[&]{ return speech.finish_frame(); });
+                    auto tail=books->submit([&speech,bind]{ bind(); return speech.finish_frame(); });
                     auto t=elapsed();
                     hidden=backbone.step(std::move(next));
                     overlap=elapsed()-t;
@@ -171,8 +186,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         last = *frame;
         pending.push_back(last);
         // Build playback credit gradually before switching to full DAC blocks.
-        size_t chunk = !early_chunks || i>32 ? 8 : i<=4 ? 1 : i<=12 ? 2 : 4;
-        if ((i == 0 || pending.size() == chunk) && !emit(i>4)) return Finish::cancelled;
+        size_t chunk = early_chunks && i<=32 ? 4 : 8;
+        if (flags & FD3_SHORT_PACKETS) chunk=i<=8 ? 1 : i<=16 ? 2 : chunk;
+        if ((i == 0 || pending.size() == chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?16:0))) return Finish::cancelled;
     }
     return emit(false) ? finish : Finish::cancelled;
 }
