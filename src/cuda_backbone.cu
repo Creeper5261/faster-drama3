@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
-#include <cstdlib>
-#include <string_view>
 #include <numeric>
 #include <ostream>
 #include <initializer_list>
@@ -325,13 +323,15 @@ struct Channel {
     Exchange* mapped{};
     cudaStream_t stream{};
     cudaEvent_t ready{};
-    Channel() {
+    explicit Channel(bool hot) {
         check(cudaHostAlloc(&host,sizeof(Exchange),cudaHostAllocMapped));
         host->position=0;
         auto r=cudaHostGetDevicePointer(&mapped,host,0);
-        if(r==cudaSuccess) r=cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking);
-        const auto* early=std::getenv("FD3_EARLY_ROUTE");
-        if(r==cudaSuccess && early && std::string_view(early)=="1")
+        // Keep the serial layer chain ahead of asynchronous DAC and C2..C9.
+        int priority=0;
+        if(r==cudaSuccess && hot) r=cudaDeviceGetStreamPriorityRange(nullptr,&priority);
+        if(r==cudaSuccess) r=cudaStreamCreateWithPriority(&stream,cudaStreamNonBlocking,priority);
+        if(r==cudaSuccess && hot)
             r=cudaEventCreateWithFlags(&ready,cudaEventDisableTiming);
         if(r!=cudaSuccess) {
             if(stream) cudaStreamDestroy(stream);
@@ -358,7 +358,7 @@ struct CudaBackbone::Impl {
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
     Impl(const Model& m,int n,int prefix,int slots)
-        : scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots),
+        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {

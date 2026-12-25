@@ -2,6 +2,7 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
+#include <omp.h>
 #include "expert_quant.hpp"
 
 namespace fd3 {
@@ -48,14 +49,18 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
     for (int i=0; i<8; ++i) pack(x[i], input+i*256);
     alignas(64) float outputs[8*2048], mid[8][512];
     auto out = split ? split : outputs;
+    int active[8], count=0;
+    for (int i=0;i<8;++i) if (!(mask & (1u<<i))) active[count++]=i;
+    // Smaller gate tiles keep all workers occupied on sparse misses.
+    int tile=count<5 ? 32 : 64;
+    int chunks=512/tile;
     #pragma omp parallel num_threads(8)
     {
         #pragma omp for schedule(dynamic,1)
-        for (int k=0; k<8*8; ++k) {
-            int e=k/8, start=k%8*64;
-            if (mask & (1u<<e)) continue;
+        for (int k=0; k<count*chunks; ++k) {
+            int e=active[k/chunks], start=(k%chunks)*tile;
             dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
-                for (int j=start; j<start+64; ++j) {
+                for (int j=start; j<start+tile; ++j) {
                     size_t pos=j*8*(q ? 112 : 144);
                     float g=dot<use_vnni,8,q>(gate+pos,x);
                     mid[e][j]=(g/(1.f+std::exp(-g))) * dot<use_vnni,8,q>(up+pos,x);
@@ -63,11 +68,13 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
             });
         }
         #pragma omp for schedule(static)
-        for (int k=0; k<16; ++k) if (!(mask & (1u<<(k/2)))) pack(packed[k/2][k%2],mid[k/2]+(k%2)*256);
+        for (int k=0; k<count*2; ++k) {
+            int e=active[k/2];
+            pack(packed[e][k%2],mid[e]+(k%2)*256);
+        }
         #pragma omp for schedule(dynamic,1)
-        for (int k=0; k<8*32; ++k) {
-            int e=k/32, start=k%32*64;
-            if (mask & (1u<<e)) continue;
+        for (int k=0; k<count*32; ++k) {
+            int e=active[k/32], start=k%32*64;
             dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
                 for (int j=start; j<start+64; ++j)
                     out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
@@ -129,7 +136,8 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
     auto out=partial ? partial : owned.get();
     auto packed=x.get()+pairs;
     auto compute=[&]<bool v>() {
-        #pragma omp parallel num_threads(8)
+        const int workers=std::min(12,omp_get_num_procs());
+        #pragma omp parallel num_threads(workers)
         {
             #pragma omp for schedule(static)
             for (int i=0;i<pairs;++i) pack(x[i],input+i*256);

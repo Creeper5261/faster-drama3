@@ -156,7 +156,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         if constexpr (std::is_same_v<B,CudaBackbone>) {
             // First PCM takes priority. Only C0 and C1 feed the next backbone
             // position. Finish the other books before touching the sampler again.
-            advanced=(flags & FD3_PIPELINE) && i>4 && i+1<request.max_frames;
+            advanced=(flags & FD3_PIPELINE) && i>2 && i+1<request.max_frames;
             if (advanced) {
                 frame=speech.begin_frame(hidden);
                 if (frame) {
@@ -188,7 +188,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         // Build playback credit gradually before switching to full DAC blocks.
         size_t chunk = early_chunks && i<=32 ? 4 : 8;
         if (flags & FD3_SHORT_PACKETS) chunk=i<=8 ? 1 : i<=16 ? 2 : chunk;
-        if ((i == 0 || pending.size() == chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?16:0))) return Finish::cancelled;
+        if ((i == 0 || pending.size() == chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?5:0))) return Finish::cancelled;
     }
     return emit(false) ? finish : Finish::cancelled;
 }
