@@ -9,7 +9,8 @@ public:
     Experts(const Model&, int cpu_layers, int slots);
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
-    void add(int layer, const float* input, const int* ids, const float* probs, float* residual);
+    void add(int layer, const float* input, const int* ids, const float* probs, float* residual,
+             const float* device_input=nullptr);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals);

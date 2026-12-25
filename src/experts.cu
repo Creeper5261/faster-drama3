@@ -103,6 +103,7 @@ struct Experts::Impl {
     int cpu, capacity;
     bool hot, frozen=false;
     double freeze_ms=0;
+    int uploaded=0;
     Bank banks[40];
     gpu::Device<Byte> cache;
     gpu::Device<float> work;
@@ -129,13 +130,14 @@ struct Experts::Impl {
         }
     }
 
-    // One calibration request, no online replacement or speculative routing.
-    void freeze() {
-        if (!hot || frozen || !banks[39].calls) return;
+    // Stage one layer per calibration step after 32 observations. The new
+    // placement only takes effect on the next request, never mid-sentence.
+    void stage_until(int end) {
+        if (uploaded>=end) return;
         auto start=std::chrono::steady_clock::now();
-        for (int layer=0; layer<40; ++layer) {
+        for (;uploaded<end; ++uploaded) {
+            int layer=uploaded;
             Bank& b=banks[layer];
-            b.warm_calls=b.calls;
             std::iota(b.resident,b.resident+256,0);
             std::partial_sort(b.resident,b.resident+capacity,b.resident+256,[&](int a,int c) {
                 return b.age[a]==b.age[c] ? a<c : b.age[a]>b.age[c];
@@ -150,11 +152,17 @@ struct Experts::Impl {
             }
         }
         check(cudaStreamSynchronize(stream));
+        freeze_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
+    void freeze() {
+        if (!hot || frozen || !banks[39].calls) return;
+        stage_until(40);
+        for (auto& b:banks) b.warm_calls=b.calls;
         frozen=true;
-        freeze_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     }
 
-    void split(int layer, const float* input, const int* ids, const float* probs, float* residual) {
+    void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
+               const float* device_input) {
         Bank& b=banks[layer];
         Selection selection{};
         int count=0;
@@ -174,9 +182,12 @@ struct Experts::Impl {
         float* mid=x+2048;
         float* y=mid+8*512;
         float* pinned=reinterpret_cast<float*>(stage.ptr);
-        std::memcpy(pinned,input,2048*sizeof(float));
-        check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,stream));
-        gated<<<dim3(128,count),128,0,stream>>>(bank,selection,x,mid);
+        if (!device_input) {
+            std::memcpy(pinned,input,2048*sizeof(float));
+            check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,stream));
+            device_input=x;
+        }
+        gated<<<dim3(128,count),128,0,stream>>>(bank,selection,device_input,mid);
         down<<<dim3(512,count),128,0,stream>>>(bank,selection,mid,y);
         check(cudaGetLastError());
         check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
@@ -268,15 +279,19 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
     if (count) host_batch(impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
 }
 
-void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual) {
+void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual,
+                  const float* device_input) {
     if (layer<0 || layer>=40) throw std::out_of_range("expert layer");
     for (int j=0; j<8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     auto& b=impl_->banks[layer];
     ++b.calls;
     if (impl_->hot) {
-        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual);
-        for (int j=0; j<8; ++j) ++b.age[ids[j]];
+        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input);
+        if (layer>=impl_->uploaded)
+            for (int j=0; j<8; ++j) ++b.age[ids[j]];
+        if (layer==39 && b.calls>=32 && impl_->uploaded<40)
+            impl_->stage_until(impl_->uploaded+1);
     }
     if (layer<impl_->cpu) host(b.weights,b.packed.get(),input,ids,probs,residual);
     else impl_->execute(layer,input,ids,probs,residual);
@@ -290,14 +305,14 @@ void Experts::report(std::ostream& out) const {
        <<" activation_bits=15\n";
 #endif
     if (impl_->hot)
-        out<<"expert_hot frozen="<<impl_->frozen<<" freeze_ms="<<impl_->freeze_ms<<'\n';
+        out<<"expert_hot frozen="<<impl_->frozen<<" uploaded="<<impl_->uploaded<<" freeze_ms="<<impl_->freeze_ms<<'\n';
     for (int i=0;i<40;++i) {
         auto& b=impl_->banks[i];
         out<<"expert layer="<<i<<" calls="<<b.calls;
         if (impl_->hot) {
             out<<" device=split slots="<<impl_->capacity<<" hits="<<b.hits
                <<" calibrated_calls="<<(impl_->frozen ? b.calls-b.warm_calls : 0)
-               <<" split_calls="<<b.split_calls<<" upload_bytes="<<(impl_->frozen ? impl_->capacity*stride : 0);
+               <<" split_calls="<<b.split_calls<<" upload_bytes="<<(i<impl_->uploaded ? impl_->capacity*stride : 0);
             if (impl_->frozen) {
                 out<<" hot_ids=";
                 for (int j=0; j<impl_->capacity; ++j) out<<(j ? "," : "")<<b.resident[j];

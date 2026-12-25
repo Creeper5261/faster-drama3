@@ -395,7 +395,7 @@ struct CudaBackbone::Impl {
         }
         if(early) check(cudaStreamSynchronize(io.stream));
         auto split=Clock::now();
-        if(!prompt) experts.add(i,h.input,ids,prob,h.residual);
+        if(!prompt) experts.add(i,h.input,ids,prob,h.residual,buffer.get()->input);
         else experts.batch(i,count,h.input,ids,prob,h.residual);
         dense_ms+=std::chrono::duration<double,std::milli>(split-start).count();
         moe_ms+=std::chrono::duration<double,std::milli>(Clock::now()-split).count();
