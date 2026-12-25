@@ -1,0 +1,15 @@
+/build*/
+/out/
+/models/
+/runs/
+/bench-results/
+CMakeUserPresets.json
+compile_commands.json
+*.gguf
+*.safetensors
+*.pth
+*.pt
+*.wav
+*.pcm
+*.codes
+__pycache__/
