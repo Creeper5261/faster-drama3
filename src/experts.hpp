@@ -15,7 +15,8 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    static void host(const unsigned char* const* weights, const float* input,
+    static std::unique_ptr<unsigned char[]> prepare(const unsigned char* const*);
+    static void host(const unsigned char* const* weights, const unsigned char* bank, const float* input,
                      const int* ids, const float* probs, float* residual);
 };
 } // namespace fd3

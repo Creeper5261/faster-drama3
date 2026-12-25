@@ -70,6 +70,7 @@ struct Pinned {
 
 struct Bank {
     const Byte* weights[3];
+    std::unique_ptr<Byte[]> packed;
     int slot[256];
     int resident[256];
     uint64_t age[256]{};
@@ -111,6 +112,7 @@ struct Experts::Impl {
             for (auto part : {"gate","up","down"})
                 banks[i].weights[k++] = model["model_weights/model.language_model.layers."+
                     std::to_string(i)+".mlp.experts."+part+"_proj.weight"].data;
+            if (i<cpu) banks[i].packed=Experts::prepare(banks[i].weights);
         }
         if (cpu<40) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     }
@@ -186,11 +188,17 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     auto& b=impl_->banks[layer];
     ++b.calls;
-    if (layer<impl_->cpu) host(b.weights,input,ids,probs,residual);
+    if (layer<impl_->cpu) host(b.weights,b.packed.get(),input,ids,probs,residual);
     else impl_->execute(layer,input,ids,probs,residual);
 }
 
 void Experts::report(std::ostream& out) const {
+    out<<"host_q3_percent="<<FD3_HOST_Q3_PERCENT
+#ifdef FD3_HOST_A8
+       <<" activation_bits=8\n";
+#else
+       <<" activation_bits=15\n";
+#endif
     for (int i=0;i<40;++i) {
         auto& b=impl_->banks[i];
         out<<"expert layer="<<i<<" calls="<<b.calls;
