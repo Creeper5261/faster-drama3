@@ -11,6 +11,7 @@ namespace fd3 {
 class Dac {
 public:
     explicit Dac(const Model& model) : model_(model) {}
+    Vec latent(const Codes& frame) const;
     Vec decode(const std::vector<Codes>& frames);
 
 private:
@@ -28,7 +29,6 @@ private:
     std::unordered_map<std::string, Filter> filters_;
 
     const Tensor& weight(const std::string& name) const;
-    Vec latent(const Codes& frame) const;
     void post(Vec& frame);
     void upsample_block(Vec& x, const std::string& name);
     Vec convolve(const Vec& x, const std::string& name, size_t channels,

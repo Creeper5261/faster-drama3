@@ -1,0 +1,16 @@
+#pragma once
+#include "model.hpp"
+
+namespace fd3 {
+class CudaDac {
+public:
+    explicit CudaDac(const Model&);
+    ~CudaDac();
+    void reset();
+    static size_t budget(const Model&, size_t positions);
+    Vec decode(const std::vector<Codes>&);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
