@@ -1,0 +1,90 @@
+#include "fd3.h"
+#include "session.hpp"
+#include "tokenizer.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <omp.h>
+#include <stdexcept>
+
+struct fd3_model {
+    fd3::Model weights;
+    fd3::Tokenizer tokenizer;
+    explicit fd3_model(const char* path)
+        : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path))), tokenizer(weights) {}
+};
+
+namespace {
+thread_local char error_text[1024]{};
+
+int failed(const char* message) noexcept {
+    std::snprintf(error_text, sizeof error_text, "%s", message);
+    return FD3_ERROR;
+}
+
+// Do not permanently change the embedding application's OpenMP settings.
+struct Threads {
+    int previous = omp_get_max_threads();
+    Threads() {
+        if (!std::getenv("OMP_NUM_THREADS")) omp_set_num_threads(std::min(8, previous));
+    }
+    ~Threads() { omp_set_num_threads(previous); }
+};
+}
+
+extern "C" {
+uint32_t fd3_version() { return FD3_ABI_VERSION; }
+const char* fd3_error() { return error_text; }
+void fd3_close(fd3_model* model) { delete model; }
+
+int fd3_defaults(fd3_options* options, uint32_t size) {
+    if (!options || size != sizeof(fd3_options)) return failed("incompatible fd3_options");
+    *options = {size, 17, 2048, FD3_STANDARD, .7f, 30, .7f, -1.f, nullptr};
+    error_text[0] = 0;
+    return FD3_OK;
+}
+
+fd3_model* fd3_open(const char* path) try {
+    error_text[0] = 0;
+    if (!path || !*path) throw std::invalid_argument("expected model path");
+    return new fd3_model(path);
+} catch (const std::exception& e) {
+    failed(e.what());
+    return nullptr;
+} catch (...) {
+    failed("model initialization failed");
+    return nullptr;
+}
+
+int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
+              fd3_sink sink, void* context) try {
+    error_text[0] = 0;
+    if (!model || !sink || !opt || opt->size != sizeof(*opt)) return failed("invalid fd3_speak arguments");
+    if (opt->sampling < FD3_STANDARD || opt->sampling > FD3_RAS) return failed("invalid sampling mode");
+    fd3::Request request{model->tokenizer.prompt(text), opt->seed, opt->max_frames,
+        {static_cast<fd3::Mode>(opt->sampling), opt->temperature, opt->top_k, opt->top_p, opt->epsilon}};
+    std::ofstream trace;
+    if (opt->trace_path) {
+        auto path = std::filesystem::path(reinterpret_cast<const char8_t*>(opt->trace_path));
+        if (std::filesystem::exists(path)) return failed("trace file already exists");
+        trace.exceptions(std::ios::failbit | std::ios::badbit);
+        trace.open(path);
+    }
+    Threads threads;
+    auto reason = fd3::generate(model->weights, request, [&](std::span<const int16_t> pcm) {
+        return sink(pcm.data(), static_cast<uint32_t>(pcm.size()), context) != 0;
+    }, opt->trace_path ? &trace : nullptr);
+    if (opt->trace_path) {
+        trace << "finish " << (reason == fd3::Finish::eos ? "eos" :
+                 reason == fd3::Finish::limit ? "length" : "cancelled") << '\n';
+        trace.close();
+    }
+    return reason == fd3::Finish::eos ? FD3_OK :
+           reason == fd3::Finish::limit ? FD3_LIMIT : FD3_CANCELLED;
+} catch (const std::exception& e) {
+    return failed(e.what());
+} catch (...) {
+    return failed("generation failed");
+}
+}

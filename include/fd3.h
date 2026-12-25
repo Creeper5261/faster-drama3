@@ -1,0 +1,60 @@
+#ifndef FD3_H
+#define FD3_H
+
+#include <stdint.h>
+
+#if defined(_WIN32)
+# if defined(FD3_BUILD)
+#  define FD3_API __declspec(dllexport)
+# else
+#  define FD3_API __declspec(dllimport)
+# endif
+#else
+# define FD3_API __attribute__((visibility("default")))
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FD3_ABI_VERSION 1
+#define FD3_SAMPLE_RATE 44100
+typedef struct fd3_model fd3_model;
+
+enum fd3_result {
+    FD3_ERROR = -1, FD3_OK = 0, FD3_LIMIT = 1, FD3_CANCELLED = 2
+};
+enum fd3_sampling {
+    FD3_STANDARD = 0, FD3_ARGMAX = 1, FD3_RAS = 2
+};
+/* Initialize with fd3_defaults before changing individual fields.
+   All text and paths are UTF-8. trace_path is optional and must not exist. */
+typedef struct fd3_options {
+    uint32_t size;
+    uint32_t seed;
+    uint32_t max_frames;
+    int32_t sampling;
+    float temperature;
+    int32_t top_k;
+    float top_p;
+    float epsilon; /* -1 selects default, 0 disables cutoff */
+    const char* trace_path;
+} fd3_options;
+
+/* Synchronous mono PCM16. The buffer is valid only during the call.
+   Return nonzero to continue, zero to cancel. Never throw across the ABI. */
+typedef int (*fd3_sink)(const int16_t* samples, uint32_t count, void* context);
+FD3_API uint32_t fd3_version(void);
+FD3_API int fd3_defaults(fd3_options* options, uint32_t size);
+FD3_API fd3_model* fd3_open(const char* path);
+/* One call per utterance. Use the same handle for consecutive calls.
+   The caller owns options and context and must keep the handle alive. */
+FD3_API int fd3_speak(const fd3_model* model, const char* text,
+                      const fd3_options* options, fd3_sink sink, void* context);
+FD3_API void fd3_close(fd3_model* model);
+/* Thread-local, valid until the next API operation on this thread. */
+FD3_API const char* fd3_error(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
