@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <numeric>
+#include <type_traits>
 #include <ostream>
 
 namespace fd3 {
@@ -42,19 +43,33 @@ __device__ float row_dot(const Byte* p, const float* x) {
     return sum;
 }
 
-__global__ void gated(const Byte* bank, Selection selection, const float* input, float* mid) {
+struct Pair { int slot, rank; };
+
+template<class Routes>
+__global__ void gated(const Byte* bank, Routes selection, const float* input, float* mid) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
-    auto gate = bank + size_t(selection.slots[blockIdx.y])*stride + j*8*144;
+    int slot;
+    if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
+    else {
+        slot=selection[blockIdx.y].slot;
+        input+=(selection[blockIdx.y].rank/8)*2048;
+    }
+    auto gate = bank + size_t(slot)*stride + j*8*144;
     float g = row_dot<8>(gate,input);
     float u = row_dot<8>(gate+projection,input);
     if (threadIdx.x%32==0) mid[blockIdx.y*512+j] = g/(1.f+expf(-g))*u;
 }
 
-__global__ void down(const Byte* bank, Selection selection, const float* mid, float* output) {
+template<class Routes>
+__global__ void down(const Byte* bank, Routes selection, const float* mid, float* output) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
-    auto p = bank + size_t(selection.slots[blockIdx.y])*stride + 2*projection+j*2*144;
+    int slot;
+    if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
+    else slot=selection[blockIdx.y].slot;
+    auto p = bank + size_t(slot)*stride + 2*projection+j*2*144;
     float y = row_dot<2>(p,mid+blockIdx.y*512);
-    if (threadIdx.x%32==0) output[blockIdx.y*2048+j] = selection.probs[blockIdx.y]*y;
+    if constexpr (std::is_same_v<Routes,Selection>) y*=selection.probs[blockIdx.y];
+    if (threadIdx.x%32==0) output[blockIdx.y*2048+j] = y;
 }
 
 __global__ void combine(float* output) {
@@ -75,13 +90,15 @@ struct Bank {
     std::unique_ptr<Byte[]> packed;
     int slot[256];
     int resident[256];
-    uint64_t age[256]{};
+    uint64_t age[256]{}, prompt_hits=0, prompt_pairs=0;
     uint64_t calls=0, hits=0, warm_calls=0, split_calls=0;
     Bank() {
         std::fill_n(slot,256,-1);
         std::fill_n(resident,256,-1);
     }
 };
+constexpr size_t max_pairs=32*8;
+constexpr size_t prompt_work=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
 constexpr size_t workspace = 2048 + 512*8 + 2048*8;
 } // namespace
 
@@ -96,7 +113,7 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
             if (model[name].type!=12 || model[name].bytes!=256*projection)
                 throw std::invalid_argument("hybrid experts require Q4_K: "+name);
         }
-    return slots ? (cpu_layers==40 ? 40 : 40-cpu_layers)*slots*stride + workspace*sizeof(float) : 0;
+    return slots ? (cpu_layers==40 ? 40 : 40-cpu_layers)*slots*stride + (cpu_layers==40?prompt_work:workspace)*sizeof(float) : 0;
 }
 
 struct Experts::Impl {
@@ -113,7 +130,7 @@ struct Experts::Impl {
     Impl(const Model& model, int cpu_layers, int slots) :
         cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0),
         cache((hot ? 40 : 40-cpu)*capacity*stride),
-        work(capacity ? workspace : 0), stage(hot ? 9*2048*sizeof(float) : cpu<40 ? 8*stride : 0) {
+        work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0) {
         for (int i=0; i<40; ++i) {
             int k=0;
             for (auto part : {"gate","up","down"})
@@ -159,6 +176,40 @@ struct Experts::Impl {
         stage_until(40);
         for (auto& b:banks) b.warm_calls=b.calls;
         frozen=true;
+    }
+
+    // Reuse the same resident Q4_K rows across all causal prompt positions.
+    // The CUDA stream gathers hits while CPU workers compute the complement.
+    void prompt(int layer,int n,const float* inputs,const int* ids,const float* probs,
+                float* residual,const float* device_inputs) {
+        Bank& b=banks[layer];
+        auto pairs=reinterpret_cast<Pair*>(stage.ptr);
+        int count=0;
+        for (int i=0;i<n*8;++i) {
+            int slot=b.slot[ids[i]];
+            if (slot>=0) pairs[count++]={slot,i};
+        }
+        b.prompt_pairs+=n*8;
+        if (!count) return Experts::host_batch(b.weights,n,inputs,ids,probs,residual);
+        auto routes=reinterpret_cast<Pair*>(work.get());
+        float* mid=reinterpret_cast<float*>(routes+count);
+        float* device_out=mid+512*count;
+        float* results=reinterpret_cast<float*>(pairs+count);
+        const Byte* bank=cache.get()+size_t(layer)*capacity*stride;
+        check(cudaMemcpyAsync(routes,pairs,sizeof(Pair)*count,cudaMemcpyHostToDevice,stream));
+        gated<<<dim3(128,count),128,0,stream>>>(bank,routes,device_inputs,mid);
+        down<<<dim3(512,count),128,0,stream>>>(bank,routes,mid,device_out);
+        check(cudaGetLastError());
+        check(cudaMemcpyAsync(results,device_out,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
+        auto other=std::make_unique_for_overwrite<float[]>(n*8*2048);
+        Experts::host_batch(b.weights,n,inputs,ids,probs,residual,other.get(),b.slot);
+        check(cudaStreamSynchronize(stream));
+        int hit=0;
+        for (int r=0;r<n*8;++r) {
+            auto row=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other.get()+r*2048;
+            for (int j=0;j<2048;++j) residual[r/8*2048+j]+=probs[r]*row[j];
+        }
+        b.prompt_hits+=count;
     }
 
     void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
@@ -267,8 +318,8 @@ Experts::~Experts() = default;
 void Experts::freeze_hot() { impl_->freeze(); }
 
 void Experts::batch(int layer, int count, const float* inputs, const int* ids,
-                    const float* probs, float* residuals) {
-    if (layer<0 || layer>=40 || count<0) throw std::out_of_range("expert batch");
+                    const float* probs, float* residuals,const float* device_inputs) {
+    if (layer<0 || layer>=40 || count<0 || count>int(max_pairs/8)) throw std::out_of_range("expert batch");
     for (size_t j=0; j<size_t(count)*8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     if (layer>=impl_->cpu || FD3_HOST_Q3_PERCENT) {
@@ -276,6 +327,8 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
             add(layer,inputs+i*2048,ids+i*8,probs+i*8,residuals+i*2048);
         return;
     }
+    if (count && impl_->frozen && device_inputs)
+        return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs);
     if (count) host_batch(impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
 }
 
@@ -312,6 +365,7 @@ void Experts::report(std::ostream& out) const {
         if (impl_->hot) {
             out<<" device=split slots="<<impl_->capacity<<" hits="<<b.hits
                <<" calibrated_calls="<<(impl_->frozen ? b.calls-b.warm_calls : 0)
+               <<" prompt_hits="<<b.prompt_hits<<" prompt_pairs="<<b.prompt_pairs
                <<" split_calls="<<b.split_calls<<" upload_bytes="<<(i<impl_->uploaded ? impl_->capacity*stride : 0);
             if (impl_->frozen) {
                 out<<" hot_ids=";

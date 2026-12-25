@@ -112,18 +112,21 @@ void Experts::host_split(const Byte* const* w,const float* x,const int* ids,unsi
 // Group token/rank pairs by expert. Each weight tile stays hot across all
 // its tokens. Scatter into rank order before doing the original reduction.
 void Experts::host_batch(const Byte* const* w,int n,const float* input,const int* ids,
-                         const float* probs,float* residual) {
+                         const float* probs,float* residual,float* partial,const int* slots) {
     const int pairs=n*8;
     std::vector<int> order(pairs), boundaries{0};
     std::iota(order.begin(),order.end(),0);
+    if (slots) std::erase_if(order,[&](int i){return slots[ids[i]]>=0;});
+    if (order.empty()) return;
     std::sort(order.begin(),order.end(),[&](int a,int b){ return ids[a]<ids[b]; });
-    for (int i=1;i<pairs;++i)
+    for (size_t i=1;i<order.size();++i)
         if (ids[order[i]]!=ids[order[i-1]]) boundaries.push_back(i);
     const int groups=int(boundaries.size());
-    boundaries.push_back(pairs);
+    boundaries.push_back(int(order.size()));
     auto x=std::make_unique_for_overwrite<Block<use_int8>[]>(pairs*3);
     auto mid=std::make_unique_for_overwrite<float[]>(pairs*512);
-    auto out=std::make_unique_for_overwrite<float[]>(pairs*2048);
+    auto owned=partial ? nullptr : std::make_unique_for_overwrite<float[]>(pairs*2048);
+    auto out=partial ? partial : owned.get();
     auto packed=x.get()+pairs;
     auto compute=[&]<bool v>() {
         #pragma omp parallel num_threads(8)
@@ -145,7 +148,10 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
                 }
             }
             #pragma omp for schedule(static)
-            for (int i=0;i<pairs*2;++i) pack(packed[i],mid.get()+i*256);
+            for (int i=0;i<int(order.size());++i) {
+                int r=order[i];
+                for(int j=0;j<2;++j) pack(packed[2*r+j],mid.get()+r*512+j*256);
+            }
             #pragma omp for schedule(dynamic,1)
             for (int k=0;k<groups*32;++k) {
                 int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
@@ -157,7 +163,7 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
                     }
             }
             #pragma omp for schedule(static)
-            for (int i=0;i<n;++i)
+            for (int i=0;i<(partial?0:n);++i)
                 for (int r=i*8;r<i*8+8;++r)
                     for (int j=0;j<2048;++j)
                         residual[i*2048+j]+=probs[r]*out[r*2048+j];

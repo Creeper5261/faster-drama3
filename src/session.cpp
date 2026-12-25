@@ -54,7 +54,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
             if (flags & FD3_BATCH_PREFILL) {
                 std::vector<Vec> rows;
                 for (;begin<end;++begin) rows.push_back(tokens.row(ids[begin]));
-                auto states=backbone.prefill(rows);
+                auto states=backbone.prefill(rows,end==ids.size());
                 speech.prefill_batch(std::span<const Vec>(states).first(states.size()-(end==ids.size())));
                 hidden=std::move(states.back());
             } else {

@@ -10,7 +10,7 @@ public:
     void reset(std::ostream*);
     void save_prefix();
     void restore_prefix();
-    std::vector<Vec> prefill(std::span<const Vec> inputs);
+    std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);
     Vec step(Vec);
     void report(std::ostream&) const;
 private:

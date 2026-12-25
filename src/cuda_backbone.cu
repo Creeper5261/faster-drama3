@@ -374,7 +374,7 @@ struct CudaBackbone::Impl {
         for(int j=0;j<8;++j) total+=(prob[j]=std::exp(p[ids[j]]-p[ids[0]]));
         for(int j=0;j<8;++j) prob[j]/=total;
     }
-    void layer(int i,int count=1,bool prompt=false) {
+    void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=Clock::now();
@@ -396,7 +396,7 @@ struct CudaBackbone::Impl {
         if(early) check(cudaStreamSynchronize(io.stream));
         auto split=Clock::now();
         if(!prompt) experts.add(i,h.input,ids,prob,h.residual,buffer.get()->input);
-        else experts.batch(i,count,h.input,ids,prob,h.residual);
+        else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr);
         dense_ms+=std::chrono::duration<double,std::milli>(split-start).count();
         moe_ms+=std::chrono::duration<double,std::milli>(Clock::now()-split).count();
         if(trace) for(int k=0;k<count;++k) {
@@ -478,7 +478,7 @@ void CudaBackbone::restore_prefix() {
     b.experts.freeze_hot();
     b.snapshot(false);
 }
-std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs) {
+std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
@@ -491,7 +491,7 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs) {
         h.position=b.position;
         for(int k=0;k<count;++k)
             std::copy_n(inputs[k].data(),width,h.residual+k*width);
-        for(int i=0;i<40;++i) b.layer(i,count,true);
+        for(int i=0;i<40;++i) b.layer(i,count,true,use_hot);
         for(int k=0;k<count;++k) result.push_back(b.finish(h.residual+k*width));
         b.position+=count;
         inputs=inputs.subspan(count);
