@@ -106,10 +106,10 @@ struct Hybrid::State {
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
-    State(const Model& m,size_t n,int cpu,int slots)
-        : capacity(n), backbone(m,n,cpu,slots), speech(m,0,{}, {},n), dac(m) {}
+    State(const Model& m,size_t n,int cpu,int slots,bool compact)
+        : capacity(n), backbone(m,n,cpu,slots), speech(m,0,{}, {},n,compact), dac(m) {}
 };
-Hybrid::Hybrid(int prefix,int capacity,size_t budget) : cpu(prefix),slots(capacity),mib(budget) {
+Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8) : cpu(prefix),slots(capacity),mib(budget),compact(q8) {
     if (prefix<0 || prefix>40 || capacity<0 || capacity>256 ||
         (prefix<40 && capacity<8) || (prefix==40 && capacity!=0))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0 slots");
@@ -129,14 +129,15 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         constexpr size_t unit=1u<<20, margin=384*unit;
         size_t limit=available>margin?available-margin:0;
         if(mib) limit=std::min(limit,mib*unit);
-        size_t fixed=CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n)+CudaDac::budget(model,n);
+        size_t fixed=CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+CudaDac::budget(model,n);
         size_t bank=Experts::budget(model,cpu,slots);
         if(fixed+bank>limit)
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
-        state=std::make_unique<State>(model,n,cpu,slots);
+        state=std::make_unique<State>(model,n,cpu,slots,compact);
     }
+    if(trace) *trace<<"cuda cpu_layers="<<cpu<<" slots="<<slots<<" compact="<<compact<<'\n';
     auto& s=*state;
     try {
         s.backbone.reset(trace);

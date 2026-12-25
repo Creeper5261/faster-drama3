@@ -63,10 +63,10 @@ fd3_model* fd3_open(const char* path) try {
     return nullptr;
 }
 
-int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib) try {
+int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t compact) try {
 #ifdef FD3_CUDA
-    if (!model || cpu>40 || slots>256) return failed("invalid CUDA plan");
-    model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib);
+    if (!model || cpu>40 || slots>256 || compact>1) return failed("invalid CUDA plan");
+    model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib,compact!=0);
     error_text[0]=0;
     return FD3_OK;
 #else

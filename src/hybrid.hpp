@@ -8,8 +8,9 @@ struct Hybrid {
     std::unique_ptr<State> state;
     int cpu, slots;
     size_t mib;
+    bool compact;
     std::mutex lock;
-    Hybrid(int prefix, int capacity, size_t budget);
+    Hybrid(int prefix, int capacity, size_t budget, bool compact);
     ~Hybrid();
     Finish run(const Model&, const Request&, const Sink&, std::ostream*);
 };
