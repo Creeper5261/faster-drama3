@@ -1,6 +1,7 @@
 #pragma once
 #include "model.hpp"
 
+struct CUstream_st;
 namespace fd3 {
 // Single-stream executor. The mapped model must outlive this object.
 // CPU and GPU always consume the eight selected IDs in router order.
@@ -10,7 +11,7 @@ public:
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
     void add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-             const float* device_input=nullptr);
+             const float* device_input=nullptr, CUstream_st* upstream=nullptr);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs);

@@ -213,7 +213,7 @@ struct Experts::Impl {
     }
 
     void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
-               const float* device_input) {
+               const float* device_input,cudaStream_t upstream) {
         Bank& b=banks[layer];
         Selection selection{};
         int count=0;
@@ -225,7 +225,13 @@ struct Experts::Impl {
             selection.slots[count]=slot;
             selection.probs[count++]=1.f; // merge once in router order
         }
-        if (!count) return Experts::host(b.weights,nullptr,input,ids,probs,residual);
+        if (!count) {
+            if (upstream) check(cudaStreamSynchronize(upstream));
+            return Experts::host(b.weights,nullptr,input,ids,probs,residual);
+        }
+        // Queue the hot path behind shared_add. The same fence now protects
+        // both the shared residual and the resident experts at rank merge.
+        cudaStream_t queue=upstream ? upstream : stream;
         b.hits+=count;
         ++b.split_calls;
         const Byte* bank=cache.get()+size_t(layer)*capacity*stride;
@@ -235,16 +241,16 @@ struct Experts::Impl {
         float* pinned=reinterpret_cast<float*>(stage.ptr);
         if (!device_input) {
             std::memcpy(pinned,input,2048*sizeof(float));
-            check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,stream));
+            check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,queue));
             device_input=x;
         }
-        gated<<<dim3(128,count),128,0,stream>>>(bank,selection,device_input,mid);
-        down<<<dim3(512,count),128,0,stream>>>(bank,selection,mid,y);
+        gated<<<dim3(128,count),128,0,queue>>>(bank,selection,device_input,mid);
+        down<<<dim3(512,count),128,0,queue>>>(bank,selection,mid,y);
         check(cudaGetLastError());
-        check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
+        check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,queue));
         alignas(64) float outputs[8*2048];
         if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
-        check(cudaStreamSynchronize(stream));
+        check(cudaStreamSynchronize(queue));
         int rank=0;
         for (int j=0; j<8; ++j) {
             const float* row=(mask&(1u<<j)) ? pinned+(++rank)*2048 : outputs+j*2048;
@@ -333,14 +339,15 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
 }
 
 void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-                  const float* device_input) {
+                  const float* device_input,cudaStream_t upstream) {
     if (layer<0 || layer>=40) throw std::out_of_range("expert layer");
     for (int j=0; j<8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     auto& b=impl_->banks[layer];
     ++b.calls;
+    if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
-        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input);
+        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream);
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
         if (layer==39 && b.calls>=32 && impl_->uploaded<40)
