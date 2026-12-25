@@ -1,6 +1,6 @@
 # Faster-Drama3 开发追踪
 
-**M1 加载与 M2 CPU 生成已跑通。下一项为 M3，外部数值对照保留为单独验收项。仓库保持私有。** 目标是让个人电脑在不裁剪专家、不依赖角色微调的前提下，本地流式运行 Drama-3。首发只要求 Windows 或 Linux 中一个平台在目标机上表现好且可复现。公开发布由维护者单独决定。
+**M2.5 已具备独立原生运行能力，固定历史对照见下。混合并列采样和连续反馈仍有验收缺口。仓库保持私有。** 目标是让个人电脑在不裁剪专家、不依赖角色微调的前提下，本地流式运行 Drama-3。首发只要求 Windows 或 Linux 中一个平台在目标机上表现好且可复现。公开发布由维护者单独决定。
 
 先读 [audio.cpp 复盘](docs/audio-cpp.md) 和 [Magnitude 复盘](docs/magnitude.md)。两份记录的数字来自前期项目。本仓库的 CPU 功能基线见下方 M2。
 
@@ -24,7 +24,7 @@
 
 ## 架构边界
 
-采用 C++20、CMake，计划通过 C ABI 提供稳定入口。进程内共享不可变 Model 和 Plan。Session 独占每句位置、KV、线性注意力状态、随机数、十码历史、卷积历史和输出队列。CLI、未来的 Python 绑定与基准都调用相同会话 API。
+采用 C++20、CMake，通过 C ABI v1 提供稳定入口。进程内共享不可变 Model 和 Plan。Session 独占每句位置、KV、线性注意力状态、随机数、十码历史、卷积历史和输出队列。CLI、未来的 Python 绑定与基准都调用相同会话 API。
 
 ```text
 本地模型 + tokenizer -> 校验并映射 Model -> 设备探测与 Plan
@@ -71,7 +71,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [x] 增量 DAC 输出 44.1 kHz 单声道，每帧 2048 样本，首帧立即交付，随后每 8 帧一块。覆盖 1、7、8、9 帧和不足一块的尾部。
 - [x] 验证 PCM 与 WAV 样本逐字节一致。A、B、A 连续生成、取消后重试、种子复现和长句状态重置。发生分歧定位至层、帧、码本。
 - [x] 完成一条从文件加载到保存音频的真实冒烟测试，再批量执行。保留完整自由生成轨迹及固定十码 DAC 回放。
-- [ ] 外部数值对照仍待建立。固定同一前缀和十码历史，比较参考后端每层激活和分布，另报自由生成的首个分歧。不要用本引擎自己复现自己代替跨实现验收。
+- [ ] 固定历史的跨实现对照见 M2.5。仍需记录双方连续自由生成首个分歧帧。
 
 **通过条件** CLI 生成完整可听日常句、长句和强情绪句，无人工拼接，无提前截断。当前选定后端能在目标机内存预算内完成。
 
@@ -84,15 +84,27 @@ ctest --test-dir build -C Release --output-on-failure
 - `8f83ea3` 复验首包取消后重试、9 帧上限及完整 48 帧 EOS。对照所有路由、首帧隐藏、480 个码本和 PCM。DAC 按 1、7、8、9 帧重分块与原始 PCM 一致。取消在 C++ sink 边界生效。CLI 断管会退出进程。
 - `54f1bf8` 增加可选文件指纹与分词器测试。原始记录位于外部实验目录的 `m12/evidence`，包括 manifest、hash、smoke、accept、replay 和 acceptance 摘要。此阶段未执行 GPU 推理，未验证低内存和首发性能门槛。
 
+## M2.5 · 独立运行和官方行为对照
+
+- [x] CLI 通过 C ABI v1 交付 PCM，支持复用模型、取消和重试。分词使用静态链接的 Hugging Face tokenizers 0.22.2，读取 GGUF 内嵌配置。22 个提示匹配，另测 7 个非法输入。
+- [x] 禁用 Python 的干净克隆离线构建通过 4 个原生测试。可选 Python GGUF 测试仅用于开发。Windows 便携安装附带 MinGW 运行库、本项目 MIT 和依赖许可。仅系统 PATH 生成 44 帧，正常 EOS，与开发版 WAV 逐字节一致。
+- [x] 同一 GGUF 权重对照官方 CPU 算子。修正线性注意力归一化 epsilon 的位置。28 个提示位置与 1 帧反馈，40 层共 1160 组 Top-8 顺序一致，最大路由概率误差 7.76e-7 以内。
+- [x] 固定 48 帧历史，Tower 九个残差头 432 次首选一致。DAC 98304 样本，对齐 FP32 旋转表后最大差 1 个 PCM 单位，参考默认 BF16 表下最大差 8 个单位。
+- [x] standard、argmax、ras 固定真实 logits 与参考 CPU 采样 8640 次一致。默认 standard。argmax 日常句只说开头，150 帧触顶，前 40 帧 400 次决策经参考复核一致。
+- [ ] 混合并列 logits 的专项反例有 96/96 次差异。原生以 ID 解并列，参考排序不稳定。继续定位长反馈首次偏离。未验证全精度或 CUDA 同种子等价。
+- [ ] 后续单独验收真人参考音频 ICL、原始权重转换和长文本分段。
+
 ### 复验命令
 
-准备 Python 和 Hugging Face tokenizers（验证版本 0.22.2）。Python 只执行分词、协议收发及 WAV 封装。使用新输出目录，保留 `trace.txt` 和原始 PCM。首次复验使用日常句，后续可在同一命令中追加多句。以下假定单配置生成器并已设置外部模型和输出环境变量。
+以下使用 Windows x64 MinGW、CMake、Rust stable-gnu 和 Cargo。便携安装要求工具链提供运行库及许可目录。首次构建需预取锁定依赖。模型和新输出前缀由环境变量提供，安装后直接运行 bin 下的程序。
 
-```sh
-build/fd3-inspect "$MODEL"
-python speak.py "$MODEL" "早上好，今天想去哪儿？" --seed 17 --max-frames 150 --build build --output "$OUT" --fingerprint
-build/fd3-replay "$MODEL" "$OUT/trace.txt" "$OUT/000.pcm"
-build/fd3-replay "$MODEL" "$OUT/trace.txt" "$OUT/000.pcm" --full
+```powershell
+cmake -S . -B build-native -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DFD3_PORTABLE_MINGW=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
+cmake --build build-native --parallel
+ctest --test-dir build-native --output-on-failure
+cmake --install build-native --prefix portable
+portable/bin/faster-drama3.exe -m "$env:MODEL" -t "早上好，今天想去哪儿？" -o "$env:OUT.wav" --sampling standard --trace --pcm --max-frames 150
+build-native/fd3-replay.exe "$env:MODEL" "$env:OUT.wav.trace" "$env:OUT.wav.pcm" --full
 ```
 
 ## M3 · 低内存与高性能并存
