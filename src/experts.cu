@@ -153,6 +153,8 @@ struct Experts::Impl {
 
     // Stage one layer per calibration step after 32 observations. The new
     // placement only takes effect on the next request, never mid-sentence.
+    // Set quotas from a common window, then rank each bank at upload time
+    // exactly as in uniform mode.
     void stage_until(int end) {
         if (uploaded>=end) return;
         auto start=std::chrono::steady_clock::now();
@@ -355,7 +357,7 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
         if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream);
-        if (layer>=impl_->uploaded && (!impl_->adaptive || !impl_->uploaded))
+        if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
         if (layer==39 && b.calls>=32 && impl_->uploaded<40)
             impl_->stage_until(impl_->uploaded+1);
