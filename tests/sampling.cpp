@@ -14,6 +14,10 @@ int main() {
         fd3::Sampler ref(17, {mode, .7f, 0, .7f, .001f});
         if (ref.residual(x) != 0) throw std::runtime_error("best legal residual");
     }
+    for (int i=1024; i<4096; ++i) x[i]=100;
+    fd3::Sampler masked(17, {fd3::Mode::ras,.7f,30});
+    if (masked.residual(x)!=0) throw std::runtime_error("all top-k columns illegal");
+    for (int i=1024; i<4096; ++i) x[i]=-.02f*i;
     fd3::Sampler repeat(17, {fd3::Mode::argmax});
     repeat.observe(8);
     x[3000] = -60;

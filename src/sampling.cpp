@@ -25,16 +25,25 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
         scaled[i] = logits[i] / std::max(temperature, 1e-5f);
         if (!std::isfinite(scaled[i])) throw std::runtime_error("invalid logits");
     }
-    std::sort(rank.begin(), rank.end(), [&](int a, int b) {
+    auto higher = [&](int a, int b) {
         return scaled[a] == scaled[b] ? a < b : scaled[a] > scaled[b];
-    });
+    };
+    size_t keep = k > 0 ? std::min(size_t(k),rank.size()) : rank.size();
+    if (keep < rank.size()) {
+        std::partial_sort(rank.begin(),rank.begin()+keep,rank.end(),higher);
+        // Reference modes retain the best legal code even outside top-k.
+        if (std::none_of(rank.begin(),rank.begin()+keep,[&](int i){return size_t(i)<legal;})) {
+            std::sort(rank.begin()+keep,rank.end(),higher);
+            keep = rank.size();
+        }
+    } else std::sort(rank.begin(),rank.end(),higher);
     float peak = scaled[rank.front()];
     double total = 0;
     for (int id : rank) total += std::exp(scaled[id] - peak);
     double cumulative = 0;
     float best = -1, legal_peak = 0;
     int winner = -1;
-    for (size_t i = 0; i < rank.size(); ++i) {
+    for (size_t i = 0; i < keep; ++i) {
         const uint64_t hi = rng_();
         const uint64_t bits = (hi << 32) | rng_();
         double u = (bits & ((1ull << 53) - 1)) * 0x1p-53;
@@ -53,6 +62,7 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
             best = score;
         }
     }
+    rng_.discard(2*(rank.size()-keep));
     return winner;
 }
 
