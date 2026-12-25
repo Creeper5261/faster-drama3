@@ -1,5 +1,5 @@
 #pragma once
-#include "model.hpp"
+#include "sampling.hpp"
 #include <functional>
 
 namespace fd3 {
@@ -9,6 +9,7 @@ struct Request {
     std::vector<int> prompt;
     uint32_t seed;
     size_t max_frames;
+    Sampling sampling{};
 };
 Finish generate(const Model&, const Request&, const Sink&, std::ostream* trace = nullptr);
 }

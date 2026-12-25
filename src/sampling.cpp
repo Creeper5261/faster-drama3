@@ -1,0 +1,82 @@
+#include "sampling.hpp"
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+
+namespace fd3 {
+Sampler::Sampler(uint32_t seed, Sampling opt) : rng_(seed), options_(opt) {
+    bool standard = opt.mode == Mode::standard;
+    if (opt.epsilon == -1) options_.epsilon = standard ? 0.f : .001f;
+    if (!std::isfinite(opt.temperature) || !std::isfinite(opt.top_p) ||
+        !(options_.epsilon >= 0 && options_.epsilon < 1) ||
+        (standard && (opt.top_k < 1 || options_.epsilon != 0)))
+        throw std::invalid_argument("invalid sampling parameters");
+}
+
+// Match CPU exponential sampling's high-word-first MT stream and 53-bit uniforms.
+// Even masked ranks consume noise, so pruning cannot shift the next head's draws.
+int Sampler::draw(const Vec& logits, float temperature, int k, float p, float epsilon, size_t legal) {
+    if (logits.empty() || !legal) throw std::invalid_argument("empty logits");
+    std::vector<int> rank(logits.size());
+    std::iota(rank.begin(), rank.end(), 0);
+    Vec scaled(logits.size());
+    for (size_t i = 0; i < logits.size(); ++i) {
+        scaled[i] = logits[i] / std::max(temperature, 1e-5f);
+        if (!std::isfinite(scaled[i])) throw std::runtime_error("invalid logits");
+    }
+    std::sort(rank.begin(), rank.end(), [&](int a, int b) {
+        return scaled[a] == scaled[b] ? a < b : scaled[a] > scaled[b];
+    });
+    float peak = scaled[rank.front()];
+    double total = 0;
+    for (int id : rank) total += std::exp(scaled[id] - peak);
+    double cumulative = 0;
+    float best = -1, legal_peak = 0;
+    int winner = -1;
+    for (size_t i = 0; i < rank.size(); ++i) {
+        const uint64_t hi = rng_();
+        const uint64_t bits = (hi << 32) | rng_();
+        double u = (bits & ((1ull << 53) - 1)) * 0x1p-53;
+        int id = rank[i];
+        float prob = static_cast<float>(std::exp(scaled[id] - peak) / total);
+        cumulative += prob;
+        if (static_cast<size_t>(id) >= legal) continue;
+        // Filter in the full vocabulary, always keeping the best legal column.
+        if (winner < 0) legal_peak = scaled[id];
+        else if ((k > 0 && i >= static_cast<size_t>(k)) ||
+                 (p < 1.f && static_cast<float>(cumulative) > p) || prob < epsilon) continue;
+        float noise = static_cast<float>(-std::log1p(-u));
+        float score = std::exp(scaled[id] - legal_peak) / noise;
+        if (winner < 0 || score > best) {
+            winner = id;
+            best = score;
+        }
+    }
+    return winner;
+}
+
+void Sampler::observe(int id) {
+    recent_.push_back(id);
+    if (recent_.size() > 16) recent_.pop_front();
+}
+
+int Sampler::semantic(const Vec& logits) {
+    const auto& s = options_;
+    int first = draw(logits, s.temperature, s.top_k, s.top_p, s.epsilon, logits.size());
+    int retry = s.mode == Mode::argmax
+        ? static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin())
+        : draw(logits, 1.f, 30, .95f, 0.f, logits.size());
+    bool repeated = (first != 0 || s.mode != Mode::standard) &&
+        std::find(recent_.begin(), recent_.end(), first) != recent_.end();
+    int chosen = repeated ? retry : first;
+    observe(chosen);
+    return chosen;
+}
+
+int Sampler::residual(const Vec& logits) {
+    const auto& s = options_;
+    return draw(logits, s.temperature, s.top_k, s.top_p, 0,
+                s.mode == Mode::standard ? logits.size() : 1024);
+}
+}

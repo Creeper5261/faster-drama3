@@ -1,19 +1,17 @@
 #pragma once
 
-#include "model.hpp"
+#include "sampling.hpp"
 
 #include <array>
 #include <cstdint>
-#include <deque>
 #include <optional>
-#include <random>
 
 namespace fd3 {
 
 // One instance per utterance. Model storage must outlive the session.
 class Speech {
 public:
-    Speech(const Model& model, std::uint64_t seed);
+    Speech(const Model& model, uint32_t seed, Sampling options = {}, std::span<const int> prompt = {});
     // Feed all prompt positions except the last. sample() consumes that position.
     void prefill(const Vec& normalized_hidden);
     std::optional<Codes> sample(const Vec& normalized_hidden);
@@ -30,8 +28,7 @@ private:
     void tower(Vec hidden, Codes* codes);
     const Tensor *tokens_, *semantic_, *books_;
     std::array<Layer, 13> layers_;
-    std::mt19937 rng_;
-    std::deque<int> recent_;
+    Sampler sampler_;
     std::optional<Codes> previous_;
 };
 

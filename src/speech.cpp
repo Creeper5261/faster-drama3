@@ -36,47 +36,14 @@ void add(Vec& x, const Vec& y) {
     for (std::size_t i = 0; i < x.size(); ++i) x[i] += y[i];
 }
 
-double uniform(std::mt19937& rng) {
-    const double low = rng();
-    return (rng() + low * 0x1p-32) * 0x1p-32;
-}
-
-int draw(const Vec& logits, double u, float temperature = 0.7f, double p = 0.7) {
-    if (logits.empty() || !std::all_of(logits.begin(), logits.end(),
-            [](float x) { return std::isfinite(x); }))
-        throw std::runtime_error("Invalid speech logits");
-
-    std::vector<int> ids(logits.size());
-    std::iota(ids.begin(), ids.end(), 0);
-    auto end = ids.begin() + std::min<std::size_t>(30, ids.size());
-    std::partial_sort(ids.begin(), end, ids.end(), [&](int a, int b) {
-        return logits[a] == logits[b] ? a < b : logits[a] > logits[b];
-    });
-
-    // Top-p uses the full vocabulary mass, excluding the crossing candidate
-    // unless it is the highest-ranked token.
-    const double peak = logits[ids.front()] / temperature;
-    auto mass = [&](float x) { return std::exp(x / temperature - peak); };
-    double total = 0;
-    for (float x : logits) total += mass(x);
-    std::array<double, 30> cdf{};
-    cdf[0] = 1;
-    int count = 1;
-    while (ids.begin() + count < end) {
-        double next = cdf[count - 1] + mass(logits[ids[count]]);
-        if (next > p * total) break;
-        cdf[count++] = next;
-    }
-    auto pos = std::lower_bound(cdf.begin(), cdf.begin() + count, u * cdf[count - 1]);
-    return ids[pos - cdf.begin()];
-}
 } // namespace
 
-Speech::Speech(const Model& model, std::uint64_t seed)
+Speech::Speech(const Model& model, uint32_t seed, Sampling options, std::span<const int> prompt)
     : tokens_(&weight(model, "model.language_model.embed_tokens", {252288, width})),
       semantic_(&weight(model, "lm_head", {252288, width})),
       books_(&weight(model, "audio_decoder.codebook_embeddings", {10 * vocabulary, width})),
-      rng_(static_cast<std::uint32_t>(seed)) {
+      sampler_(seed, options) {
+    for (auto token : prompt) sampler_.observe(token == eos ? 0 : -1);
     for (int i = 0; i < static_cast<int>(layers_.size()); ++i) {
         auto& layer = layers_[i];
         bool common = i < shared;
@@ -187,7 +154,7 @@ void Speech::tower(Vec hidden, Codes* codes) {
 
         // The four shared layers and first residual layer all receive C0.
         if (codes && layer.head)
-            (*codes)[++book] = draw(layer.head->mul(hidden), uniform(rng_));
+            (*codes)[++book] = sampler_.residual(layer.head->mul(hidden));
     }
 }
 
@@ -199,17 +166,11 @@ void Speech::prefill(const Vec& hidden) {
 std::optional<Codes> Speech::sample(const Vec& hidden) {
     Vec logits = semantic_->mul_rows(hidden, first_voice, vocabulary);
     logits.insert(logits.begin(), semantic_->mul_rows(hidden, eos, 1).front());
-    int code = draw(logits, uniform(rng_)) - 1;
-    // Consume the second draw even when C0 is new, preserving the seeded stream.
-    double retry = uniform(rng_);
-    if (std::find(recent_.begin(), recent_.end(), code) != recent_.end())
-        code = draw(logits, retry, 1.f, 0.95) - 1;
+    int code = sampler_.semantic(logits) - 1;
     if (code < 0) return std::nullopt;
 
     Codes result{code};
     tower(hidden, &result);
-    recent_.push_back(code);
-    if (recent_.size() > 16) recent_.pop_front();
     previous_ = result;
     return result;
 }

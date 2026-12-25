@@ -1,0 +1,25 @@
+#include "sampling.hpp"
+#include <stdexcept>
+
+int main() {
+    fd3::Vec x(4096);
+    for (int i = 0; i < 4096; ++i) x[i] = -.02f*i;
+    fd3::Sampler standard(17, {});
+    // CPU torch exponential draws over the sorted full vocabulary, including masked ranks.
+    for (int expected : {8,2,10,8,19,6,18,16,15,5})
+        if (standard.residual(x) != expected) throw std::runtime_error("sampler stream");
+    x[3000] = 100;
+    if (standard.residual(x) != 3000) throw std::runtime_error("default vocabulary");
+    for (auto mode : {fd3::Mode::ras, fd3::Mode::argmax}) {
+        fd3::Sampler ref(17, {mode, .7f, 0, .7f, .001f});
+        if (ref.residual(x) != 0) throw std::runtime_error("best legal residual");
+    }
+    fd3::Sampler repeat(17, {fd3::Mode::argmax});
+    repeat.observe(8);
+    x[3000] = -60;
+    if (repeat.semantic(x) != 0) throw std::runtime_error("repeat fallback");
+    try {
+        fd3::Sampler invalid(17, {fd3::Mode::standard, .7f, 30, .7f, .1f});
+        return 1;
+    } catch (const std::invalid_argument&) {}
+}

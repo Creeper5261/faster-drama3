@@ -15,15 +15,18 @@ Finish generate(const Model& model, const Request& request, const Sink& sink, st
     const auto start = Clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(Clock::now()-start).count(); };
     auto& ids = request.prompt;
-    if (ids.empty() || ids.size() > 4096 || request.max_frames == 0 || request.max_frames > 4096)
-        throw std::invalid_argument("prompt and frame bounds are 1..4096");
+    if (ids.empty() || ids.size() > 8192 || request.max_frames == 0 || request.max_frames > 4096)
+        throw std::invalid_argument("expected 1..8192 prompt rows and 1..4096 generated frames");
     if (trace) {
-        *trace << std::setprecision(9) << "request " << request.seed << ' ' << request.max_frames << "\nprompt";
+        *trace << std::setprecision(9) << "request " << request.seed << ' ' << request.max_frames;
+        const auto& s = request.sampling;
+        *trace << ' ' << static_cast<int>(s.mode) << ' ' << s.temperature << ' ' << s.top_k
+               << ' ' << s.top_p << ' ' << s.epsilon << "\nprompt";
         for (auto id : ids) *trace << ' ' << id;
         *trace << '\n';
     }
     Backbone backbone(model, trace);
-    Speech speech(model, request.seed);
+    Speech speech(model, request.seed, request.sampling, ids);
     Dac dac(model);
     const auto& tokens = model["model.language_model.embed_tokens.weight"];
     Vec hidden;

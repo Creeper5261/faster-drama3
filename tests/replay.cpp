@@ -22,7 +22,14 @@ struct Trace {
             std::istringstream fields(line);
             std::string kind;
             fields >> kind;
-            if (kind == "request") fields >> req.seed >> req.max_frames;
+            if (kind == "request") {
+                int mode;
+                auto& s = req.sampling;
+                check(bool(fields >> req.seed >> req.max_frames >> mode >> s.temperature
+                                  >> s.top_k >> s.top_p >> s.epsilon) && mode >= 0 && mode <= 2,
+                      "expected M2.5 sampling metadata");
+                s.mode = static_cast<fd3::Mode>(mode);
+            }
             if (kind == "prompt")
                 for (int id; fields >> id;) req.prompt.push_back(id);
             if (kind == "route") routes.push_back(line);
