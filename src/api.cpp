@@ -1,4 +1,7 @@
 #include "fd3.h"
+#ifdef FD3_CUDA
+#include "hybrid.hpp"
+#endif
 #include "session.hpp"
 #include "tokenizer.hpp"
 #include <algorithm>
@@ -11,6 +14,9 @@
 struct fd3_model {
     fd3::Model weights;
     fd3::Tokenizer tokenizer;
+#ifdef FD3_CUDA
+    std::unique_ptr<fd3::Hybrid> hybrid;
+#endif
     explicit fd3_model(const char* path)
         : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path))), tokenizer(weights) {}
 };
@@ -57,6 +63,18 @@ fd3_model* fd3_open(const char* path) try {
     return nullptr;
 }
 
+int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib) try {
+#ifdef FD3_CUDA
+    if (!model || cpu>40 || slots>256) return failed("invalid CUDA plan");
+    model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib);
+    error_text[0]=0;
+    return FD3_OK;
+#else
+    return failed("built without FD3_CUDA");
+#endif
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("CUDA configuration failed"); }
+
 int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
               fd3_sink sink, void* context) try {
     error_text[0] = 0;
@@ -72,9 +90,15 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
         trace.open(path);
     }
     Threads threads;
-    auto reason = fd3::generate(model->weights, request, [&](std::span<const int16_t> pcm) {
+    fd3::Sink output = [&](std::span<const int16_t> pcm) {
         return sink(pcm.data(), static_cast<uint32_t>(pcm.size()), context) != 0;
-    }, opt->trace_path ? &trace : nullptr);
+    };
+    auto log = opt->trace_path ? &trace : nullptr;
+    auto reason =
+#ifdef FD3_CUDA
+        model->hybrid ? model->hybrid->run(model->weights, request, output, log) :
+#endif
+        fd3::generate(model->weights, request, output, log);
     if (opt->trace_path) {
         trace << "finish " << (reason == fd3::Finish::eos ? "eos" :
                  reason == fd3::Finish::limit ? "length" : "cancelled") << '\n';

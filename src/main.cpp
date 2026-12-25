@@ -16,6 +16,7 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
+    "  --cuda [--cpu-layers 30 --slots 24 --vram-mib 0]\n"
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
     "Additional texts reuse one model and produce OUTPUT-2.wav, OUTPUT-3.wav, ...\n"
@@ -102,10 +103,13 @@ int run(const std::vector<std::string>& args) {
         throw std::runtime_error("incompatible fd3 library");
     std::string model, out;
     std::vector<std::string> texts;
-    bool trace = false, pcm = false;
+    bool trace = false, pcm = false, cuda = false, plan = false;
+    uint32_t cpu=30, slots=0, mib=0;
+    bool explicit_slots=false;
     for (size_t i = 1; i < args.size(); ++i) {
         auto& key = args[i];
         if (key == "--help" || key == "-h") { std::cout << usage; return 0; }
+        if (key == "--cuda") { cuda = true; continue; }
         if (key == "--trace") { trace = true; continue; }
         if (key == "--pcm") { pcm = true; continue; }
         if (++i == args.size()) throw std::invalid_argument("missing value for " + key);
@@ -113,6 +117,9 @@ int run(const std::vector<std::string>& args) {
         if (key == "-m" || key == "--model") model = value;
         else if (key == "-t" || key == "--text") texts.push_back(value);
         else if (key == "-o" || key == "--output") out = value;
+        else if (key == "--cpu-layers") { cpu=number<uint32_t>(value); plan=true; }
+        else if (key == "--slots") { slots=number<uint32_t>(value); explicit_slots=plan=true; }
+        else if (key == "--vram-mib") { mib=number<uint32_t>(value); plan=true; }
         else if (key == "--seed") options.seed = number<uint32_t>(value);
         else if (key == "--max-frames") options.max_frames = number<uint32_t>(value);
         else if (key == "--temperature") options.temperature = number<float>(value);
@@ -139,6 +146,10 @@ int run(const std::vector<std::string>& args) {
     }
     std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(fd3_open(model.c_str()),fd3_close);
     if (!handle) throw std::runtime_error(fd3_error());
+    if (!cuda && plan) throw std::invalid_argument("placement requires --cuda");
+    if (!explicit_slots && cpu<40) slots=24;
+    if (cuda && fd3_cuda(handle.get(),cpu,slots,mib)!=FD3_OK)
+        throw std::runtime_error(fd3_error());
     for (size_t i = 0; i < texts.size(); ++i) {
         auto sidecar = names[i] + ".trace";
         options.trace_path = trace ? sidecar.c_str() : nullptr;

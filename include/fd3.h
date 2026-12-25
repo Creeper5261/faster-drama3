@@ -46,6 +46,9 @@ typedef int (*fd3_sink)(const int16_t* samples, uint32_t count, void* context);
 FD3_API uint32_t fd3_version(void);
 FD3_API int fd3_defaults(fd3_options* options, uint32_t size);
 FD3_API fd3_model* fd3_open(const char* path);
+/* Configure CUDA before speaking, with no concurrent calls. Zero MiB uses
+   available memory less a safety reserve. CPU layers apply to routed experts only. */
+FD3_API int fd3_cuda(fd3_model*, uint32_t cpu_layers, uint32_t slots, uint32_t mib);
 /* One call per utterance. Use the same handle for consecutive calls.
    The caller owns options and context and must keep the handle alive. */
 FD3_API int fd3_speak(const fd3_model* model, const char* text,
