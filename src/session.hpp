@@ -1,0 +1,14 @@
+#pragma once
+#include "model.hpp"
+#include <functional>
+
+namespace fd3 {
+enum class Finish { eos, limit, cancelled };
+using Sink = std::function<bool(std::span<const int16_t>)>;
+struct Request {
+    std::vector<int> prompt;
+    uint32_t seed;
+    size_t max_frames;
+};
+Finish generate(const Model&, const Request&, const Sink&, std::ostream* trace = nullptr);
+}
