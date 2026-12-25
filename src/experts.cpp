@@ -1,0 +1,114 @@
+#include "experts.hpp"
+#include <cmath>
+#include <cstring>
+#include <immintrin.h>
+
+namespace fd3 {
+namespace {
+using Byte = unsigned char;
+struct alignas(32) Input {
+    __m256i groups[8], low[8];
+    __m256 sums;
+    float scale;
+};
+
+float reduce(__m256 a) {
+    auto v = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1));
+    v = _mm_add_ps(v, _mm_movehl_ps(v,v));
+    return _mm_cvtss_f32(_mm_add_ss(v, _mm_shuffle_ps(v,v,1)));
+}
+
+// Signed 15-bit activations. Splitting q as 128*upper + lower permits two
+// exact AVX2 byte dot products without the error of an 8-bit activation.
+void pack(Input& block, const float* x) {
+    __m256 peak = _mm256_setzero_ps();
+    for (int j = 0; j < 256; j += 8)
+        peak = _mm256_max_ps(peak, _mm256_andnot_ps(_mm256_set1_ps(-0.f), _mm256_loadu_ps(x+j)));
+    auto v = _mm_max_ps(_mm256_castps256_ps128(peak), _mm256_extractf128_ps(peak,1));
+    v = _mm_max_ps(v, _mm_movehl_ps(v,v));
+    float a = _mm_cvtss_f32(_mm_max_ss(v, _mm_shuffle_ps(v,v,1)));
+    block.scale = a/16383.f;
+    auto inv = _mm256_set1_ps(a > 0 ? 16383.f/a : 0.f);
+    alignas(32) float sums[8];
+    for (int j = 0; j < 8; ++j, x += 32) {
+        auto load = [&](int i) {
+            return _mm256_cvtps_epi32(_mm256_mul_ps(inv, _mm256_loadu_ps(x+i)));
+        };
+        auto q0=load(0), q1=load(8), q2=load(16), q3=load(24);
+        sums[j] = reduce(_mm256_cvtepi32_ps(_mm256_add_epi32(
+            _mm256_add_epi32(q0,q1), _mm256_add_epi32(q2,q3))));
+        auto combine = [](__m256i a,__m256i b,__m256i c,__m256i d) {
+            auto q = _mm256_packs_epi16(_mm256_packs_epi32(a,b),_mm256_packs_epi32(c,d));
+            return _mm256_permutevar8x32_epi32(q,_mm256_setr_epi32(0,4,1,5,2,6,3,7));
+        };
+        auto upper = [](__m256i v) { return _mm256_srai_epi32(v,7); };
+        auto lower = [](__m256i v) { return _mm256_and_si256(v,_mm256_set1_epi32(127)); };
+        block.groups[j] = combine(upper(q0),upper(q1),upper(q2),upper(q3));
+        block.low[j] = combine(lower(q0),lower(q1),lower(q2),lower(q3));
+    }
+    block.sums = _mm256_load_ps(sums);
+}
+
+// Per 256 weights Q4_K packs eight six-bit scales followed by eight
+// six-bit minima, interleaving the high bits in the first eight bytes.
+template<int blocks>
+float project(const Byte* p, const Input* x) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int i = 0; i < blocks; ++i, p += 144, ++x) {
+        uint32_t a,b,c;
+        std::memcpy(&a,p+4,4);
+        std::memcpy(&b,p+8,4);
+        std::memcpy(&c,p+12,4);
+        uint32_t s[2] = {a & 0x3f3f3f3fu, (c & 0x0f0f0f0fu) | ((a >> 2) & 0x30303030u)};
+        __m128i minima = _mm_set_epi32(0,0, ((c>>4)&0x0f0f0f0f)|((b>>2)&0x30303030), b&0x3f3f3f3f);
+        __m256i prod = _mm256_setzero_si256(), tail = prod;
+        for (int j = 0; j < 4; ++j) {
+            auto w = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p+16+j*32));
+            auto lo = _mm256_and_si256(w,_mm256_set1_epi8(15));
+            auto hi = _mm256_and_si256(_mm256_srli_epi16(w,4),_mm256_set1_epi8(15));
+            // Pair sums are bounded by 2*15*128, so maddubs cannot saturate.
+            auto pl = _mm256_maddubs_epi16(lo,x->groups[2*j]);
+            auto ph = _mm256_maddubs_epi16(hi,x->groups[2*j+1]);
+            auto sl = _mm256_set1_epi16((s[j/2] >> ((j%2)*16)) & 63);
+            auto sh = _mm256_set1_epi16((s[j/2] >> ((j%2)*16+8)) & 63);
+            prod = _mm256_add_epi32(prod,_mm256_madd_epi16(pl,sl));
+            prod = _mm256_add_epi32(prod,_mm256_madd_epi16(ph,sh));
+            tail = _mm256_add_epi32(tail,_mm256_madd_epi16(_mm256_maddubs_epi16(lo,x->low[2*j]),sl));
+            tail = _mm256_add_epi32(tail,_mm256_madd_epi16(_mm256_maddubs_epi16(hi,x->low[2*j+1]),sh));
+        }
+        prod = _mm256_add_epi32(_mm256_slli_epi32(prod,7),tail);
+        uint16_t d,m;
+        std::memcpy(&d,p,2);
+        std::memcpy(&m,p+2,2);
+        auto offset = _mm256_mul_ps(x->sums, _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(minima)));
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(prod),_mm256_set1_ps(_cvtsh_ss(d)*x->scale),acc);
+        acc = _mm256_fnmadd_ps(offset,_mm256_set1_ps(_cvtsh_ss(m)*x->scale),acc);
+    }
+    return reduce(acc);
+}
+} // namespace
+
+void Experts::host(const Byte* const* weights, const float* input, const int* ids,
+                   const float* probs, float* residual) {
+    Input x[8];
+    for (int i=0; i<8; ++i) pack(x[i], input+i*256);
+    alignas(64) float outputs[8][2048];
+    #pragma omp parallel for schedule(static) num_threads(8)
+    for (int k=0; k<8; ++k) {
+        size_t start = size_t(ids[k]) * 512 * 8 * 144;
+        float mid[512];
+        for (int j=0; j<512; ++j) {
+            size_t pos = start+j*8*144;
+            float g = project<8>(weights[0]+pos,x);
+            mid[j] = (g/(1.f+std::exp(-g))) * project<8>(weights[1]+pos,x);
+        }
+        Input y[2];
+        for (int i=0; i<2; ++i) pack(y[i],mid+i*256);
+        for (int j=0; j<2048; ++j)
+            outputs[k][j] = project<2>(weights[2]+start+j*2*144,y);
+    }
+    for (int k=0; k<8; ++k)
+        for (int j=0; j<2048; ++j)
+            residual[j] += probs[k]*outputs[k][j];
+}
+} // namespace fd3
