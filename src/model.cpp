@@ -1,0 +1,235 @@
+#include "model.hpp"
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <map>
+#include <ostream>
+#include <set>
+#include <stdexcept>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace fd3 {
+namespace {
+using Byte = unsigned char;
+using View = std::span<const Byte>;
+void require(bool ok, const std::string& what) {
+    if (!ok) throw std::runtime_error("Drama-3 GGUF: " + what);
+}
+
+std::shared_ptr<const Byte> map_file(const std::filesystem::path& path, size_t& length) {
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(file != INVALID_HANDLE_VALUE, "open failed");
+    LARGE_INTEGER size{};
+    HANDLE mapping = GetFileSizeEx(file, &size)
+        ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    CloseHandle(file);
+    require(mapping, "mapping failed");
+    length = size.QuadPart;
+    auto p = static_cast<const Byte*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+    CloseHandle(mapping);
+    require(p, "view failed");
+    return {p, [](const Byte* addr) { UnmapViewOfFile(addr); }};
+#else
+    int fd = open(path.c_str(), O_RDONLY);
+    require(fd >= 0, "open failed");
+    struct stat s{};
+    void* p = MAP_FAILED;
+    if (fstat(fd, &s) == 0 && s.st_size > 0) {
+        length = s.st_size;
+        p = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
+    }
+    close(fd);
+    require(p != MAP_FAILED, "mapping failed");
+    return {static_cast<const Byte*>(p), [length](const Byte* addr) {
+        munmap(const_cast<Byte*>(addr), length);
+    }};
+#endif
+}
+
+struct Reader {
+    View input;
+    View take(size_t n) {
+        require(n <= input.size(), "truncated field");
+        auto bytes = input.first(n);
+        input = input.subspan(n);
+        return bytes;
+    }
+    template<class T> T read() {
+        T value;
+        std::memcpy(&value, take(sizeof(T)).data(), sizeof(T));
+        return value;
+    }
+    std::string str() {
+        auto n = read<uint64_t>();
+        require(n <= 1 << 22, "oversize string");
+        return {reinterpret_cast<const char*>(take(n).data()), n};
+    }
+    size_t width(unsigned t) {
+        constexpr int widths[] = {1,1,2,2,4,4,4,1,0,0,8,8,8};
+        require(t < std::size(widths) && widths[t], "invalid field type");
+        return widths[t];
+    }
+};
+
+size_t tensor_bytes(int type, size_t size, size_t last) {
+    switch (type) {
+        case 0: return size * 4;
+        case 1: return size * 2;
+        case 8: require(last % 32 == 0, "Q8_0 row"); return size / 32 * 34;
+        case 12: require(last % 256 == 0, "Q4_K row"); return size / 256 * 144;
+        default: throw std::runtime_error("unsupported GGUF encoding");
+    }
+}
+}
+
+Model::Model(const std::filesystem::path& path) {
+    static_assert(sizeof(size_t) == 8 && std::endian::native == std::endian::little);
+    size_t length = 0;
+    storage_ = map_file(path, length);
+    Reader r{{storage_.get(), length}};
+    require(r.read<uint32_t>() == 0x46554747 && r.read<uint32_t>() == 3, "expected GGUF v3");
+    auto n = r.read<uint64_t>(), k = r.read<uint64_t>();
+    require(n && n <= 65536 && k <= 4096, "directory bounds");
+    std::vector<std::string> names, files;
+    std::vector<uint64_t> offsets;
+    View data;
+    std::set<std::string> keys;
+    bool drama = false;
+    for (size_t i = 0; i < k; ++i) {
+        auto key = r.str();
+        require(keys.insert(key).second, "duplicate metadata");
+        fields_.push_back(key);
+        auto t = r.read<uint32_t>();
+        if (t == 8) {
+            auto value = r.str();
+            if (key == "audiocpp.model_spec.family") drama = value == "fish_drama3";
+        } else if (t == 9) {
+            auto el = r.read<uint32_t>();
+            auto count = r.read<uint64_t>();
+            require(count <= (1ull << 30), "metadata array");
+            if (el == 8) {
+                require(count <= 65536, "string array");
+                for (size_t j = 0; j < count; ++j) {
+                    auto v = r.str();
+                    if (key == "audiocpp.tensor_names") names.push_back(v);
+                    if (key == "audiocpp.embedded_files.names") files.push_back(v);
+                }
+            } else if (key == "audiocpp.embedded_files.offsets") {
+                require((el == 10 || el == 11) && count <= 65537, "file offsets");
+                while (count--) offsets.push_back(r.read<uint64_t>());
+            } else {
+                auto bytes = r.take(count * r.width(el));
+                if (key == "audiocpp.embedded_files.data" && el == 0) data = bytes;
+            }
+        } else if (key == "general.alignment") {
+            require(t == 4 && r.read<uint32_t>() == 32, "alignment");
+        } else r.take(r.width(t));
+    }
+    require(drama && names.size() == n, "wrong family or missing logical names");
+    require(offsets.size() == files.size()+1 && offsets.back() == data.size() &&
+            std::is_sorted(offsets.begin(), offsets.end()), "embedded file layout");
+    for (size_t i = 0; i < files.size(); ++i)
+        if (files[i] == "tokenizer.json")
+            tokenizer_ = data.subspan(offsets[i], offsets[i+1]-offsets[i]);
+    require(!tokenizer_.empty(), "missing tokenizer");
+    std::set<std::string> physical;
+    std::map<size_t, Tensor*> ranges;
+    for (size_t i = 0; i < n; ++i) {
+        auto name = r.str();
+        require(physical.insert(name).second, "duplicate descriptor");
+        require(name == names[i] || name == "_audiocpp." + std::to_string(i), "invalid alias");
+        auto rank = r.read<uint32_t>();
+        require(rank && rank <= 4, "tensor rank");
+        Tensor x{};
+        x.shape.resize(rank);
+        size_t count = 1;
+        while (rank) {
+            auto dim = r.read<uint64_t>();
+            require(dim && dim <= length / count, "invalid dimension");
+            x.shape[--rank] = dim;
+            count *= dim;
+        }
+        require(count <= SIZE_MAX / 4, "tensor overflow");
+        x.type = r.read<uint32_t>();
+        x.bytes = tensor_bytes(x.type, count, x.shape.back());
+        auto offset = r.read<uint64_t>();
+        require(offset % 32 == 0, "unaligned offset");
+        auto [it, inserted] = tensors_.emplace(names[i], x);
+        require(inserted && ranges.emplace(offset, &it->second).second, "duplicate tensor");
+    }
+    r.take((length - r.input.size()) % 32 ? 32 - (length - r.input.size()) % 32 : 0);
+    size_t end = 0;
+    for (auto [start, tensor] : ranges) {
+        require(start >= end && start <= r.input.size() && tensor->bytes <= r.input.size()-start,
+                "overlapping or out-of-bounds tensor");
+        tensor->data = r.input.data() + start;
+        end = start + tensor->bytes;
+    }
+    auto check = [&](std::string key, std::vector<size_t> shape) {
+        require((*this)[key].shape == shape, "wrong shape: " + key);
+    };
+    check("lm_head.weight", {252288,2048});
+    check("model.language_model.embed_tokens.weight", {252288,2048});
+    for (int i = 0; i < 40; ++i) {
+        auto p = "model.language_model.layers." + std::to_string(i) + ".";
+        check(p+"mlp.experts.gate_proj.weight", {256,512,2048});
+        check(p+"mlp.experts.up_proj.weight", {256,512,2048});
+        check(p+"mlp.experts.down_proj.weight", {256,2048,512});
+        check(p+"mlp.gate.weight", {256,2048});
+        check(p+"mlp.shared_expert_gate.weight", {2048});
+        check(p+"mlp.shared_expert.down_proj.weight", {2048,512});
+        if (i%4 == 3) check(p+"self_attn.q_proj.weight", {8192,2048});
+        else check(p+"linear_attn.in_proj_qkv.weight", {8192,2048});
+    }
+    for (int i = 0; i < 9; ++i) {
+        auto idx = std::to_string(i);
+        check("audio_decoder_mtp.heads."+idx+".weight", {4096,2048});
+        check("audio_decoder_mtp.layers."+idx+".transformer_layer.attention.wqkv.weight", {9216,2048});
+        if (i < 4)
+            check("audio_decoder_mtp_shared.layers."+idx+".transformer_layer.attention.wqkv.weight", {9216,2048});
+        check("quantizer.quantizer.quantizers."+idx+".codebook.weight", {1024,8});
+    }
+    check("quantizer.semantic_quantizer.quantizers.0.codebook.weight", {4096,8});
+    check("decoder.model.0.conv.weight", {1536,1024,7});
+}
+
+const Tensor& Model::operator[](const std::string& key) const {
+    auto it = tensors_.find(key);
+    if (it == tensors_.end()) it = tensors_.find("model_weights/"+key);
+    if (it == tensors_.end()) it = tensors_.find("codec_weights/"+key);
+    if (it == tensors_.end()) throw std::runtime_error("missing tensor: "+key);
+    return it->second;
+}
+bool Model::has(const std::string& key) const {
+    return tensors_.contains(key) || tensors_.contains("model_weights/"+key) ||
+           tensors_.contains("codec_weights/"+key);
+}
+void Model::inspect(std::ostream& out) const {
+    std::map<int,size_t> counts;
+    std::map<std::string,size_t> budgets;
+    for (auto& key : fields_) out << "metadata " << key << '\n';
+    for (auto& [key,t] : tensors_) {
+        out << key << " type=" << t.type << " offset=" << (t.data-storage_.get());
+        for (auto d : t.shape) out << ' ' << d;
+        out << '\n';
+        ++counts[t.type];
+        budgets[key.starts_with("codec_weights/") ? "codec" :
+            key.find(".experts.") != std::string::npos ? "experts" :
+            key.starts_with("model_weights/audio_") ? "speech" : "backbone"] += t.bytes;
+    }
+    for (auto [type,n] : counts) out << "type " << type << " count " << n << '\n';
+    for (auto [module,bytes] : budgets) out << module << " bytes " << bytes << '\n';
+}
+}

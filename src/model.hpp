@@ -1,0 +1,40 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <iosfwd>
+#include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace fd3 {
+using Vec = std::vector<float>;
+using Codes = std::array<int, 10>;
+struct Tensor {
+    std::vector<size_t> shape;
+    int type;
+    const unsigned char* data;
+    size_t bytes;
+    Vec row(size_t index) const;
+    Vec mul(const Vec& x, size_t expert = 0) const;
+    Vec mul_rows(const Vec& x, size_t start, size_t count) const;
+    Vec values() const;
+};
+
+class Model {
+public:
+    explicit Model(const std::filesystem::path& path);
+    const Tensor& operator[](const std::string& key) const;
+    bool has(const std::string& key) const;
+    void inspect(std::ostream&) const;
+    std::span<const unsigned char> tokenizer() const { return tokenizer_; }
+private:
+    std::shared_ptr<const unsigned char> storage_;
+    std::unordered_map<std::string, Tensor> tensors_;
+    std::vector<std::string> fields_;
+    std::span<const unsigned char> tokenizer_;
+};
+}
