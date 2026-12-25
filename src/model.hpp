@@ -26,7 +26,7 @@ struct Tensor {
 
 class Model {
 public:
-    explicit Model(const std::filesystem::path& path);
+    explicit Model(const std::filesystem::path& path, bool preload=false);
     const Tensor& operator[](const std::string& key) const;
     bool has(const std::string& key) const;
     void inspect(std::ostream&) const;

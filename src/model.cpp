@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstring>
 #include <map>
+#include <fstream>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -24,6 +25,36 @@ using Byte = unsigned char;
 using View = std::span<const Byte>;
 void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error("Drama-3 GGUF: " + what);
+}
+
+// Read directly into the sole backing allocation. Avoid millions of
+// demand faults on remote or virtualized filesystems during generation.
+std::shared_ptr<const Byte> preload_file(const std::filesystem::path& path, size_t& length) {
+    length=std::filesystem::file_size(path);
+    size_t available=0;
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength=sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) available=status.ullAvailPhys;
+#elif defined(__linux__)
+    std::ifstream mem("/proc/meminfo");
+    std::string field;
+    while (mem>>field) {
+        if (field=="MemAvailable:") { mem>>available; available*=1024; break; }
+        std::getline(mem,field);
+    }
+#endif
+    constexpr size_t reserve=size_t(2)<<30;
+    require(length && available>reserve && length<=available-reserve,
+            "preload needs available host RAM for all weights and 2 GiB reserve");
+    std::shared_ptr<Byte[]> data(new Byte[length]);
+    constexpr size_t chunk=8u<<20;
+    std::ifstream input(path,std::ios::binary);
+    for (size_t offset=0; offset<length; offset+=chunk) {
+        input.read(reinterpret_cast<char*>(data.get()+offset),std::min(chunk,length-offset));
+        require(bool(input),"incomplete model preload");
+    }
+    return {data,data.get()};
 }
 
 std::shared_ptr<const Byte> map_file(const std::filesystem::path& path, size_t& length) {
@@ -94,10 +125,10 @@ size_t tensor_bytes(int type, size_t size, size_t last) {
 }
 }
 
-Model::Model(const std::filesystem::path& path) {
+Model::Model(const std::filesystem::path& path, bool preload) {
     static_assert(sizeof(size_t) == 8 && std::endian::native == std::endian::little);
     size_t length = 0;
-    storage_ = map_file(path, length);
+    storage_ = preload ? preload_file(path,length) : map_file(path,length);
     Reader r{{storage_.get(), length}};
     require(r.read<uint32_t>() == 0x46554747 && r.read<uint32_t>() == 3, "expected GGUF v3");
     auto n = r.read<uint64_t>(), k = r.read<uint64_t>();

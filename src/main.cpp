@@ -16,6 +16,7 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
+    "  --preload (read all weights into host RAM before the first request)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
@@ -105,11 +106,12 @@ int run(const std::vector<std::string>& args) {
     std::vector<std::string> texts;
     bool trace = false, pcm = false, cuda = false, plan = false;
     uint32_t cpu=40, slots=0, mib=0;
-    bool explicit_slots=false, compact=false;
+    bool explicit_slots=false, compact=false, preload=false;
     for (size_t i = 1; i < args.size(); ++i) {
         auto& key = args[i];
         if (key == "--help" || key == "-h") { std::cout << usage; return 0; }
         if (key == "--compact-tower") { compact = plan = true; continue; }
+        if (key == "--preload") { preload=true; continue; }
         if (key == "--cuda") { cuda = true; continue; }
         if (key == "--trace") { trace = true; continue; }
         if (key == "--pcm") { pcm = true; continue; }
@@ -145,8 +147,11 @@ int run(const std::vector<std::string>& args) {
             throw std::runtime_error("output already exists: " + file);
         names.push_back(file);
     }
-    std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(fd3_open(model.c_str()),fd3_close);
+    auto start=Clock::now();
+    auto open_model=preload?fd3_open_preloaded:fd3_open;
+    std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(open_model(model.c_str()),fd3_close);
     if (!handle) throw std::runtime_error(fd3_error());
+    if (trace) std::cout<<"model_open_s="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
     if (!cuda && plan) throw std::invalid_argument("placement requires --cuda");
     if (!explicit_slots && cpu<40) slots=24;
     if (cuda && fd3_cuda(handle.get(),cpu,slots,mib,compact)!=FD3_OK)

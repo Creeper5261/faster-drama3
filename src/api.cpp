@@ -17,8 +17,8 @@ struct fd3_model {
 #ifdef FD3_CUDA
     std::unique_ptr<fd3::Hybrid> hybrid;
 #endif
-    explicit fd3_model(const char* path)
-        : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path))), tokenizer(weights) {}
+    fd3_model(const char* path,bool preload)
+        : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),preload), tokenizer(weights) {}
 };
 
 namespace {
@@ -51,10 +51,10 @@ int fd3_defaults(fd3_options* options, uint32_t size) {
     return FD3_OK;
 }
 
-fd3_model* fd3_open(const char* path) try {
+static fd3_model* open_model(const char* path,bool preload) try {
     error_text[0] = 0;
     if (!path || !*path) throw std::invalid_argument("expected model path");
-    return new fd3_model(path);
+    return new fd3_model(path,preload);
 } catch (const std::exception& e) {
     failed(e.what());
     return nullptr;
@@ -62,6 +62,9 @@ fd3_model* fd3_open(const char* path) try {
     failed("model initialization failed");
     return nullptr;
 }
+
+fd3_model* fd3_open(const char* path) { return open_model(path,false); }
+fd3_model* fd3_open_preloaded(const char* path) { return open_model(path,true); }
 
 int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t compact) try {
 #ifdef FD3_CUDA
