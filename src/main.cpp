@@ -1,50 +1,172 @@
-#include "session.hpp"
+#include "fd3.h"
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
-#include <omp.h>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-// A line contains seed, frame cap and prompt IDs. PCM blocks are length-prefixed
-// in samples. A zero or negative header ends the request (EOS or frame cap).
-int main(int argc, char** argv) try {
-    if (argc < 2 || argc > 3) throw std::invalid_argument("usage: fd3 model.gguf [trace]");
-#ifdef _WIN32
-    _setmode(_fileno(stdout), _O_BINARY);
-#endif
-    if (!std::getenv("OMP_NUM_THREADS")) omp_set_num_threads(std::min(8, omp_get_num_procs()));
-    fd3::Model model(argv[1]);
-    std::ofstream trace;
-    if (argc == 3) {
-        trace.exceptions(std::ios::badbit | std::ios::failbit);
-        trace.open(argv[2]);
+
+namespace {
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+constexpr char usage[] =
+    "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
+    "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
+    "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
+    "Additional texts reuse one model and produce OUTPUT-2.wav, OUTPUT-3.wav, ...\n"
+    "Trace and PCM use .trace and .pcm appended to the WAV filename.\n";
+
+template<class T>
+T number(const std::string& s) {
+    T x{};
+    auto end = s.data() + s.size();
+    auto r = std::from_chars(s.data(), end, x);
+    if (r.ec != std::errc{} || r.ptr != end || !std::isfinite(x))
+        throw std::invalid_argument("invalid number: " + s);
+    return x;
+}
+
+fs::path path(const std::string& s) {
+    return fs::path(reinterpret_cast<const char8_t*>(s.c_str()));
+}
+
+struct Output {
+    const std::string& file;
+    bool pcm_requested;
+    std::ofstream wav, raw;
+    Output(const std::string& filename, bool pcm) : file(filename), pcm_requested(pcm) {}
+    uint32_t samples = 0;
+    Clock::time_point start = Clock::now();
+    double first = 0;
+
+    double elapsed() const {
+        return std::chrono::duration<double>(Clock::now() - start).count();
     }
-    auto header = [](int32_t value) {
-        std::cout.write(reinterpret_cast<const char*>(&value), sizeof value);
-    };
-    for (std::string line; std::getline(std::cin, line);) {
-        std::istringstream in(line);
-        fd3::Request req{};
-        if (!(in >> req.seed >> req.max_frames)) throw std::invalid_argument("invalid request");
-        while (in >> std::ws && !in.eof()) {
-            int id;
-            if (!(in >> id) || id < 0 || id >= 252288) throw std::invalid_argument("bad token");
-            req.prompt.push_back(id);
+    void open() {
+        wav.open(path(file), std::ios::binary);
+        if (!wav) throw std::runtime_error("cannot open WAV output");
+        if (pcm_requested) {
+            raw.open(path(file+".pcm"), std::ios::binary);
+            if (!raw) throw std::runtime_error("cannot open PCM output");
         }
-        auto reason = fd3::generate(model, req, [&](std::span<const int16_t> pcm) {
-            header(static_cast<int32_t>(pcm.size()));
-            std::cout.write(reinterpret_cast<const char*>(pcm.data()), pcm.size_bytes()).flush();
-            return std::cout.good();
-        }, argc == 3 ? &trace : nullptr);
-        if (reason == fd3::Finish::cancelled) return 1;
-        header(reason == fd3::Finish::eos ? 0 : -1);
-        std::cout.flush();
-        if (argc == 3) trace << "finish " << (reason == fd3::Finish::eos ? "eos" : "length") << std::endl;
+        header();
+    }
+
+    void header() {
+        // The model loader already requires little-endian hosts.
+        auto put = [&](auto n) { wav.write(reinterpret_cast<const char*>(&n), sizeof n); };
+        wav.seekp(0);
+        wav.write("RIFF",4);
+        put(uint32_t(36 + samples*2));
+        wav.write("WAVEfmt ",8);
+        put(uint32_t(16));
+        put(uint16_t(1));
+        put(uint16_t(1));
+        put(uint32_t(FD3_SAMPLE_RATE));
+        put(uint32_t(2*FD3_SAMPLE_RATE));
+        put(uint16_t(2));
+        put(uint16_t(16));
+        wav.write("data",4);
+        put(uint32_t(samples*2));
+    }
+
+    static int receive(const int16_t* pcm, uint32_t count, void* context) noexcept {
+        auto& self = *static_cast<Output*>(context);
+        if (!self.samples) {
+            self.first = self.elapsed();
+            try { self.open(); } catch (...) { return 0; }
+        }
+        auto bytes = reinterpret_cast<const char*>(pcm);
+        self.wav.write(bytes, count*2);
+        if (self.raw.is_open()) self.raw.write(bytes, count*2);
+        self.samples += count;
+        return self.wav.good() && self.raw.good();
+    }
+    void finish() {
+        if (!samples) throw std::runtime_error("no audio written");
+        header();
+        wav.close();
+        if (raw.is_open()) raw.close();
+        if (!wav || !raw || !samples) throw std::runtime_error("empty audio or output write failure");
+    }
+};
+
+int run(const std::vector<std::string>& args) {
+    fd3_options options{};
+    if (fd3_version() != FD3_ABI_VERSION || fd3_defaults(&options,sizeof options) != FD3_OK)
+        throw std::runtime_error("incompatible fd3 library");
+    std::string model, out;
+    std::vector<std::string> texts;
+    bool trace = false, pcm = false;
+    for (size_t i = 1; i < args.size(); ++i) {
+        auto& key = args[i];
+        if (key == "--help" || key == "-h") { std::cout << usage; return 0; }
+        if (key == "--trace") { trace = true; continue; }
+        if (key == "--pcm") { pcm = true; continue; }
+        if (++i == args.size()) throw std::invalid_argument("missing value for " + key);
+        auto& value = args[i];
+        if (key == "-m" || key == "--model") model = value;
+        else if (key == "-t" || key == "--text") texts.push_back(value);
+        else if (key == "-o" || key == "--output") out = value;
+        else if (key == "--seed") options.seed = number<uint32_t>(value);
+        else if (key == "--max-frames") options.max_frames = number<uint32_t>(value);
+        else if (key == "--temperature") options.temperature = number<float>(value);
+        else if (key == "--top-k") options.top_k = number<int>(value);
+        else if (key == "--top-p") options.top_p = number<float>(value);
+        else if (key == "--epsilon") options.epsilon = number<float>(value);
+        else if (key == "--sampling") {
+            if (value == "standard") options.sampling = FD3_STANDARD;
+            else if (value == "argmax") options.sampling = FD3_ARGMAX;
+            else if (value == "ras") options.sampling = FD3_RAS;
+            else throw std::invalid_argument("unknown sampler: " + value);
+        } else throw std::invalid_argument("unknown option: " + key);
+    }
+    if (texts.empty() || model.empty() || out.empty()) throw std::invalid_argument(usage);
+    std::vector<std::string> names;
+    auto extension = path(out).extension().u8string().size();
+    for (size_t i = 0; i < texts.size(); ++i) {
+        auto file = out;
+        if (i) file.insert(file.size()-extension, "-" + std::to_string(i+1));
+        if (fs::exists(path(file)) || (pcm && fs::exists(path(file+".pcm"))) ||
+            (trace && fs::exists(path(file+".trace"))))
+            throw std::runtime_error("output already exists: " + file);
+        names.push_back(file);
+    }
+    std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(fd3_open(model.c_str()),fd3_close);
+    if (!handle) throw std::runtime_error(fd3_error());
+    for (size_t i = 0; i < texts.size(); ++i) {
+        auto sidecar = names[i] + ".trace";
+        options.trace_path = trace ? sidecar.c_str() : nullptr;
+        Output stream(names[i], pcm);
+        auto reason = fd3_speak(handle.get(), texts[i].c_str(), &options, Output::receive, &stream);
+        if (reason == FD3_ERROR) throw std::runtime_error(fd3_error());
+        if (reason == FD3_CANCELLED) throw std::runtime_error("output write failed");
+        stream.finish();
+        std::cout << names[i] << " frames=" << stream.samples/2048
+                  << " finish=" << (reason == FD3_OK ? "eos" : "length")
+                  << " first_s=" << stream.first << " total_s=" << stream.elapsed() << std::endl;
     }
     return 0;
+}
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) try {
+    std::vector<std::string> args;
+    for (int i = 0; i < argc; ++i) {
+        auto value = fs::path(argv[i]).u8string();
+        args.emplace_back(reinterpret_cast<const char*>(value.data()), value.size());
+    }
+    return run(args);
+#else
+int main(int argc, char** argv) try {
+    return run({argv, argv + argc});
+#endif
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

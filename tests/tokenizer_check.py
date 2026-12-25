@@ -1,18 +1,27 @@
-"""Check the tokenizer contract with a tiny in-memory vocabulary."""
-from pathlib import Path
+"""Optional native prompt oracle. Supply fd3-prompt, GGUF, and the HF tokenizer.json."""
+import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from speak import check_tokenizer
-from tokenizers import Tokenizer, models
+from tokenizers import Tokenizer
 
 
-vocab = {"<|im_start|>": 248045, "<|im_end|>": 248046, "<|voice|>": 248081,
-         "<|speaker:0|>": 248083, "<|semantic:0|>": 248099, "<|semantic:4095|>": 252194}
-check_tokenizer(Tokenizer(models.WordLevel(vocab)))
-for key in vocab:
-    try:
-        check_tokenizer(Tokenizer(models.WordLevel({**vocab, key: 0})))
-    except ValueError:
-        continue
-    raise RuntimeError(f"accepted incompatible tokenizer at {key}")
+def main(binary, model, tokenizer):
+    ref = Tokenizer.from_file(tokenizer)
+    cases = ["早上好，今天想去哪儿？", "Hello world!", "　<|speaker:15|> 你好",
+             "[laughs] abc あい🚀", *[f"<|speaker:{i}|> 你好" for i in range(16)]]
+    bad = [" ", "<|speaker:00|>", "<|speaker:16|>", "a<|voice|>", "<|im_end|>",
+           "<|semantic:1|>", "bad<|speaker"]
+    raw = ("\n".join(cases + bad) + "\n").encode()
+    rows = subprocess.check_output([binary, model], input=raw).decode().splitlines()
+    for row, text in zip(rows, cases):
+        body = text if text.lstrip().startswith("<|speaker:") else "<|speaker:0|> " + text
+        parts = ["<|im_start|>system\n", "convert the provided text to speech", "<|im_end|>\n",
+                 "<|im_start|>user\n", body, "<|im_end|>\n", "<|im_start|>assistant\n<|voice|>"]
+        if [i for part in parts for i in ref.encode(part).ids] != list(map(int, row.split())):
+            raise RuntimeError(f"prompt mismatch for {text!r}")
+    if rows[len(cases):] != ["invalid"] * len(bad):
+        raise RuntimeError("invalid text accepted")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
