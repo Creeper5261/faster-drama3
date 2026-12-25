@@ -349,7 +349,10 @@ struct Channel {
 struct CudaBackbone::Impl {
     Channel io;
     Device<Exchange> buffer{1};
-    Device<float> scratch,prefix_state;
+    Device<float> scratch;
+    // A prefix is transferred once per request, never during decode.
+    struct FreeHost { void operator()(float* p) const { cudaFreeHost(p); } };
+    std::unique_ptr<float,FreeHost> prefix_state;
     int saved=-1;
     Layer layers[40];
     Experts experts;
@@ -426,9 +429,11 @@ struct CudaBackbone::Impl {
             size_t size=0;
             for(auto& l:layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
             if(size>capacity) {
-                prefix_state=Device<float>();
+                prefix_state.reset();
                 capacity=0;
-                prefix_state=Device<float>(size);
+                float* host=nullptr;
+                check(cudaMallocHost(&host,size*sizeof(float)));
+                prefix_state.reset(host);
                 capacity=size;
             }
         }
@@ -437,7 +442,7 @@ struct CudaBackbone::Impl {
             size_t size=l.query.get()?size_t(n)*1024:l.state_count;
             auto state=l.state.get();
             check(cudaMemcpyAsync(save?cursor:state,save?state:cursor,size*sizeof(float),
-                                  cudaMemcpyDeviceToDevice,io.stream));
+                                  save?cudaMemcpyDeviceToHost:cudaMemcpyHostToDevice,io.stream));
             cursor+=size;
         }
         if(save) saved=n;
@@ -448,9 +453,8 @@ struct CudaBackbone::Impl {
 size_t CudaBackbone::budget(const Model&,size_t n) {
     // 30 delta and 10 full attention layers, Q8 projections, FP16 router,
     // FP32 recurrence and scales, plus graph and scratch headroom.
-    // Reserve one exact recurrent checkpoint and worst-case live KV copy.
-    return (size_t(1680)<<20)+sizeof(float)*(30*(4096*128+4*8192)+
-        n*20*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
+    // Only the live KV cache is device-resident.
+    return (size_t(1680)<<20)+sizeof(float)*(n*10*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive)
     : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive)) { reset(nullptr); }
