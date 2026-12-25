@@ -48,6 +48,7 @@ FD3_API int fd3_defaults(fd3_options* options, uint32_t size);
 FD3_API fd3_model* fd3_open(const char* path);
 /* Eager host memory load, requires a known available RAM budget. */
 FD3_API fd3_model* fd3_open_preloaded(const char* path);
+enum { FD3_FP16_TOWER=0, FD3_COMPACT_TOWER=1 };
 /* Configure CUDA before speaking, with no concurrent calls. Zero MiB uses
    available memory less a safety reserve. CPU layers apply to routed experts only. */
 FD3_API int fd3_cuda(fd3_model*, uint32_t cpu_layers, uint32_t slots,
