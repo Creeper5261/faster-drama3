@@ -1,4 +1,7 @@
 #include "session.hpp"
+#include "../include/fd3.h"
+#include <future>
+#include <optional>
 #include "backbone.hpp"
 #include "dac.hpp"
 #include "speech.hpp"
@@ -26,7 +29,8 @@ void validate(const Request& r) {
 }
 template<class B, class T, class D>
 Finish stream(const Model& model, const Request& request, const Sink& sink, std::ostream* trace,
-              B& backbone, T& speech, D& dac, bool early_chunks=false) {
+              B& backbone, T& speech, D& dac, bool early_chunks=false,
+              uint32_t flags=0, std::vector<int>* prefix=nullptr) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(Clock::now()-start).count(); };
@@ -43,7 +47,45 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
 
     const auto& tokens = model["model.language_model.embed_tokens.weight"];
     Vec hidden;
-    for (size_t i = 0; i < ids.size(); ++i) {
+    size_t begin=0;
+#ifdef FD3_CUDA
+    if constexpr (std::is_same_v<B,CudaBackbone>) {
+        auto consume=[&](size_t end) {
+            if (flags & FD3_BATCH_PREFILL) {
+                std::vector<Vec> rows;
+                for (;begin<end;++begin) rows.push_back(tokens.row(ids[begin]));
+                auto states=backbone.prefill(rows);
+                speech.prefill_batch(std::span<const Vec>(states).first(states.size()-(end==ids.size())));
+                hidden=std::move(states.back());
+            } else {
+                for (;begin<end;++begin) {
+                    hidden=backbone.step(tokens.row(ids[begin]));
+                    if (begin+1<ids.size()) speech.prefill(hidden);
+                }
+            }
+        };
+        // The common chat envelope ends at token 16. The last prompt row
+        // belongs to the sampler and can never enter the text checkpoint.
+        constexpr size_t envelope=16;
+        bool hit=false;
+        if ((flags & FD3_CACHE_PREFIX) && ids.size()>envelope) {
+            hit=prefix->size()==envelope && std::equal(prefix->begin(),prefix->end(),ids.begin());
+            if (hit) {
+                backbone.restore_prefix();
+                speech.restore_prefix();
+                begin=envelope;
+            } else {
+                consume(envelope);
+                backbone.save_prefix();
+                speech.save_prefix();
+                prefix->assign(ids.begin(),ids.begin()+envelope);
+            }
+        }
+        if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';
+        consume(ids.size());
+    }
+#endif
+    for (size_t i = begin; i < ids.size(); ++i) {
         hidden = backbone.step(tokens.row(ids[i]));
         if (i+1 < ids.size()) speech.prefill(hidden);
     }
@@ -53,28 +95,70 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         *trace << std::endl;
     }
     std::vector<Codes> pending;
-    auto emit = [&] {
-        if (pending.empty()) return true;
+    using Packet=std::pair<std::vector<int16_t>,double>;
+    std::future<Packet> decoding;
+    auto decode = [&](const std::vector<Codes>& rows) {
         auto before = elapsed();
-        auto pcm = dac.decode(pending);
-        if (trace) *trace << "dac_s " << elapsed()-before << '\n';
-        pending.clear();
+        auto pcm = dac.decode(rows);
         std::vector<int16_t> data(pcm.size());
         for (size_t i = 0; i < pcm.size(); ++i) {
             if (!std::isfinite(pcm[i])) throw std::runtime_error("nonfinite PCM");
             data[i] = static_cast<int16_t>(std::lround(std::clamp(pcm[i], -1.f, 1.f)*32767));
         }
+        return Packet{std::move(data),elapsed()-before};
+    };
+    auto drain = [&] {
+        if (!decoding.valid()) return true;
+        auto [data,seconds]=decoding.get();
+        if (trace) *trace << "dac_s " << seconds << '\n';
         if (trace) *trace << "pcm " << data.size() << ' ' << elapsed() << std::endl;
         return sink(data);
     };
+    auto emit = [&](bool overlap) {
+        if (!drain()) return false;
+        if (pending.empty()) return true;
+        if (overlap && (flags & FD3_ASYNC_DAC)) {
+            decoding=std::async(std::launch::async,decode,std::move(pending));
+            pending.clear();
+            return true;
+        }
+        auto [data,seconds]=decode(pending);
+        pending.clear();
+        if (trace) *trace<<"dac_s "<<seconds<<"\n";
+        if (trace) *trace<<"pcm "<<data.size()<<' '<<elapsed()<<std::endl;
+        return sink(data);
+    };
     Codes last{};
+    bool advanced=false;
     Finish finish = Finish::limit;
     for (size_t i = 0; i < request.max_frames; ++i) {
         double before=elapsed();
-        if (i) hidden = backbone.step(speech.feedback(last));
+        if (i && !advanced) hidden = backbone.step(speech.feedback(last));
         double middle=elapsed();
-        auto frame = speech.sample(hidden);
-        if (trace) *trace << "step_s " << i << ' ' << middle-before << ' ' << elapsed()-middle << '\n';
+        double overlap=0;
+        std::optional<Codes> frame;
+#ifdef FD3_CUDA
+        if constexpr (std::is_same_v<B,CudaBackbone>) {
+            // First PCM takes priority. Only C0 and C1 feed the next backbone
+            // position. Finish the other books before touching the sampler again.
+            advanced=(flags & FD3_PIPELINE) && i>4 && i+1<request.max_frames;
+            if (advanced) {
+                frame=speech.begin_frame(hidden);
+                if (frame) {
+                    auto next=speech.feedback(*frame);
+                    auto tail=std::async(std::launch::async,[&]{ return speech.finish_frame(); });
+                    auto t=elapsed();
+                    hidden=backbone.step(std::move(next));
+                    overlap=elapsed()-t;
+                    frame=tail.get();
+                }
+            } else frame=speech.sample(hidden);
+        } else
+#endif
+        frame=speech.sample(hidden);
+        if (trace) *trace << "step_s " << i << ' ' << middle-before+overlap << ' ' << elapsed()-middle-overlap << '\n';
+        if (decoding.valid() && decoding.wait_for(std::chrono::seconds(0))==std::future_status::ready &&
+            !drain()) return Finish::cancelled;
         if (!frame) {
             finish = Finish::eos;
             break;
@@ -86,12 +170,11 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         }
         last = *frame;
         pending.push_back(last);
-        // After the one-frame first packet an eight-frame wait can underrun
-        // even at 37 ms/frame. Build up playback credit with eight short blocks.
-        size_t chunk = early_chunks && i<=32 ? 4 : 8;
-        if ((i == 0 || pending.size() == chunk) && !emit()) return Finish::cancelled;
+        // Build playback credit gradually before switching to full DAC blocks.
+        size_t chunk = !early_chunks || i>32 ? 8 : i<=4 ? 1 : i<=12 ? 2 : 4;
+        if ((i == 0 || pending.size() == chunk) && !emit(i>4)) return Finish::cancelled;
     }
-    return emit() ? finish : Finish::cancelled;
+    return emit(false) ? finish : Finish::cancelled;
 }
 } // namespace
 
@@ -106,16 +189,19 @@ Finish generate(const Model& m, const Request& r, const Sink& sink, std::ostream
 #ifdef FD3_CUDA
 struct Hybrid::State {
     size_t capacity;
+    std::vector<int> prefix;
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
     State(const Model& m,size_t n,int cpu,int slots,bool compact)
         : capacity(n), backbone(m,n,cpu,slots), speech(m,0,{}, {},n,compact), dac(m) {}
 };
-Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8) : cpu(prefix),slots(capacity),mib(budget),compact(q8) {
+Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
+    if (prefix==40 && capacity && (schedule & FD3_CACHE_PREFIX) && !(schedule & FD3_BATCH_PREFILL))
+        throw std::invalid_argument("hot expert prefix caching requires batch prefill");
     if (prefix<0 || prefix>40 || capacity<0 || capacity>256 ||
-        (prefix<40 && capacity<8) || (prefix==40 && capacity!=0))
-        throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0 slots");
+        (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
+        throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
 Hybrid::~Hybrid()=default;
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
@@ -146,7 +232,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         s.backbone.reset(trace);
         s.speech.reset(r.seed,r.sampling,r.prompt);
         s.dac.reset();
-        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true);
+        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true,flags,&s.prefix);
         if(trace) s.backbone.report(*trace);
         return result;
     } catch(...) {

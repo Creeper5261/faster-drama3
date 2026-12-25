@@ -87,7 +87,7 @@ constexpr size_t workspace = 2048 + 512*8 + 2048*8;
 
 size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
     if (cpu_layers<0 || cpu_layers>40 || slots<0 || slots>256 || (cpu_layers<40 && slots<8) ||
-        (cpu_layers==40 && (slots>24 || (slots && FD3_HOST_Q3_PERCENT))))
+        (cpu_layers==40 && slots && FD3_HOST_Q3_PERCENT))
         throw std::invalid_argument("invalid CPU prefix or expert capacity");
     for (int i=0; i<40; ++i)
         for (auto part : {"gate","up","down"}) {

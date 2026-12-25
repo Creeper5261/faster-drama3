@@ -9,8 +9,9 @@ struct Hybrid {
     int cpu, slots;
     size_t mib;
     bool compact;
+    uint32_t flags;
     std::mutex lock;
-    Hybrid(int prefix, int capacity, size_t budget, bool compact);
+    Hybrid(int prefix, int capacity, size_t budget, bool compact, uint32_t scheduling=0);
     ~Hybrid();
     Finish run(const Model&, const Request&, const Sink&, std::ostream*);
 };

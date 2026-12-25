@@ -53,6 +53,11 @@ enum { FD3_FP16_TOWER=0, FD3_COMPACT_TOWER=1 };
    available memory less a safety reserve. CPU layers apply to routed experts only. */
 FD3_API int fd3_cuda(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                      uint32_t mib, uint32_t compact_tower);
+/* Optional scheduling only. With 40 CPU layers, slots 1..256 calibrate
+   a frozen GPU subset for every layer on the first generation. */
+enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8 };
+FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
+                       uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
 /* One call per utterance. Use the same handle for consecutive calls.
    The caller owns options and context and must keep the handle alive. */
 FD3_API int fd3_speak(const fd3_model* model, const char* text,

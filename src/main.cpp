@@ -18,6 +18,7 @@ constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
     "  --preload (read all weights into host RAM before the first request)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
+    "         [--cache-prefix --batch-prefill --pipeline --async-dac]\n"
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
     "Additional texts reuse one model and produce OUTPUT-2.wav, OUTPUT-3.wav, ...\n"
@@ -105,11 +106,15 @@ int run(const std::vector<std::string>& args) {
     std::string model, out;
     std::vector<std::string> texts;
     bool trace = false, pcm = false, cuda = false, plan = false;
-    uint32_t cpu=40, slots=0, mib=0;
+    uint32_t cpu=40, slots=0, mib=0, flags=0;
     bool explicit_slots=false, compact=false, preload=false;
     for (size_t i = 1; i < args.size(); ++i) {
         auto& key = args[i];
         if (key == "--help" || key == "-h") { std::cout << usage; return 0; }
+        if (key == "--cache-prefix") { flags |= FD3_CACHE_PREFIX; plan=true; continue; }
+        if (key == "--batch-prefill") { flags |= FD3_BATCH_PREFILL; plan=true; continue; }
+        if (key == "--pipeline") { flags |= FD3_PIPELINE; plan=true; continue; }
+        if (key == "--async-dac") { flags |= FD3_ASYNC_DAC; plan=true; continue; }
         if (key == "--compact-tower") { compact = plan = true; continue; }
         if (key == "--preload") { preload=true; continue; }
         if (key == "--cuda") { cuda = true; continue; }
@@ -154,7 +159,7 @@ int run(const std::vector<std::string>& args) {
     if (trace) std::cout<<"model_open_s="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
     if (!cuda && plan) throw std::invalid_argument("placement requires --cuda");
     if (!explicit_slots && cpu<40) slots=24;
-    if (cuda && fd3_cuda(handle.get(),cpu,slots,mib,compact)!=FD3_OK)
+    if (cuda && fd3_cuda_ex(handle.get(),cpu,slots,mib,compact,flags)!=FD3_OK)
         throw std::runtime_error(fd3_error());
     for (size_t i = 0; i < texts.size(); ++i) {
         auto sidecar = names[i] + ".trace";
