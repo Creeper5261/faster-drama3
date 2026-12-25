@@ -14,6 +14,12 @@ public:
     static size_t budget(const Model&, size_t positions, bool compact = false);
     void reset(uint32_t, Sampling, std::span<const int>);
     void prefill(const Vec&);
+    void prefill_batch(std::span<const Vec>);
+    void save_prefix();
+    void restore_prefix();
+    // Only C0 and C1 are valid until finish_frame. EOS needs no continuation.
+    std::optional<Codes> begin_frame(const Vec&);
+    Codes finish_frame();
     std::optional<Codes> sample(const Vec&);
     Vec feedback(const Codes&) const;
 private:

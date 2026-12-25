@@ -17,6 +17,11 @@ constexpr int eos = 248046, voice = 248099;
 constexpr int kv_stride = 1024, heads = 16, dim = 256;
 constexpr int matrix_elems = width * (4096 + 9216 + 4096 + 3 * 6144);
 constexpr int scales = 5 * width + 2 * dim;
+// Keep row starts aligned for vector loads. Batch only forced text, never
+// residual sampling. A bounded score arena shrinks the batch for long inputs.
+constexpr int stride = 3 * width + 9216 + vocab + 6144 + vocab + 32;
+constexpr int batch_max = 32;
+constexpr int score_capacity = batch_max * 512;
 
 __device__ float warp_sum(float x) {
     for (int d = 16; d; d /= 2) x += __shfl_down_sync(0xffffffff, x, d);
@@ -28,7 +33,9 @@ __device__ float warp_sum(float x) {
 template<int cols, bool gated = false, bool residual = false>
 __global__ void project(const half* w, const float* x, float* y, const half* up = nullptr) {
     int lane = threadIdx.x % 32;
-    int row = blockIdx.x * 4 + threadIdx.x / 32;
+    int row = (blockIdx.z * gridDim.x + blockIdx.x) * 4 + threadIdx.x / 32;
+    x += blockIdx.y * stride;
+    y += blockIdx.y * stride;
     float a = 0, b = 0;
     #pragma unroll 2
     for (int i = lane * 8; i < cols; i += 256) {
@@ -86,7 +93,9 @@ __device__ float dot4(char4 w, float4 v) {
 template<int cols, bool gated, bool residual>
 __global__ void compact_project(Matrix w, const float* x, float* y, Matrix up) {
     constexpr int groups = cols / 128;
-    int row = blockIdx.x * 4 + threadIdx.x / 32;
+    int row = (blockIdx.z * gridDim.x + blockIdx.x) * 4 + threadIdx.x / 32;
+    x += blockIdx.y * stride;
+    y += blockIdx.y * stride;
     int lane = threadIdx.x % 32;
     float a = 0.f, b = 0.f;
     // Eight lanes per group, four groups per warp.
@@ -118,11 +127,13 @@ __global__ void compact_project(Matrix w, const float* x, float* y, Matrix up) {
 }
 
 template<int cols, bool gated = false, bool residual = false>
-void multiply(cudaStream_t stream, int rows, Matrix w, const float* x, float* y, Matrix up = {}) {
+void multiply(cudaStream_t stream, int rows, Matrix w, const float* x, float* y, Matrix up = {}, int count = 1) {
+    // Adjacent groups of CTAs revisit the same 256 output rows in L2.
+    const dim3 grid(64, count, rows / 256);
     if (w.packed)
-        compact_project<cols, gated, residual><<<rows/4, 128, 0, stream>>>(w, x, y, up);
+        compact_project<cols, gated, residual><<<grid, 128, 0, stream>>>(w, x, y, up);
     else
-        project<cols, gated, residual><<<rows/4, 128, 0, stream>>>(w.dense, x, y, up.dense);
+        project<cols, gated, residual><<<grid, 128, 0, stream>>>(w.dense, x, y, up.dense);
 }
 
 // Keep only EOS and the semantic vocabulary resident, expanded exactly
@@ -157,9 +168,9 @@ __device__ float reduce(float value) {
 }
 
 __global__ void norm(const float* x, const float* scale, float* y) {
-    x += blockIdx.x * width;
+    x += blockIdx.x * width + blockIdx.y * stride;
     scale += blockIdx.x * width;
-    y += blockIdx.x * width;
+    y += blockIdx.x * width + blockIdx.y * stride;
     float v = 0;
     for (int i = threadIdx.x; i < width; i += 256) v += x[i] * x[i];
     float inv = rsqrtf(reduce(v) / width + 1e-6f);
@@ -167,6 +178,8 @@ __global__ void norm(const float* x, const float* scale, float* y) {
 }
 
 __global__ void rotate(float* packed, const float* scale, float* cache, int pos) {
+    packed += blockIdx.y * stride;
+    pos += blockIdx.y;
     int h = blockIdx.x, i = threadIdx.x;
     bool key = h >= heads;
     float* src = packed + h * dim + (key ? vocab : 0);
@@ -186,6 +199,10 @@ __global__ void rotate(float* packed, const float* scale, float* cache, int pos)
 
 // One block per query head. Scores use bounded workspace for long prompts.
 __global__ void attend(const float* packed, const float* cache, float* tmp, float* out, int length) {
+    packed += blockIdx.y * stride;
+    out += blockIdx.y * stride;
+    tmp += blockIdx.y * heads * (length + gridDim.y - 1);
+    length += blockIdx.y;
     int h = blockIdx.x, d = threadIdx.x;
     int lane = d % 32;
     cache += h / 8 * dim;
@@ -246,7 +263,7 @@ struct Layer {
 constexpr size_t inner = size_t(layers) * matrix_elems, heads_count = 9 * vocab * width;
 constexpr size_t pack_chunk = 1u << 21;
 constexpr size_t semantic_count = size_t(vocab + 1) * width;
-constexpr size_t workspace = 2 * width + width + 9216 + vocab + 6144 + vocab + 1;
+constexpr size_t workspace = batch_max * stride;
 
 size_t capacity(size_t n) {
     if (!n || n > 12288) throw std::invalid_argument("CUDA tower capacity out of range");
@@ -255,11 +272,11 @@ size_t capacity(size_t n) {
 } // namespace
 
 size_t CudaSpeech::budget(const Model&, size_t positions, bool compact) {
-    size_t per_position = layers * kv_stride + heads;
+    size_t per_position = layers * kv_stride;
     size_t matrix_bytes = compact ? inner + inner / 128 * sizeof(float) + pack_chunk * sizeof(half)
                                   : inner * sizeof(half);
     return matrix_bytes + heads_count * sizeof(half) + sizeof(float) *
-        (semantic_count + workspace + layers * scales + capacity(positions) * per_position)
+        (semantic_count + workspace + heads * score_capacity + layers * scales + capacity(positions) * per_position)
         + (16u << 20);
 }
 
@@ -276,14 +293,15 @@ struct CudaSpeech::Impl {
     Device<float> kv, scores;
     std::array<Layer, layers> layer{};
     Sampler sampler;
-    std::optional<Codes> previous;
+    std::optional<Codes> previous, pending;
+    Vec prefix;
 
     Impl(const Model& m, size_t positions, bool compact)
         : tokens(tensor(m, "model.language_model.embed_tokens", {252288, width})),
           books(tensor(m, "audio_decoder.codebook_embeddings", {10 * vocab, width})),
           limit(capacity(positions)), weights(heads_count + (compact ? 0 : inner)),
           packed_weights(compact ? inner / 4 : 0), group_scales(compact ? inner / 128 : 0),
-          kv(layers * kv_stride * limit), scores(heads * limit),
+          kv(layers * kv_stride * limit), scores(heads * score_capacity),
           sampler(0, {}) {
         const auto& lm = tensor(m, "lm_head", {252288, width});
         Vec rows(semantic_count);
@@ -363,8 +381,54 @@ struct CudaSpeech::Impl {
         std::copy_n(dst, y.size(), y.data());
     }
 
-    std::optional<Codes> step(const Vec& normalized, bool generate) {
-        if (pos >= limit || normalized.size() != width)
+    enum class Step { full, begin, finish };
+
+    void transform(const Layer& l, int count, bool kv_only = false) {
+        float* input = work.get();
+        float* hidden = input + width;
+        float* x = hidden + width;
+        float* packed = x + width;
+        float* context = packed + 9216;
+        float* gate = context + vocab;
+        const dim3 single(1, count);
+        norm<<<dim3(2, count), 256, 0, stream>>>(input, l.scale, input);
+        multiply<4096>(stream, width, l.mix, input, x, {}, count);
+        norm<<<single, 256, 0, stream>>>(x, l.scale + 3 * width, hidden);
+        multiply<width>(stream, 9216, l.qkv, hidden, packed, {}, count);
+        rotate<<<dim3(18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos));
+        // No later text layer consumes the final hidden state.
+        if (kv_only) return;
+        attend<<<dim3(heads, count), 256, 0, stream>>>(packed, l.cache, scores.get(), context, int(pos + 1));
+        multiply<4096, false, true>(stream, width, l.out, context, x, {}, count);
+        norm<<<single, 256, 0, stream>>>(x, l.scale + 4 * width, hidden);
+        multiply<width, true>(stream, 6144, l.gate, hidden, gate, l.up, count);
+        multiply<6144, false, true>(stream, width, l.down, gate, x, {}, count);
+        norm<<<single, 256, 0, stream>>>(x, l.scale + 2 * width, hidden);
+    }
+
+    void text(std::span<const Vec> rows) {
+        if (previous || pending) throw std::logic_error("Cannot prefill after speech generation");
+        if (rows.size() > limit - pos || std::any_of(rows.begin(), rows.end(),
+                [](const Vec& r) { return r.size() != width; }))
+            throw std::invalid_argument("CUDA tower position or input width");
+        while (!rows.empty()) {
+            size_t count = std::min<size_t>(rows.size(), batch_max);
+            count = std::min(count, score_capacity / (pos + count));
+            check(cudaMemset2DAsync(work.get(), stride * sizeof(float), 0, width * sizeof(float), count, stream));
+            for (size_t i = 0; i < count; ++i) upload(work.get() + i * stride + width, rows[i]);
+            // Causal attention reads at most pos + row + 1 keys, even though
+            // all following keys in this tile are already present.
+            for (const auto& l : layer) transform(l, int(count), &l == &layer.back());
+            check(cudaGetLastError());
+            pos += count;
+            rows = rows.subspan(count);
+        }
+    }
+
+    std::optional<Codes> step(const Vec& normalized, Step mode) {
+        const bool resume = mode == Step::finish;
+        if (resume != pending.has_value()) throw std::logic_error("Unpaired CUDA speech frame");
+        if (pos >= limit || (!resume && normalized.size() != width))
             throw std::invalid_argument("CUDA tower position or input width");
         float* input = work.get();
         float* hidden = input + width;
@@ -373,51 +437,45 @@ struct CudaSpeech::Impl {
         float* context = packed + 9216;
         float* gate = context + vocab;
         float* logits = gate + 6144;
-        upload(hidden, normalized);
-        Codes codes{};
-        int book = 0;
-        Vec host(vocab + 1);
-        if (generate) {
+        if (!resume) upload(hidden, normalized);
+        Codes codes = pending.value_or(Codes{});
+        int book = resume ? 1 : 0;
+        Vec host(resume ? vocab : vocab + 1);
+        if (!resume) {
             semantic_head<<<(vocab + 4) / 4, 128, 0, stream>>>(semantic.get(), hidden, logits);
             read(host, logits);
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;
             host.resize(vocab);
-        } else check(cudaMemsetAsync(input, 0, width * sizeof(float), stream));
+        }
 
-        for (auto& l : layer) {
-            if (generate) {
-                auto row = l.embedding->row(codes[book]);
-                if (&l == layer.data() && previous) {
-                    for (int i = 2; i < 10; ++i) {
-                        Vec v = books.row(i * vocab + (*previous)[i]);
-                        for (int j = 0; j < width; ++j) row[j] += v[j];
-                    }
+        for (int index = resume ? shared + 1 : 0; index < layers; ++index) {
+            const auto& l = layer[index];
+            auto row = l.embedding->row(codes[book]);
+            if (index == 0 && previous) {
+                for (int i = 2; i < 10; ++i) {
+                    Vec v = books.row(i * vocab + (*previous)[i]);
+                    for (int j = 0; j < width; ++j) row[j] += v[j];
                 }
-                float* dst = staging.data + std::min<int>(int(&l - layer.data()), shared) * width;
-                std::copy_n(row.data(), width, dst);
-                check(cudaMemcpyAsync(input, dst, width * sizeof(float), cudaMemcpyHostToDevice, stream));
             }
-            norm<<<2, 256, 0, stream>>>(input, l.scale, input);
-            multiply<4096>(stream, width, l.mix, input, x);
-            norm<<<1, 256, 0, stream>>>(x, l.scale + 3 * width, hidden);
-            multiply<width>(stream, 9216, l.qkv, hidden, packed);
-            rotate<<<18, 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos));
-            attend<<<heads, 256, 0, stream>>>(packed, l.cache, scores.get(), context, int(pos + 1));
-            multiply<4096, false, true>(stream, width, l.out, context, x);
-            norm<<<1, 256, 0, stream>>>(x, l.scale + 4 * width, hidden);
-            multiply<width, true>(stream, 6144, l.gate, hidden, gate, l.up);
-            multiply<6144, false, true>(stream, width, l.down, gate, x);
-            norm<<<1, 256, 0, stream>>>(x, l.scale + 2 * width, hidden);
-            if (generate && l.head.dense) {
+            float* dst = staging.data + std::min(index, shared) * width;
+            std::copy_n(row.data(), width, dst);
+            check(cudaMemcpyAsync(input, dst, width * sizeof(float), cudaMemcpyHostToDevice, stream));
+            transform(l, 1);
+            if (l.head.dense) {
                 project<width><<<vocab/4, 128, 0, stream>>>(l.head.dense, hidden, logits);
                 read(host, logits);
                 codes[++book] = sampler.residual(host);
+                if (mode == Step::begin) {
+                    pending = codes;
+                    return codes;
+                }
             }
         }
         check(cudaGetLastError());
+        pending.reset();
         ++pos;
-        if (generate) previous = codes;
+        previous = codes;
         return codes;
     }
 };
@@ -433,16 +491,48 @@ void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
     impl_->sampler = Sampler(seed, s);
     for (int token : ids) impl_->sampler.observe(token == eos ? 0 : -1);
     impl_->previous.reset();
+    impl_->pending.reset();
     impl_->pos = 0;
 }
 
 void CudaSpeech::prefill(const Vec& hidden) {
-    if (impl_->previous) throw std::logic_error("Cannot prefill after speech generation");
-    impl_->step(hidden, false);
+    impl_->text(std::span<const Vec>(&hidden, 1));
+}
+
+void CudaSpeech::prefill_batch(std::span<const Vec> rows) {
+    impl_->text(rows);
+}
+
+void CudaSpeech::save_prefix() {
+    auto& t = *impl_;
+    if (t.previous || t.pending || !t.pos) throw std::logic_error("Expected a nonempty text prefix");
+    Vec snapshot(layers * t.pos * kv_stride);
+    const size_t pitch = t.pos * kv_stride * sizeof(float);
+    check(cudaMemcpy2DAsync(snapshot.data(), pitch, t.kv.get(), t.limit * kv_stride * sizeof(float),
+                            pitch, layers, cudaMemcpyDeviceToHost, t.stream));
+    check(cudaStreamSynchronize(t.stream));
+    t.prefix.swap(snapshot);
+}
+
+void CudaSpeech::restore_prefix() {
+    auto& t = *impl_;
+    if (t.pos || t.pending || t.prefix.empty()) throw std::logic_error("Expected reset and saved prefix");
+    const size_t pitch = t.prefix.size() / layers * sizeof(float);
+    check(cudaMemcpy2DAsync(t.kv.get(), t.limit * kv_stride * sizeof(float), t.prefix.data(), pitch,
+                            pitch, layers, cudaMemcpyHostToDevice, t.stream));
+    t.pos = t.prefix.size() / (layers * kv_stride);
+}
+
+std::optional<Codes> CudaSpeech::begin_frame(const Vec& hidden) {
+    return impl_->step(hidden, Impl::Step::begin);
+}
+
+Codes CudaSpeech::finish_frame() {
+    return impl_->step({}, Impl::Step::finish).value();
 }
 
 std::optional<Codes> CudaSpeech::sample(const Vec& hidden) {
-    return impl_->step(hidden, true);
+    return impl_->step(hidden, Impl::Step::full);
 }
 
 Vec CudaSpeech::feedback(const Codes& codes) const {

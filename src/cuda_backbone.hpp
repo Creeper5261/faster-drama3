@@ -8,6 +8,9 @@ public:
     CudaBackbone(const Model&, size_t positions, int cpu_layers, int slots);
     ~CudaBackbone();
     void reset(std::ostream*);
+    void save_prefix();
+    void restore_prefix();
+    std::vector<Vec> prefill(std::span<const Vec> inputs);
     Vec step(Vec);
     void report(std::ostream&) const;
 private:

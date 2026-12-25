@@ -4,6 +4,9 @@
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <numeric>
 #include <ostream>
 #include <initializer_list>
@@ -12,6 +15,7 @@ namespace fd3 {
 namespace {
 using namespace gpu;
 constexpr int width = 2048;
+constexpr int chunk = 32;
 constexpr char root[] = "model_weights/model.language_model.";
 __device__ float sum(float x) {
     for (int i = 16; i; i /= 2) x += __shfl_xor_sync(0xffffffff, x, i);
@@ -44,27 +48,45 @@ struct Matrix {
         bytes=Device<unsigned char>(packed.size());
         check(cudaMemcpy(bytes.get(),packed.data(),packed.size(),cudaMemcpyHostToDevice));
     }
-    void run(const float* x, float* out, cudaStream_t stream) const;
+    void run(const float* x,float* out,cudaStream_t stream,int count) const;
 };
-__global__ void project(const char4* w,const half* scale,const float4* input,float* out,int n) {
+// All lanes accumulate in the same order as decode. One warp shares
+// each Q8 weight block across up to four independent prompt positions.
+template<int Tile>
+__global__ void project(const char4* w,const half* scale,const float4* input,float* out,int n,int count) {
     int row=blockIdx.x*4+threadIdx.x/32;
     int lane=threadIdx.x%32;
-    float acc=0;
+    int start=blockIdx.y*Tile;
+    float acc[Tile]={};
     for (int j=lane;j<n;j+=32) {
         int idx=row*n+j;
         char4 a=w[idx];
-        float4 b=input[j];
-        acc+=(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)*__half2float(scale[idx/8]);
+        float d=__half2float(scale[idx/8]);
+        #pragma unroll
+        for(int k=0;k<Tile;++k) {
+            if(Tile>1 && start+k>=count) break;
+            float4 b=input[(start+k)*n+j];
+            acc[k]+=(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)*d;
+        }
     }
-    acc=sum(acc);
-    if (!lane) out[row]=acc;
+    #pragma unroll
+    for(int k=0;k<Tile;++k) {
+        if(Tile>1 && start+k>=count) break;
+        float v=sum(acc[k]);
+        if (!lane) out[(start+k)*gridDim.x*4+row]=v;
+    }
 }
-void Matrix::run(const float* x,float* out,cudaStream_t stream) const {
-    project<<<rows/4,128,0,stream>>>(reinterpret_cast<char4*>(bytes.get()),
-        reinterpret_cast<half*>(bytes.get()+rows*cols),reinterpret_cast<const float4*>(x),out,cols/4);
+void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const {
+    auto w=reinterpret_cast<const char4*>(bytes.get());
+    auto d=reinterpret_cast<const half*>(bytes.get()+rows*cols);
+    auto v=reinterpret_cast<const float4*>(x);
+    if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
+    else project<4><<<dim3(rows/4,(count+3)/4),128,0,stream>>>(w,d,v,out,cols/4,count);
 }
 __global__ void route(const half* weights,const float* x,float* scores) {
     int row=blockIdx.x*4+threadIdx.x/32;
+    x+=blockIdx.y*width;
+    scores+=blockIdx.y*256;
     float v=0;
     for(int j=threadIdx.x%32;j<width;j+=32) v+=__half2float(weights[row*width+j])*x[j];
     v=sum(v);
@@ -74,7 +96,12 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
                      const float* source=nullptr,int* pos=nullptr,const int* time=nullptr) {
     __shared__ float s[8];
     int lane=threadIdx.x;
-    if(source && !lane) *pos=*time;
+    const int offset=blockIdx.x*width;
+    x+=offset;
+    out+=offset;
+    if(source) source+=offset;
+    if(add) add+=offset;
+    if(source && !lane && !blockIdx.x) *pos=*time;
     float v=0;
     for(int i=lane;i<width;i+=256) {
         if(source) x[i]=source[i];
@@ -87,47 +114,57 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
     v=rsqrtf(sum(lane%32<8?s[lane%32]:0.f)/width+1.e-6f);
     for(int i=lane;i<width;i+=256) out[i]=x[i]*v*(1+scale[i]);
 }
-__global__ void filter(float* history,const float* coeff,float* qkv,int* pos) {
+// Recurrence stays serial in time. One CTA owns a whole normalized
+// head and never reads a neighbor's history, including at ring wrap.
+__global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int count) {
     int i=blockIdx.x*128+threadIdx.x;
-    int t=*pos;
-    history[(t%4)*8192+i]=qkv[i];
-    float x=0;
-    for(int j=0;j<4;++j) x+=history[((t+4-j)%4)*8192+i]*coeff[i*4+3-j];
-    x*=sig(x);
-    if(i<4096) {
-        __shared__ float tmp[4];
-        float s=sum(x*x);
-        if(threadIdx.x%32==0) tmp[threadIdx.x/32]=s;
-        __syncthreads();
-        x*=rsqrtf(sum(threadIdx.x%32<4?tmp[threadIdx.x%32]:0.f)+1.e-6f);
+    __shared__ float tmp[4];
+    for(int k=0;k<count;++k,qkv+=12352) {
+        int t=*pos+k;
+        history[(t%4)*8192+i]=qkv[i];
+        float x=0;
+        for(int j=0;j<4;++j) x+=history[((t+4-j)%4)*8192+i]*coeff[i*4+3-j];
+        x*=sig(x);
+        if(i<4096) {
+            float s=sum(x*x);
+            if(threadIdx.x%32==0) tmp[threadIdx.x/32]=s;
+            __syncthreads();
+            x*=rsqrtf(sum(threadIdx.x%32<4?tmp[threadIdx.x%32]:0.f)+1.e-6f);
+            if(count>1) __syncthreads();
+        }
+        qkv[i]=x;
     }
-    qkv[i]=x;
 }
-__global__ void delta(float* state,const float* qkv,const float* a,const float* b,
-                      const float* bias,const float* rate,float* y) {
+__global__ void delta(float* state,const float* qkv,const float* bias,const float* rate,float* y,int count) {
     int row=blockIdx.x*4+threadIdx.x/32, h=row/128, lane=threadIdx.x%32;
     int base=(h/2)*128;
-    float t=a[h]+bias[h];
-    float decay=expf(-rate[h]*(fmaxf(t,0)+log1pf(expf(-fabsf(t)))));
     auto s=reinterpret_cast<float4*>(state+row*128);
-    float4 v=s[lane], k=reinterpret_cast<const float4*>(qkv+base+2048)[lane];
-    float4 q=reinterpret_cast<const float4*>(qkv+base)[lane];
-    float d=sig(b[h])*(qkv[4096+row]-decay*sum(v.x*k.x+v.y*k.y+v.z*k.z+v.w*k.w));
-    v={v.x*decay+d*k.x,v.y*decay+d*k.y,v.z*decay+d*k.z,v.w*decay+d*k.w};
+    float4 v=s[lane];
+    for(int step=0;step<count;++step,qkv+=12352,y+=4096) {
+        float t=qkv[8192+h]+bias[h];
+        float decay=expf(-rate[h]*(fmaxf(t,0)+log1pf(expf(-fabsf(t)))));
+        float4 k=reinterpret_cast<const float4*>(qkv+base+2048)[lane];
+        float4 q=reinterpret_cast<const float4*>(qkv+base)[lane];
+        float d=sig(qkv[8224+h])*(qkv[4096+row]-decay*sum(v.x*k.x+v.y*k.y+v.z*k.z+v.w*k.w));
+        v={v.x*decay+d*k.x,v.y*decay+d*k.y,v.z*decay+d*k.z,v.w*decay+d*k.w};
+        float z=sum(v.x*q.x+v.y*q.y+v.z*q.z+v.w*q.w);
+        if(!lane) y[row]=z*rsqrtf(128.f);
+    }
     s[lane]=v;
-    float z=sum(v.x*q.x+v.y*q.y+v.z*q.z+v.w*q.w);
-    if(!lane) y[row]=z*rsqrtf(128.f);
 }
 __global__ void gate_delta(float* y,const float* z,const float* gain) {
     int i=blockIdx.x*128+threadIdx.x;
     __shared__ float tmp[4];
+    y+=blockIdx.y*4096;
+    z+=blockIdx.y*12352;
     float x=y[i], s=sum(x*x);
     if(i%32==0) tmp[threadIdx.x/32]=s;
     __syncthreads();
     y[i]=x*rsqrtf(sum(i%32<4?tmp[i%32]:0.f)/128+1.e-6f)*gain[threadIdx.x]*z[i]*sig(z[i]);
 }
 __global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,int* position) {
-    int h=blockIdx.x, i=threadIdx.x, t=*position;
+    int h=blockIdx.x, i=threadIdx.x, t=*position+blockIdx.y;
+    qkv+=blockIdx.y*9216;
     float* head=qkv+(h<16?h*512:8192+(h-16)*256);
     float v=head[i];
     __shared__ float tmp[8], normed[256];
@@ -150,7 +187,10 @@ __global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,int*
 }
 __global__ void scores(const float* q,const float* kv,int* pos,float* logits,int cap) {
     int h=blockIdx.x, lane=threadIdx.x%32;
-    for(int t=threadIdx.x/32;t<=*pos;t+=8) {
+    q+=blockIdx.y*9216;
+    logits+=blockIdx.y*cap*16;
+    int last=*pos+blockIdx.y;
+    for(int t=threadIdx.x/32;t<=last;t+=8) {
         float v=0;
         for(int j=lane;j<256;j+=32) v+=q[h*512+j]*kv[t*1024+h/8*256+j];
         v=sum(v);
@@ -159,22 +199,33 @@ __global__ void scores(const float* q,const float* kv,int* pos,float* logits,int
 }
 __global__ void attend(const float* q,const float* kv,int* pos,const float* logits,int cap,float* y) {
     int h=blockIdx.x, i=threadIdx.x;
-    const float* a=logits+h*cap;
+    q+=blockIdx.y*9216;
+    y+=blockIdx.y*4096;
+    int last=*pos+blockIdx.y;
+    const float* a=logits+(blockIdx.y*16+h)*cap;
     float peak=-INFINITY, total=0, v=0;
-    for(int t=0;t<=*pos;++t) peak=fmaxf(peak,a[t]);
-    for(int t=0;t<=*pos;++t) {
+    for(int t=0;t<=last;++t) peak=fmaxf(peak,a[t]);
+    for(int t=0;t<=last;++t) {
         float p=__expf(a[t]-peak);
         v+=p*kv[t*1024+512+h/8*256+i];
         total+=p;
     }
     y[h*256+i]=v/total*sig(q[h*512+256+i]);
 }
-__global__ void activate(float* gate,const float* up) {
+__global__ void activate(float* gate,float* activated) {
+    gate+=blockIdx.y*1024;
+    activated+=blockIdx.y*512;
     int i=blockIdx.x*128+threadIdx.x;
-    gate[i]*=sig(gate[i])*up[i];
+    activated[i]=gate[i]*(sig(gate[i])*gate[i+512]);
 }
 __global__ void shared_add(float* x,const float* y,const float* input,const float* scale,
                            float* host_x,float* host_input) {
+    int offset=blockIdx.y*width;
+    x+=offset;
+    y+=offset;
+    input+=offset;
+    host_x+=offset;
+    host_input+=offset;
     float v=0;
     for(int i=threadIdx.x%32;i<width;i+=32) v+=input[i]*scale[i];
     int j=blockIdx.x*128+threadIdx.x;
@@ -183,7 +234,7 @@ __global__ void shared_add(float* x,const float* y,const float* input,const floa
 }
 
 struct Exchange {
-    float residual[2048], input[2048], logits[256];
+    float residual[chunk*width], input[chunk*width], logits[chunk*256];
     int position;
 };
 struct Layer {
@@ -234,27 +285,32 @@ struct Layer {
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
-    void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap) {
-        float *x=d->residual,*u=d->input,*y=scratch+12352,*tmp=y+4096;
-        check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
-        norm<<<1,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
-        inputs.run(u,scratch,s);
+    void forward(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
+                 cudaEvent_t ready=nullptr) {
+        float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
+        norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
+        inputs.run(u,scratch,s,count);
         if(query.get()) {
-            rotary<<<18,256,0,s>>>(scratch,query.get(),key.get(),state.get(),&d->position);
-            scores<<<16,256,0,s>>>(scratch,state.get(),&d->position,tmp,cap);
-            attend<<<16,256,0,s>>>(scratch,state.get(),&d->position,tmp,cap,y);
+            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state.get(),&d->position);
+            scores<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap);
+            attend<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap,y);
         } else {
-            filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position);
-            delta<<<1024,128,0,s>>>(state.get(),scratch,scratch+8192,scratch+8224,bias.get(),rate.get(),y);
-            gate_delta<<<32,128,0,s>>>(y,scratch+8256,gain.get());
+            filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position,count);
+            delta<<<1024,128,0,s>>>(state.get(),scratch,bias.get(),rate.get(),y,count);
+            gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
         }
-        output.run(y,scratch,s);
-        norm<<<1,256,0,s>>>(x,scratch,norm2.get(),u);
-        route<<<64,128,0,s>>>(router.get(),u,host->logits);
-        gate_up.run(u,scratch,s);
-        activate<<<4,128,0,s>>>(scratch,scratch+512);
-        down.run(scratch,y,s);
-        shared_add<<<16,128,0,s>>>(x,y,u,share.get(),host->residual,host->input);
+        output.run(y,scratch,s,count);
+        norm<<<count,256,0,s>>>(x,scratch,norm2.get(),u);
+        route<<<dim3(64,count),128,0,s>>>(router.get(),u,host->logits);
+        if(ready) check(cudaEventRecordWithFlags(ready,s,cudaEventRecordExternal));
+        gate_up.run(u,scratch,s,count);
+        activate<<<dim3(4,count),128,0,s>>>(scratch,tmp);
+        down.run(tmp,y,s,count);
+        shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,host->input);
+    }
+    void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready) {
+        check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
+        forward(s,host,d,scratch,cap,1,ready);
         cudaGraph_t g{};
         check(cudaStreamEndCapture(s,&g));
         auto result=cudaGraphInstantiate(&graph,g,0);
@@ -266,20 +322,33 @@ struct Channel {
     Exchange* host{};
     Exchange* mapped{};
     cudaStream_t stream{};
+    cudaEvent_t ready{};
     Channel() {
         check(cudaHostAlloc(&host,sizeof(Exchange),cudaHostAllocMapped));
-        *host={};
+        host->position=0;
         auto r=cudaHostGetDevicePointer(&mapped,host,0);
         if(r==cudaSuccess) r=cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking);
-        if(r!=cudaSuccess) { cudaFreeHost(host); check(r); }
+        const auto* early=std::getenv("FD3_EARLY_ROUTE");
+        if(r==cudaSuccess && early && std::string_view(early)=="1")
+            r=cudaEventCreateWithFlags(&ready,cudaEventDisableTiming);
+        if(r!=cudaSuccess) {
+            if(stream) cudaStreamDestroy(stream);
+            cudaFreeHost(host);
+            check(r);
+        }
     }
-    ~Channel() { cudaStreamDestroy(stream); cudaFreeHost(host); }
+    ~Channel() {
+        if(ready) cudaEventDestroy(ready);
+        cudaStreamDestroy(stream);
+        cudaFreeHost(host);
+    }
 };
 } // namespace
 struct CudaBackbone::Impl {
     Channel io;
     Device<Exchange> buffer{1};
-    Device<float> scratch;
+    Device<float> scratch,prefix_state;
+    int saved=-1;
     Layer layers[40];
     Experts experts;
     Vec gain;
@@ -287,49 +356,106 @@ struct CudaBackbone::Impl {
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
     Impl(const Model& m,int n,int prefix,int slots)
-        : scratch(16448+std::max(n*16,4096)), experts(m,prefix,slots),
+        : scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
             layers[i].init(m,i,n);
-            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n);
+            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n,io.ready);
         }
     }
-    void layer(int i) {
+    static void route_top8(const float* p,int* selected,float* prob) {
+        int ids[256];
+        std::iota(ids,ids+256,0);
+        for(int j=0;j<256;++j) if(!std::isfinite(p[j])) throw std::runtime_error("invalid router");
+        std::partial_sort(ids,ids+8,ids+256,[&](int a,int b){return p[a]==p[b]?a>b:p[a]>p[b];});
+        std::copy_n(ids,8,selected);
+        float total=0;
+        for(int j=0;j<8;++j) total+=(prob[j]=std::exp(p[ids[j]]-p[ids[0]]));
+        for(int j=0;j<8;++j) prob[j]/=total;
+    }
+    void layer(int i,int count=1,bool prompt=false) {
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=Clock::now();
-        check(cudaGraphLaunch(layers[i].graph,io.stream));
-        check(cudaStreamSynchronize(io.stream));
-        int ids[256];
-        std::iota(ids,ids+256,0);
-        auto p=h.logits;
-        for(int j=0;j<256;++j) if(!std::isfinite(p[j])) throw std::runtime_error("invalid router");
-        std::partial_sort(ids,ids+8,ids+256,[&](int a,int b){return p[a]==p[b]?a>b:p[a]>p[b];});
-        float prob[8],total=0;
-        for(int j=0;j<8;++j) total+=(prob[j]=std::exp(p[ids[j]]-p[ids[0]]));
-        for(auto& v:prob) v/=total;
+        if(count==1) check(cudaGraphLaunch(layers[i].graph,io.stream));
+        else layers[i].forward(io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
+        // An external graph event exposes logits while the shared expert
+        // still runs. Only the logits are CPU-readable before the final fence.
+        bool early=count==1 && io.ready;
+        if(early) check(cudaEventSynchronize(io.ready));
+        else check(cudaStreamSynchronize(io.stream));
+        int ids[chunk*8];
+        float prob[chunk*8];
+        try {
+            for(int k=0;k<count;++k) route_top8(h.logits+k*256,ids+k*8,prob+k*8);
+        } catch(...) {
+            if(early) cudaStreamSynchronize(io.stream);
+            throw;
+        }
+        if(early) check(cudaStreamSynchronize(io.stream));
         auto split=Clock::now();
-        experts.add(i,h.input,ids,prob,h.residual);
+        if(!prompt) experts.add(i,h.input,ids,prob,h.residual);
+        else experts.batch(i,count,h.input,ids,prob,h.residual);
         dense_ms+=std::chrono::duration<double,std::milli>(split-start).count();
         moe_ms+=std::chrono::duration<double,std::milli>(Clock::now()-split).count();
-        if(trace) {
-            *trace<<"route "<<position<<' '<<i;
-            for(int j=0;j<8;++j) *trace<<' '<<ids[j]<<' '<<prob[j];
+        if(trace) for(int k=0;k<count;++k) {
+            *trace<<"route "<<position+k<<' '<<i;
+            for(int j=0;j<8;++j) *trace<<' '<<ids[k*8+j]<<' '<<prob[k*8+j];
             *trace<<'\n';
         }
     }
+    Vec finish(const float* residual) const {
+        float ss=0;
+        for(int i=0;i<width;++i) ss+=residual[i]*residual[i];
+        if(!std::isfinite(ss)) throw std::runtime_error("invalid CUDA residual");
+        float inv=1/std::sqrt(ss/width+1e-6f);
+        Vec x(width);
+        for(int i=0;i<width;++i) x[i]=residual[i]*inv*(1+gain[i]);
+        return x;
+    }
+    // Save the recurrent matrices and four-tap history in full. Attention
+    // reads only its causal prefix, so stale KV entries beyond it never matter.
+    void snapshot(bool save) {
+        const int n=save?position:saved;
+        if(n<0) throw std::logic_error("no CUDA prefix saved");
+        if(save) {
+            saved=-1;
+            size_t size=0;
+            for(auto& l:layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
+            if(size>capacity) {
+                prefix_state=Device<float>();
+                capacity=0;
+                prefix_state=Device<float>(size);
+                capacity=size;
+            }
+        }
+        float* cursor=prefix_state.get();
+        for(auto& l:layers) {
+            size_t size=l.query.get()?size_t(n)*1024:l.state_count;
+            auto state=l.state.get();
+            check(cudaMemcpyAsync(save?cursor:state,save?state:cursor,size*sizeof(float),
+                                  cudaMemcpyDeviceToDevice,io.stream));
+            cursor+=size;
+        }
+        if(save) saved=n;
+        else position=n;
+    }
+    size_t capacity=0;
 };
 size_t CudaBackbone::budget(const Model&,size_t n) {
     // 30 delta and 10 full attention layers, Q8 projections, FP16 router,
     // FP32 recurrence and scales, plus graph and scratch headroom.
-    return (size_t(1680)<<20)+n*(10*1024+16)*sizeof(float);
+    // Reserve one exact recurrent checkpoint and worst-case live KV copy.
+    return (size_t(1680)<<20)+sizeof(float)*(30*(4096*128+4*8192)+
+        n*20*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots)
     : impl_(std::make_unique<Impl>(m,n,cpu,slots)) { reset(nullptr); }
 CudaBackbone::~CudaBackbone()=default;
 void CudaBackbone::reset(std::ostream* trace) {
     auto& b=*impl_;
+    b.experts.freeze_hot();
     b.position=0;
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;
@@ -344,12 +470,33 @@ Vec CudaBackbone::step(Vec x) {
     h.position=b.position;
     for(int i=0;i<40;++i) b.layer(i);
     ++b.position;
-    float ss=0;
-    for(float v:h.residual) ss+=v*v;
-    if(!std::isfinite(ss)) throw std::runtime_error("invalid CUDA residual");
-    float inv=1/std::sqrt(ss/width+1e-6f);
-    for(int i=0;i<width;++i) x[i]=h.residual[i]*inv*(1+b.gain[i]);
-    return x;
+    return b.finish(h.residual);
+}
+void CudaBackbone::save_prefix() { impl_->snapshot(true); }
+void CudaBackbone::restore_prefix() {
+    auto& b=*impl_;
+    b.experts.freeze_hot();
+    b.snapshot(false);
+}
+std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs) {
+    auto& b=*impl_;
+    if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
+    for(const auto& x:inputs)
+        if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");
+    std::vector<Vec> result;
+    result.reserve(inputs.size());
+    while(!inputs.empty()) {
+        int count=int(std::min<size_t>(chunk,inputs.size()));
+        auto& h=*b.io.host;
+        h.position=b.position;
+        for(int k=0;k<count;++k)
+            std::copy_n(inputs[k].data(),width,h.residual+k*width);
+        for(int i=0;i<40;++i) b.layer(i,count,true);
+        for(int k=0;k<count;++k) result.push_back(b.finish(h.residual+k*width));
+        b.position+=count;
+        inputs=inputs.subspan(count);
+    }
+    return result;
 }
 void CudaBackbone::report(std::ostream& o) const {
     auto& b=*impl_;
