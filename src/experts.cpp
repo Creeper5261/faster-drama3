@@ -42,6 +42,12 @@ inline float dot(const Byte* p, const Block<use_int8>* x) {
     return avx2<blocks,use_int8,three>(p,x);
 }
 
+inline void merge_host(const float* outputs,const float* probs,float* residual) {
+    for (int k=0; k<8; ++k)
+        for (int j=0; j<2048; ++j)
+            residual[j] += probs[k]*outputs[k*2048+j];
+}
+
 template<bool use_vnni>
 void run(const Byte* const* weights, const Byte* bank, const float* input, const int* ids,
          const float* probs, float* residual, unsigned mask=0, float* split=nullptr) {
@@ -82,9 +88,7 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
         }
     }
     if (split) return;
-    for (int k=0; k<8; ++k)
-        for (int j=0; j<2048; ++j)
-            residual[j] += probs[k]*outputs[k*2048+j];
+    merge_host(outputs,probs,residual);
 }
 } // namespace
 
@@ -107,6 +111,9 @@ void Experts::host(const Byte* const* weights, const Byte* bank, const float* in
         return run<true>(weights,bank,input,ids,probs,residual);
 #endif
     run<false>(weights,bank,input,ids,probs,residual);
+}
+void Experts::merge_misses(const float* outputs,const float* probs,float* residual) {
+    merge_host(outputs,probs,residual);
 }
 void Experts::host_split(const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
 #if defined(__GNUC__) && __GNUC__ >= 12

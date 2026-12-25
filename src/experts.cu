@@ -258,6 +258,8 @@ struct Experts::Impl {
         alignas(64) float outputs[8*2048];
         if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
         check(cudaStreamSynchronize(queue));
+        // Preserve the CPU compilation unit and its FMA policy on all misses.
+        if (!count) return Experts::merge_misses(outputs,probs,residual);
         int rank=0;
         for (int j=0; j<8; ++j) {
             const float* row=(mask&(1u<<j)) ? pinned+(++rank)*2048 : outputs+j*2048;

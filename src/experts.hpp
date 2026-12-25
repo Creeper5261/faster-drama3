@@ -24,6 +24,7 @@ private:
     static void host_batch(const unsigned char* const* weights, int count, const float* inputs,
                            const int* ids, const float* probs, float* residuals,
                            float* partial=nullptr, const int* slots=nullptr);
+    static void merge_misses(const float* outputs,const float* probs,float* residual);
     static void host_split(const unsigned char* const* weights, const float* input, const int* ids,
                            unsigned mask, float* outputs);
     static void host(const unsigned char* const* weights, const unsigned char* bank, const float* input,
