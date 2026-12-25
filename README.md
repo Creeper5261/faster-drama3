@@ -51,6 +51,7 @@ dist/bin/faster-drama3 -m "$MODEL" --cuda --compact-tower \
 
 | 需要了解的内容 | 入口 |
 |---|---|
+| 35B 模型的逐帧计算量、显存与实时预算 | [性能原理](docs/performance.md) |
 | 模型执行顺序、CPU/GPU 分工和缓存 | [运行时架构](docs/runtime.md) |
 | C 接口、PCM 回调和可编译示例 | [流式接入](docs/streaming.md) |
 | 复测方法、计时边界和未达目标 | [Benchmark](docs/benchmark.md) |
