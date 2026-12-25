@@ -6,7 +6,7 @@
 #include <cmath>
 #include <numeric>
 #include <ostream>
-#include <chrono>
+#include <initializer_list>
 
 namespace fd3 {
 namespace {
@@ -24,17 +24,25 @@ __device__ float sig(float x) { return 1.f/(1.f+__expf(-x)); }
 struct Matrix {
     Device<unsigned char> bytes;
     int rows, cols;
-    void load(const Tensor& t, int m, int n) {
-        if (t.type != 8 || t.shape != std::vector<size_t>{size_t(m),size_t(n)} || t.bytes != size_t(m)*n/32*34)
-            throw std::runtime_error("CUDA backbone requires Q8_0 projections");
-        rows=m; cols=n;
-        std::vector<unsigned char> packed(t.bytes);
-        for (int i=0; i<m*n/32; ++i) {
-            std::copy_n(t.data+i*34+2,32,packed.data()+32*i);
-            std::copy_n(t.data+i*34,2,packed.data()+m*n+2*i);
+    // Stack projections sharing the same input in one launch, including
+    // the two small delta heads which otherwise occupy only eight CTAs.
+    void load(const Model& model,const std::string& prefix,int n,
+              std::initializer_list<std::pair<const char*,int>> parts) {
+        rows=0; cols=n;
+        for (auto part:parts) rows+=part.second;
+        std::vector<unsigned char> packed(rows*n/32*34);
+        int block=0;
+        for(auto [key,m]:parts) {
+            const auto& t=model[prefix+key+".weight"];
+            if (t.type!=8 || t.shape!=std::vector<size_t>{size_t(m),size_t(n)})
+                throw std::runtime_error("expected Q8_0 projection "+prefix+key);
+            for(int i=0;i<m*n/32;++i,++block) {
+                std::copy_n(t.data+i*34+2,32,packed.data()+32*block);
+                std::copy_n(t.data+i*34,2,packed.data()+rows*n+2*block);
+            }
         }
-        bytes=Device<unsigned char>(t.bytes);
-        check(cudaMemcpy(bytes.get(),packed.data(),t.bytes,cudaMemcpyHostToDevice));
+        bytes=Device<unsigned char>(packed.size());
+        check(cudaMemcpy(bytes.get(),packed.data(),packed.size(),cudaMemcpyHostToDevice));
     }
     void run(const float* x, float* out, cudaStream_t stream) const;
 };
@@ -174,7 +182,7 @@ struct Exchange {
     int position;
 };
 struct Layer {
-    Matrix a,b,c,z,output,gate,up,down;
+    Matrix inputs,output,gate_up,down;
     Device<float> norm1,norm2,query,key,bias,rate,filter_w,gain,state,share;
     Device<half> router;
     cudaGraphExec_t graph{};
@@ -194,21 +202,17 @@ struct Layer {
         norm2=load("post_attention_layernorm.weight",width);
         share=load("mlp.shared_expert_gate.weight",width);
         const auto& r=model[p+"mlp.gate.weight"];
-        if(r.type!=1||r.bytes!=256*width*2) throw std::runtime_error("expected FP16 router");
+        if(r.type!=1 || r.shape!=std::vector<size_t>{256,width}) throw std::runtime_error("expected FP16 router");
         router=Device<half>(256*width);
         check(cudaMemcpy(router.get(),r.data,r.bytes,cudaMemcpyHostToDevice));
-        auto mat=[&](Matrix& w,std::string key,int m,int n=width) {
-            w.load(model[p+key+".weight"],m,n);
-        };
-        mat(gate,"mlp.shared_expert.gate_proj",512);
-        mat(up,"mlp.shared_expert.up_proj",512);
-        mat(down,"mlp.shared_expert.down_proj",width,512);
+        gate_up.load(model,p+"mlp.shared_expert.",width,{{"gate_proj",512},{"up_proj",512}});
+        down.load(model,p+"mlp.shared_expert.",512,{{"down_proj",width}});
         if(i%4==3) {
             p+="self_attn.";
             query=load("q_norm.weight",256);
             key=load("k_norm.weight",256);
-            mat(a,"q_proj",8192); mat(b,"k_proj",512); mat(c,"v_proj",512);
-            mat(output,"o_proj",width,4096);
+            inputs.load(model,p,width,{{"q_proj",8192},{"k_proj",512},{"v_proj",512}});
+            output.load(model,p,4096,{{"o_proj",width}});
             state_count=cap*1024;
         } else {
             p+="linear_attn.";
@@ -216,8 +220,9 @@ struct Layer {
             bias=load("dt_bias",32);
             rate=load("A_log",32,true);
             gain=load("norm.weight",128);
-            mat(a,"in_proj_qkv",8192); mat(b,"in_proj_a",32); mat(c,"in_proj_b",32);
-            mat(z,"in_proj_z",4096); mat(output,"out_proj",width,4096);
+            inputs.load(model,p,width,{{"in_proj_qkv",8192},{"in_proj_a",32},
+                                       {"in_proj_b",32},{"in_proj_z",4096}});
+            output.load(model,p,4096,{{"out_proj",width}});
             state_count=4096*128+4*8192;
         }
         state=Device<float>(state_count);
@@ -225,26 +230,24 @@ struct Layer {
     // One replay per expert boundary. Include both DMA operations so no
     // intermediate projection or attention state crosses PCIe.
     void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap) {
-        float *x=d->residual,*u=d->input,*y=scratch+9216,*tmp=y+4096;
+        float *x=d->residual,*u=d->input,*y=scratch+12352,*tmp=y+4096;
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
         check(cudaMemcpyAsync(d,host,sizeof(Exchange),cudaMemcpyHostToDevice,s));
         norm<<<1,256,0,s>>>(x,nullptr,norm1.get(),u);
-        a.run(u,scratch,s); b.run(u,scratch+8192,s);
+        inputs.run(u,scratch,s);
         if(query.get()) {
-            c.run(u,scratch+8704,s);
             rotary<<<18,256,0,s>>>(scratch,query.get(),key.get(),state.get(),&d->position);
             scores<<<16,256,0,s>>>(scratch,state.get(),&d->position,tmp,cap);
             attend<<<16,256,0,s>>>(scratch,state.get(),&d->position,tmp,cap,y);
         } else {
-            c.run(u,scratch+8224,s); z.run(u,tmp,s);
             filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position);
             delta<<<1024,128,0,s>>>(state.get(),scratch,scratch+8192,scratch+8224,bias.get(),rate.get(),y);
-            gate_delta<<<32,128,0,s>>>(y,tmp,gain.get());
+            gate_delta<<<32,128,0,s>>>(y,scratch+8256,gain.get());
         }
         output.run(y,scratch,s);
         norm<<<1,256,0,s>>>(x,scratch,norm2.get(),u);
         route<<<64,128,0,s>>>(router.get(),u,d->logits);
-        gate.run(u,scratch,s); up.run(u,scratch+512,s);
+        gate_up.run(u,scratch,s);
         activate<<<4,128,0,s>>>(scratch,scratch+512);
         down.run(scratch,y,s);
         shared_add<<<16,128,0,s>>>(x,y,u,share.get());
@@ -279,7 +282,7 @@ struct CudaBackbone::Impl {
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
     Impl(const Model& m,int n,int prefix,int slots)
-        : scratch(13312+std::max(n*16,4096)), experts(m,prefix,slots),
+        : scratch(16448+std::max(n*16,4096)), experts(m,prefix,slots),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
