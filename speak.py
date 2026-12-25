@@ -1,5 +1,6 @@
 """Generate WAV from a local Drama-3 GGUF with its embedded HF tokenizer."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import struct
@@ -18,14 +19,17 @@ def prompt(tokenizer, text):
     return tokenizer.encode(template, add_special_tokens=False).ids
 
 
-def tokenizer_for(build, model):
-    blob = subprocess.check_output([build / "fd3-inspect", model, "--tokenizer"])
-    tokenizer = Tokenizer.from_str(blob.decode("utf-8"))
+def check_tokenizer(tokenizer):
     for symbol, expected in [("im_start", 248045), ("im_end", 248046),
                              ("speaker:0", 248083), ("voice", 248081),
                              ("semantic:0", 248099), ("semantic:4095", 252194)]:
         if tokenizer.token_to_id(f"<|{symbol}|>") != expected:
             raise ValueError("incompatible tokenizer")
+
+def tokenizer_for(build, model):
+    blob = subprocess.check_output([build / "fd3-inspect", model, "--tokenizer"])
+    tokenizer = Tokenizer.from_str(blob.decode("utf-8"))
+    check_tokenizer(tokenizer)
     return tokenizer
 
 
@@ -42,6 +46,7 @@ def main():
     parser.add_argument("text", nargs="+")
     parser.add_argument("--build", type=Path, default=Path("build-win" if os.name == "nt" else "build"))
     parser.add_argument("--output", type=Path, required=True, help="new directory for WAV and traces")
+    parser.add_argument("--fingerprint", action="store_true", help="hash the whole file before generation")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--max-frames", type=int, default=320)
     args = parser.parse_args()
@@ -50,6 +55,12 @@ def main():
     tokenizer = tokenizer_for(args.build, args.model)
     prompts = [prompt(tokenizer, text) for text in args.text]
     args.output.mkdir(parents=True)
+    if args.fingerprint:
+        digest = hashlib.sha256()
+        with args.model.open("rb") as f:
+            for chunk in iter(lambda: f.read(2**22), b""):
+                digest.update(chunk)
+        (args.output / "model.sha256").write_text(digest.hexdigest() + "\n", encoding="ascii")
     command = [args.build / "fd3", args.model, args.output / "trace.txt"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
         for i, ids in enumerate(prompts):
