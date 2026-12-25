@@ -70,11 +70,14 @@ __global__ void route(const half* weights,const float* x,float* scores) {
     v=sum(v);
     if(threadIdx.x%32==0) scores[row]=v;
 }
-__global__ void norm(float* x,const float* add,const float* scale,float* out) {
+__global__ void norm(float* x,const float* add,const float* scale,float* out,
+                     const float* source=nullptr,int* pos=nullptr,const int* time=nullptr) {
     __shared__ float s[8];
     int lane=threadIdx.x;
+    if(source && !lane) *pos=*time;
     float v=0;
     for(int i=lane;i<width;i+=256) {
+        if(source) x[i]=source[i];
         if(add) x[i]+=add[i];
         v+=x[i]*x[i];
     }
@@ -170,11 +173,13 @@ __global__ void activate(float* gate,const float* up) {
     int i=blockIdx.x*128+threadIdx.x;
     gate[i]*=sig(gate[i])*up[i];
 }
-__global__ void shared_add(float* x,const float* y,const float* input,const float* scale) {
+__global__ void shared_add(float* x,const float* y,const float* input,const float* scale,
+                           float* host_x,float* host_input) {
     float v=0;
     for(int i=threadIdx.x%32;i<width;i+=32) v+=input[i]*scale[i];
     int j=blockIdx.x*128+threadIdx.x;
-    x[j]+=sig(sum(v))*y[j];
+    host_x[j]=x[j]+sig(sum(v))*y[j];
+    host_input[j]=input[j];
 }
 
 struct Exchange {
@@ -227,13 +232,12 @@ struct Layer {
         }
         state=Device<float>(state_count);
     }
-    // One replay per expert boundary. Include both DMA operations so no
-    // intermediate projection or attention state crosses PCIe.
+    // Fold transfers into the first and last kernels. Exchange is pinned
+    // and CPU access is fenced by stream completion at each router.
     void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap) {
         float *x=d->residual,*u=d->input,*y=scratch+12352,*tmp=y+4096;
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
-        check(cudaMemcpyAsync(d,host,sizeof(Exchange),cudaMemcpyHostToDevice,s));
-        norm<<<1,256,0,s>>>(x,nullptr,norm1.get(),u);
+        norm<<<1,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
         inputs.run(u,scratch,s);
         if(query.get()) {
             rotary<<<18,256,0,s>>>(scratch,query.get(),key.get(),state.get(),&d->position);
@@ -246,12 +250,11 @@ struct Layer {
         }
         output.run(y,scratch,s);
         norm<<<1,256,0,s>>>(x,scratch,norm2.get(),u);
-        route<<<64,128,0,s>>>(router.get(),u,d->logits);
+        route<<<64,128,0,s>>>(router.get(),u,host->logits);
         gate_up.run(u,scratch,s);
         activate<<<4,128,0,s>>>(scratch,scratch+512);
         down.run(scratch,y,s);
-        shared_add<<<16,128,0,s>>>(x,y,u,share.get());
-        check(cudaMemcpyAsync(host,d,sizeof(Exchange),cudaMemcpyDeviceToHost,s));
+        shared_add<<<16,128,0,s>>>(x,y,u,share.get(),host->residual,host->input);
         cudaGraph_t g{};
         check(cudaStreamEndCapture(s,&g));
         auto result=cudaGraphInstantiate(&graph,g,0);
@@ -261,11 +264,13 @@ struct Layer {
 };
 struct Channel {
     Exchange* host{};
+    Exchange* mapped{};
     cudaStream_t stream{};
     Channel() {
-        check(cudaMallocHost(&host,sizeof(Exchange)));
+        check(cudaHostAlloc(&host,sizeof(Exchange),cudaHostAllocMapped));
         *host={};
-        auto r=cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking);
+        auto r=cudaHostGetDevicePointer(&mapped,host,0);
+        if(r==cudaSuccess) r=cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking);
         if(r!=cudaSuccess) { cudaFreeHost(host); check(r); }
     }
     ~Channel() { cudaStreamDestroy(stream); cudaFreeHost(host); }
@@ -287,7 +292,7 @@ struct CudaBackbone::Impl {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
             layers[i].init(m,i,n);
-            layers[i].capture(io.stream,io.host,buffer.get(),scratch.get(),n);
+            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n);
         }
     }
     void layer(int i) {
