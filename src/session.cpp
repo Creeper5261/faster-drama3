@@ -26,7 +26,7 @@ void validate(const Request& r) {
 }
 template<class B, class T, class D>
 Finish stream(const Model& model, const Request& request, const Sink& sink, std::ostream* trace,
-              B& backbone, T& speech, D& dac) {
+              B& backbone, T& speech, D& dac, bool early_chunks=false) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(Clock::now()-start).count(); };
@@ -86,7 +86,10 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         }
         last = *frame;
         pending.push_back(last);
-        if ((i == 0 || pending.size() == 8) && !emit()) return Finish::cancelled;
+        // After the one-frame first packet an eight-frame wait can underrun
+        // even at 37 ms/frame. Build up playback credit with eight short blocks.
+        size_t chunk = early_chunks && i<=32 ? 4 : 8;
+        if ((i == 0 || pending.size() == chunk) && !emit()) return Finish::cancelled;
     }
     return emit() ? finish : Finish::cancelled;
 }
@@ -143,7 +146,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         s.backbone.reset(trace);
         s.speech.reset(r.seed,r.sampling,r.prompt);
         s.dac.reset();
-        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac);
+        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true);
         if(trace) s.backbone.report(*trace);
         return result;
     } catch(...) {
