@@ -234,29 +234,27 @@ struct Experts::Impl {
             selection.slots[count]=slot;
             selection.probs[count++]=1.f; // merge once in router order
         }
-        if (!count) {
-            if (upstream) check(cudaStreamSynchronize(upstream));
-            return Experts::host(b.weights,nullptr,input,ids,probs,residual);
-        }
         // Queue the hot path behind shared_add. The same fence now protects
         // both the shared residual and the resident experts at rank merge.
         cudaStream_t queue=upstream ? upstream : stream;
-        b.hits+=count;
-        ++b.split_calls;
-        const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
-        float* x=work.get();
-        float* mid=x+2048;
-        float* y=mid+8*512;
         float* pinned=reinterpret_cast<float*>(stage.ptr);
-        if (!device_input) {
-            std::memcpy(pinned,input,2048*sizeof(float));
-            check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,queue));
-            device_input=x;
+        if (count) {
+            b.hits+=count;
+            ++b.split_calls;
+            const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
+            float* x=work.get();
+            float* mid=x+2048;
+            float* y=mid+8*512;
+            if (!device_input) {
+                std::memcpy(pinned,input,2048*sizeof(float));
+                check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,queue));
+                device_input=x;
+            }
+            gated<<<dim3(128,count),128,0,queue>>>(bank,selection,device_input,mid);
+            down<<<dim3(512,count),128,0,queue>>>(bank,selection,mid,y);
+            check(cudaGetLastError());
+            check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,queue));
         }
-        gated<<<dim3(128,count),128,0,queue>>>(bank,selection,device_input,mid);
-        down<<<dim3(512,count),128,0,queue>>>(bank,selection,mid,y);
-        check(cudaGetLastError());
-        check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,queue));
         alignas(64) float outputs[8*2048];
         if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
         check(cudaStreamSynchronize(queue));
