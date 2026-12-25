@@ -103,17 +103,24 @@ Model::Model(const std::filesystem::path& path) {
     auto n = r.read<uint64_t>(), k = r.read<uint64_t>();
     require(n && n <= 65536 && k <= 4096, "directory bounds");
     std::vector<std::string> names, files;
-    std::vector<uint64_t> offsets;
+    std::vector<uint64_t> offsets, dimensions;
+    std::vector<uint32_t> ranks;
+    bool native = false, version = false;
     View data;
     std::set<std::string> keys;
     bool drama = false;
     for (size_t i = 0; i < k; ++i) {
         auto key = r.str();
         require(keys.insert(key).second, "duplicate metadata");
-        fields_.push_back(key);
+        bool used = key == "general.architecture" || key == "general.alignment" ||
+            key == "audiocpp.model_spec.family" || key == "audiocpp.model_spec.version" ||
+            key == "audiocpp.tensor_names" || key == "audiocpp.tensor_ranks" ||
+            key == "audiocpp.tensor_shapes" || key.starts_with("audiocpp.embedded_files.");
+        fields_.push_back((used ? "used " : "uninterpreted ") + key);
         auto t = r.read<uint32_t>();
         if (t == 8) {
             auto value = r.str();
+            if (key == "general.architecture") native = value == "audiocpp";
             if (key == "audiocpp.model_spec.family") drama = value == "fish_drama3";
         } else if (t == 9) {
             auto el = r.read<uint32_t>();
@@ -126,6 +133,12 @@ Model::Model(const std::filesystem::path& path) {
                     if (key == "audiocpp.tensor_names") names.push_back(v);
                     if (key == "audiocpp.embedded_files.names") files.push_back(v);
                 }
+            } else if (key == "audiocpp.tensor_ranks") {
+                require(el == 5 && count == n, "rank metadata");
+                while (count--) ranks.push_back(r.read<uint32_t>());
+            } else if (key == "audiocpp.tensor_shapes") {
+                require(el == 11 && count <= 4*n, "shape metadata");
+                while (count--) dimensions.push_back(r.read<uint64_t>());
             } else if (key == "audiocpp.embedded_files.offsets") {
                 require((el == 10 || el == 11) && count <= 65537, "file offsets");
                 while (count--) offsets.push_back(r.read<uint64_t>());
@@ -133,12 +146,16 @@ Model::Model(const std::filesystem::path& path) {
                 auto bytes = r.take(count * r.width(el));
                 if (key == "audiocpp.embedded_files.data" && el == 0) data = bytes;
             }
+        } else if (key == "audiocpp.model_spec.version") {
+            version = t == 4 && r.read<uint32_t>() == 1;
+            require(version, "unsupported version");
         } else if (key == "general.alignment") {
             require(t == 4 && r.read<uint32_t>() == 32, "alignment");
         } else r.take(r.width(t));
     }
-    require(drama && names.size() == n, "wrong family or missing logical names");
-    require(offsets.size() == files.size()+1 && offsets.back() == data.size() &&
+    require(native && version && drama && names.size() == n, "wrong family or missing logical names");
+    require(std::set<std::string>(files.begin(), files.end()).size() == files.size(), "duplicate embedded file");
+    require(offsets.size() == files.size()+1 && offsets.front() == 0 && offsets.back() == data.size() &&
             std::is_sorted(offsets.begin(), offsets.end()), "embedded file layout");
     for (size_t i = 0; i < files.size(); ++i)
         if (files[i] == "tokenizer.json")
@@ -146,6 +163,8 @@ Model::Model(const std::filesystem::path& path) {
     require(!tokenizer_.empty(), "missing tokenizer");
     std::set<std::string> physical;
     std::map<size_t, Tensor*> ranges;
+    size_t axis = 0;
+    require(ranks.size() == n, "missing rank metadata");
     for (size_t i = 0; i < n; ++i) {
         auto name = r.str();
         require(physical.insert(name).second, "duplicate descriptor");
@@ -161,6 +180,15 @@ Model::Model(const std::filesystem::path& path) {
             x.shape[--rank] = dim;
             count *= dim;
         }
+        // GGUF elides leading singleton axes (e.g. the shared expert gate).
+        size_t logical = ranks[i];
+        require(logical >= x.shape.size() && logical <= 4 && axis+logical <= dimensions.size(),
+                "invalid logical rank");
+        for (size_t j = 0; j < logical; ++j) {
+            size_t leading = logical - x.shape.size();
+            require(dimensions[axis++] == (j < leading ? 1 : x.shape[j-leading]),
+                    "logical shape conflict: " + names[i]);
+        }
         require(count <= SIZE_MAX / 4, "tensor overflow");
         x.type = r.read<uint32_t>();
         x.bytes = tensor_bytes(x.type, count, x.shape.back());
@@ -169,7 +197,8 @@ Model::Model(const std::filesystem::path& path) {
         auto [it, inserted] = tensors_.emplace(names[i], x);
         require(inserted && ranges.emplace(offset, &it->second).second, "duplicate tensor");
     }
-    r.take((length - r.input.size()) % 32 ? 32 - (length - r.input.size()) % 32 : 0);
+    require(axis == dimensions.size(), "excess tensor dimensions");
+    r.take((32 - (length - r.input.size()) % 32) % 32);
     size_t end = 0;
     for (auto [start, tensor] : ranges) {
         require(start >= end && start <= r.input.size() && tensor->bytes <= r.input.size()-start,
@@ -180,8 +209,7 @@ Model::Model(const std::filesystem::path& path) {
     auto check = [&](std::string key, std::vector<size_t> shape) {
         require((*this)[key].shape == shape, "wrong shape: " + key);
     };
-    check("lm_head.weight", {252288,2048});
-    check("model.language_model.embed_tokens.weight", {252288,2048});
+    check("quantizer.semantic_quantizer.quantizers.0.codebook.weight", {4096,8});
     for (int i = 0; i < 40; ++i) {
         auto p = "model.language_model.layers." + std::to_string(i) + ".";
         check(p+"mlp.experts.gate_proj.weight", {256,512,2048});
@@ -201,7 +229,8 @@ Model::Model(const std::filesystem::path& path) {
             check("audio_decoder_mtp_shared.layers."+idx+".transformer_layer.attention.wqkv.weight", {9216,2048});
         check("quantizer.quantizer.quantizers."+idx+".codebook.weight", {1024,8});
     }
-    check("quantizer.semantic_quantizer.quantizers.0.codebook.weight", {4096,8});
+    check("lm_head.weight", {252288,2048});
+    check("model.language_model.embed_tokens.weight", {252288,2048});
     check("decoder.model.0.conv.weight", {1536,1024,7});
 }
 

@@ -1,4 +1,5 @@
 """Malformed GGUF fixtures, built without model files."""
+import math
 import pathlib
 import struct
 import subprocess
@@ -18,8 +19,17 @@ def s(text):
     return q(len(text)) + text.encode()
 
 
-def fixture(names=("dummy",), kind=1, offset=0):
+codec = "codec_weights/quantizer.semantic_quantizer.quantizers.0.codebook.weight"
+
+
+def fixture(names=("dummy",), kind=1, offset=0, dims=(4,), logical=None):
+    logical = logical or dims
     fields = [
+        s("general.architecture") + u(8) + s("audiocpp"),
+        s("audiocpp.model_spec.version") + u(4) + u(1),
+        s("audiocpp.tensor_ranks") + u(9) + u(5) + q(len(names)) + u(len(logical))*len(names),
+        s("audiocpp.tensor_shapes") + u(9) + u(11) + q(len(logical)*len(names))
+        + b"".join(map(q, logical))*len(names),
         s("audiocpp.model_spec.family") + u(8) + s("fish_drama3"),
         s("audiocpp.tensor_names") + u(9) + u(8) + q(len(names)) + b"".join(map(s, names)),
         s("audiocpp.embedded_files.names") + u(9) + u(8) + q(1) + s("tokenizer.json"),
@@ -28,8 +38,8 @@ def fixture(names=("dummy",), kind=1, offset=0):
     ]
     data = b"GGUF" + u(3) + q(len(names)) + q(len(fields)) + b"".join(fields)
     for name in names:
-        data += s(name) + u(1) + q(4) + u(kind) + q(offset)
-    return data + bytes(-len(data) % 32 + 8)
+        data += s(name) + u(len(dims)) + b"".join(map(q, reversed(dims))) + u(kind) + q(offset)
+    return data + bytes(-len(data) % 32 + 2 * math.prod(dims))
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -40,6 +50,10 @@ with tempfile.TemporaryDirectory() as tmp:
         (fixture(("x", "x")), b"duplicate"),
         (fixture(kind=7), b"encoding"),
         (fixture(), b"missing tensor"),
+        (fixture(logical=(3,)), b"logical shape conflict"),
+        (fixture((codec,), dims=(1024, 8)), b"wrong shape"),
+        (fixture((codec,), dims=(4096, 8)), b"layers.0.mlp.experts.gate_proj.weight"),
+        (fixture().replace(b"tokenizer.json", b"tokenizer.jsox"), b"missing tokenizer"),
     ]:
         path.write_bytes(data)
         result = subprocess.run([sys.argv[1], path], capture_output=True, timeout=10)
