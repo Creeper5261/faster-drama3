@@ -49,7 +49,7 @@ struct Matrix {
     void run(const float* x,float* out,cudaStream_t stream,int count) const;
 };
 // All lanes accumulate in the same order as decode. One warp shares
-// each Q8 weight block across up to four independent prompt positions.
+// each Q8 weight block across up to eight independent prompt positions.
 template<int Tile>
 __global__ void project(const char4* w,const half* scale,const float4* input,float* out,int n,int count) {
     int row=blockIdx.x*4+threadIdx.x/32;
@@ -79,7 +79,7 @@ void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const 
     auto d=reinterpret_cast<const half*>(bytes.get()+rows*cols);
     auto v=reinterpret_cast<const float4*>(x);
     if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
-    else project<4><<<dim3(rows/4,(count+3)/4),128,0,stream>>>(w,d,v,out,cols/4,count);
+    else project<8><<<dim3(rows/4,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
 }
 __global__ void route(const half* weights,const float* x,float* scores,float* publish) {
     int row=blockIdx.x*4+threadIdx.x/32;
@@ -116,10 +116,16 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
 }
 // Recurrence stays serial in time. One CTA owns a whole normalized
 // head and never reads a neighbor's history, including at ring wrap.
-__global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int count) {
+__global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int count,const float* bias,const float* rate) {
     int i=blockIdx.x*128+threadIdx.x;
     __shared__ float tmp[4];
     for(int k=0;k<count;++k,qkv+=12352) {
+        // Each head shares decay and beta across all 128 rows.
+        if (i<32) {
+            float t=qkv[8192+i]+bias[i];
+            qkv[8192+i]=expf(-rate[i]*(fmaxf(t,0)+log1pf(expf(-fabsf(t)))));
+            qkv[8224+i]=sig(qkv[8224+i]);
+        }
         int t=*pos+k;
         history[(t%4)*8192+i]=qkv[i];
         float x=0;
@@ -135,17 +141,16 @@ __global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int
         qkv[i]=x;
     }
 }
-__global__ void delta(float* state,const float* qkv,const float* bias,const float* rate,float* y,int count) {
+__global__ void delta(float* state,const float* qkv,float* y,int count) {
     int row=blockIdx.x*4+threadIdx.x/32, h=row/128, lane=threadIdx.x%32;
     int base=(h/2)*128;
     auto s=reinterpret_cast<float4*>(state+row*128);
     float4 v=s[lane];
     for(int step=0;step<count;++step,qkv+=12352,y+=4096) {
-        float t=qkv[8192+h]+bias[h];
-        float decay=expf(-rate[h]*(fmaxf(t,0)+log1pf(expf(-fabsf(t)))));
+        float decay=qkv[8192+h];
         float4 k=reinterpret_cast<const float4*>(qkv+base+2048)[lane];
         float4 q=reinterpret_cast<const float4*>(qkv+base)[lane];
-        float d=sig(qkv[8224+h])*(qkv[4096+row]-decay*sum(v.x*k.x+v.y*k.y+v.z*k.z+v.w*k.w));
+        float d=qkv[8224+h]*(qkv[4096+row]-decay*sum(v.x*k.x+v.y*k.y+v.z*k.z+v.w*k.w));
         v={v.x*decay+d*k.x,v.y*decay+d*k.y,v.z*decay+d*k.z,v.w*decay+d*k.w};
         float z=sum(v.x*q.x+v.y*q.y+v.z*q.z+v.w*q.w);
         if(!lane) y[row]=z*rsqrtf(128.f);
@@ -295,8 +300,8 @@ struct Layer {
             scores<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap);
             attend<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap,y);
         } else {
-            filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position,count);
-            delta<<<1024,128,0,s>>>(state.get(),scratch,bias.get(),rate.get(),y,count);
+            filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position,count,bias.get(),rate.get());
+            delta<<<1024,128,0,s>>>(state.get(),scratch,y,count);
             gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
         }
         output.run(y,scratch,s,count);
@@ -380,6 +385,10 @@ struct CudaBackbone::Impl {
         for(int j=0;j<8;++j) prob[j]/=total;
     }
     void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
+        // Restored prefixes overwrite the recurrent state. At position zero
+        // only the delta history needs clearing; attention reads up to t.
+        if (!position && !layers[i].query.get())
+            check(cudaMemsetAsync(layers[i].state.get(),0,layers[i].state_count*sizeof(float),io.stream));
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=Clock::now();
@@ -465,8 +474,6 @@ void CudaBackbone::reset(std::ostream* trace) {
     b.position=0;
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;
-    for(auto& l:b.layers)
-        check(cudaMemsetAsync(l.state.get(),0,l.state_count*sizeof(float),b.io.stream));
 }
 Vec CudaBackbone::step(Vec x) {
     auto& b=*impl_;
