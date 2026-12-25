@@ -1,3 +1,4 @@
+#include "hot_layout.hpp"
 #include "placement.hpp"
 #include <cstdlib>
 #include <limits>
@@ -8,6 +9,12 @@ static void check(bool ok) {
 
 int main() {
     using namespace fd3;
+    for (int mean : {0,1,6,255,256}) {
+        auto uniform=hot_offsets(mean,[](int,int){return 0;});
+        for (int i=0;i<=40;++i) check(uniform[i]==i*mean);
+    }
+    auto skew=hot_offsets(6,[](int i,int j){return i==39 ? j : 0;});
+    check(skew[39]==0 && skew[40]==240);
     constexpr Bytes size = 3 * 2048 * 512 / 256 * 144; // Q4_K
     constexpr Bytes bank = 40 * 256 * size;
     constexpr auto d = Memory::discrete;
