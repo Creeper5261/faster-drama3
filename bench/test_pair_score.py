@@ -15,6 +15,18 @@ class PairTest(unittest.TestCase):
                                          [(4, 4, 5, 1), (6, 6, 5, 1)]), [])
         self.assertEqual(verify_attempts(self.frames, 15, -1, 0, []), [])
 
+    def test_controlled_all_rejected(self):
+        events = [(i, i, 4, 0) for i in range(4, 9)]
+        self.assertEqual(verify_attempts(self.frames, 15, 0, 0, events), list(range(4, 9)))
+
+    def test_online_reject_at_eos(self):
+        events = [(i, i-1, 5, 0) for i in range(4, 10)]
+        self.assertEqual(verify_attempts(self.frames, 15, -2, 0, events), list(range(4, 10)))
+        with self.assertRaises(ValueError):
+            verify_attempts(self.frames, 15, -2, 0, events[:-1])
+        with self.assertRaises(ValueError):
+            verify_attempts(self.frames, 15, -3, 0, events[:-1]+[(9, 1, 1, 1)])
+
     def test_forged_results(self):
         for bad in (self.events[:2], self.events + self.events[-1:],
                     [(4, 4, 6, 1)] + self.events[1:],

@@ -533,6 +533,8 @@ struct CudaSpeech::Impl {
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;
 #ifdef FD3_PAIR_LAB
+            if (auto* t=pair_lab::current; t && t->percent==pair_lab::Trial::stale && mode==Step::begin)
+                t->semantic=host;
             if (auto* t=pair_lab::current; t && t->capture) {
                 t->record(normalized);
                 t->record(host);
@@ -569,6 +571,10 @@ struct CudaSpeech::Impl {
 #endif
                 codes[++book] = sampler.residual(host);
                 if (mode == Step::begin) {
+#ifdef FD3_PAIR_LAB
+                    if (auto* t=pair_lab::current; t && t->percent==pair_lab::Trial::stale)
+                        t->snapshot(host,sampler);
+#endif
                     pending = codes;
                     return codes;
                 }

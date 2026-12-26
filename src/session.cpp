@@ -202,6 +202,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                     if (trace) *trace<<"pipeline "<<i<<" c01_s="<<t-middle<<" backbone_s="<<overlap
                                      <<" tail_wait_s="<<elapsed()-t-overlap<<'\n';
                 }
+#ifdef FD3_PAIR_LAB
+                else if (pair_lab::current) pair_lab::current->end(backbone,i);
+#endif
             } else frame=speech.sample(hidden);
             if (trace) speech.sampler().flush(*trace,i);
 #ifdef FD3_NUMERIC_TRACE

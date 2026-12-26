@@ -2,7 +2,8 @@
 // Usage: fd3-pair-lab MODEL NEW_DIR SLOTS ROUNDS RATES INPUT...
 // Each input contains seed, frame limit, prompt length, text token IDs,
 // then N followed by N full rows of ten codebook IDs (N=0 to record).
-// Rates are comma-separated: -1 serial, 0/25/50/75/100 controlled hits.
+// Rates: -3 previous logits with shared RNG, -2 repeat, -1 serial, or
+// 0/25/50/75/100 controlled hit percentages, comma-separated.
 // Rounds=0 runs one diagnostic pass with numeric fingerprints and routes.
 #include "hybrid.hpp"
 #include "trial.hpp"
@@ -122,7 +123,7 @@ int main(int argc,char** argv) try {
     std::istringstream opts(argv[5]);
     for(std::string s;std::getline(opts,s,',');) {
         int p=std::stoi(s);
-        if ((p!=-1 && (p<0 || p>100 || p%25)) || std::to_string(p)!=s ||
+        if ((p<Trial::stale || p>100 || (p>0 && p%25)) || std::to_string(p)!=s ||
             std::find(rates.begin(),rates.end(),p)!=rates.end()) throw std::invalid_argument("rate");
         rates.push_back(p);
     }

@@ -26,29 +26,34 @@ def fixed(path):
 
 def verify_attempts(frames, limit, rate, phase, attempts):
     """The tentative row predicts the input *after* the frame being checked."""
-    if rate not in (-1, 0, 25, 50, 75, 100) or not 0 <= phase < 4:
+    if rate not in (-3, -2, -1, 0, 25, 50, 75, 100) or not 0 <= phase < 4:
         raise ValueError("invalid policy")
+    # Online policies cannot know the end in advance. They can leave one
+    # speculative hidden row beyond the true EOS, which must be discarded.
+    stop = min(len(frames) + int(rate < -1), limit-1)
     pos = 4
     misses = []
     for j, (frame, c0, c1, hit) in enumerate(attempts):
-        if frame != pos or frame >= min(len(frames), limit-1) or rate == -1:
+        if frame != pos or frame >= stop or rate == -1:
             raise ValueError("non-causal or duplicate attempt")
-        expected = frames[frame][:2]
+        if rate == -2 and frames[frame-1][:2] != (c0, c1):
+            raise ValueError("proposal did not repeat the previous pair")
+        expected = frames[frame][:2] if frame < len(frames) else None
         same = expected == (c0, c1)
         if (not 0 <= c0 < 4096 or not 0 <= c1 < 4096 or hit != int(same)
-                or same != ((j+phase) % 4 * 25 < rate)):
+                or (rate >= 0 and same != ((j+phase) % 4 * 25 < rate))):
             raise ValueError("reported hit or requested rate disagrees with real codes")
         if not hit:
             misses.append(frame)
         pos += 1 + hit
-    if rate != -1 and pos < min(len(frames), limit-1):
+    if rate != -1 and pos < stop:
         raise ValueError("missing attempt")
     return misses
 
 
 def committed(path, miss_positions, end):
-    # Only an actual reject can overwrite a speculative position. Each such
-    # row must be present exactly twice, including all routes and layer bits.
+    # Remove exactly one tentative computation per miss, including a possible
+    # last one beyond EOS. The remaining trace must match the serial control.
     skip = Counter((tag, pos, layer) for pos in miss_positions
                    for tag in ("route", "layer_bits") for layer in range(40))
     for line in path.read_text().splitlines():
@@ -107,7 +112,7 @@ def score(root, inputs, rates, rounds):
         truth = fixed(source)
         baseline = None
         for r in range(max(1, rounds)):
-            for rate in sorted(rates):
+            for rate in sorted(rates, key=lambda x: (x != -1, x)):
                 path = root/f"r{r}-q{i}-p{rate}"
                 expected.add(path.name)
                 sample, data, trace = inspect(path, i, rate, (r+i) % 4, rounds == 0)
@@ -141,7 +146,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("rounds", type=int)
-    parser.add_argument("rates", help="comma separated percentages or serial (-1)")
+    parser.add_argument("rates", help="comma separated percentages, serial (-1), repeat (-2), stale (-3)")
     parser.add_argument("inputs", nargs="+", type=Path)
     a = parser.parse_args()
     print(json.dumps(score(a.root, a.inputs, list(map(int, a.rates.split(","))), a.rounds), indent=2))
