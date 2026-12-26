@@ -518,7 +518,7 @@ CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
 CudaBackbone::~CudaBackbone()=default;
 void CudaBackbone::reset(std::ostream* trace) {
     auto& b=*impl_;
-    b.experts.freeze_hot();
+    b.experts.begin_request();
     b.position=0;
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;

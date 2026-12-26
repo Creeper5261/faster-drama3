@@ -30,10 +30,16 @@ void ExpertTeam::stop() noexcept {
     available.store(-1, std::memory_order_release);
     available.notify_all();
     for (auto& worker : workers) worker.join();
+    workers.clear();
 }
 
-ExpertTeam::ExpertTeam(unsigned participants) {
-    if (participants < 2) return;
+ExpertTeam::ExpertTeam(unsigned participants) { resize(participants); }
+
+void ExpertTeam::resize(unsigned participants) {
+    if (!participants) participants = 1;
+    if (participants == size()) return;
+    if (!workers.empty()) stop();
+    available.store(0, std::memory_order_relaxed);
     workers.reserve(participants-1);
     try {
         for (unsigned i=1; i<participants; ++i)

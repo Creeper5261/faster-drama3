@@ -23,6 +23,7 @@ public:
     // Append the resident branch to a single-row Backbone graph.
     void capture(int layer, const float* logits, const float* input, CUstream_st* stream,
                  const unsigned char* next, int bytes);
+    void begin_request();
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);

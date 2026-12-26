@@ -13,6 +13,11 @@ int main() {
         std::array<std::atomic<int>, 129> counts{};
         std::array<int, 129> expected{};
         for (int pass=0; pass<1000; ++pass) {
+            if (pass == 250) team.resize(0);
+            if (pass == 500) team.resize(3);
+            if (pass == 750) team.resize(n);
+            const unsigned want = pass < 250 || pass >= 750 ? n : (pass < 500 ? 1u : 3u);
+            if (team.size() != want) throw std::runtime_error("incorrect worker count");
             const int size = (pass * 17) % 130;
             if (pass == 200) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             team.run(size, [&](int i) noexcept {

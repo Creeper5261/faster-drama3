@@ -172,7 +172,7 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
 struct Experts::Impl {
     int cpu, capacity;
     bool hot, adaptive, frozen=false;
-    ExpertTeam team{cpu ? std::min(12u, std::thread::hardware_concurrency()) : 1};
+    ExpertTeam team{1};
     HotOffsets offsets{};
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
@@ -429,6 +429,16 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
     if (bytes>=8192) lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
+}
+
+void Experts::begin_request() {
+    // Split the single-stream CPU budget across the live bank owners.
+    // The bank is shared even when all routed work stays on the CPU.
+    // Only adjust an idle team, never interrupt a sibling's tiles.
+    auto& h=*impl_;
+    const unsigned total=std::min(12u,std::thread::hardware_concurrency());
+    h.team.resize(h.cpu ? total / unsigned(h.cache.use_count()) : 1);
+    h.freeze();
 }
 
 void Experts::freeze_hot() { impl_->freeze(); }
