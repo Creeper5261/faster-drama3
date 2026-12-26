@@ -41,6 +41,18 @@ void verify(const Byte* original, const Byte* packed, const float* input) {
     };
     auto p=three ? packed : original;
     check(avx2<n,narrow,three>(p,x));
+    if constexpr (!three) {
+        Block<narrow> reversed[n];
+        for (int i=0;i<n;++i) pack(reversed[i],input+(n-1-i)*256);
+        std::array<const Block<narrow>*,2> pair{x,reversed};
+        std::array expected{avx2<n,narrow>(p,x),avx2<n,narrow>(p,reversed)};
+        if (avx2_rows<n,narrow>(p,pair)!=expected)
+            throw std::runtime_error("paired expert changed activation order");
+#if defined(__GNUC__) && __GNUC__ >= 12
+        if (__builtin_cpu_supports("avxvnni") && vnni_rows<n,narrow>(p,pair)!=expected)
+            throw std::runtime_error("paired VNNI expert differs from AVX2");
+#endif
+    }
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni")) check(vnni<n,narrow,three>(p,x));
 #endif

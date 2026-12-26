@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -60,20 +61,23 @@ void pack(Block<narrow>& block, const float* x) {
 
 // Per 256 weights Q4_K packs eight six-bit scales followed by eight
 // six-bit minima, interleaving the high bits in the first eight bytes.
-template<int blocks, bool narrow, bool three, class Multiply>
+// Share nibble and scale unpacking across prompt rows. Keep one
+// accumulator per input, in exactly the same order as single-row decode.
+template<int blocks, bool narrow, bool three, size_t rows, class Multiply>
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-inline float project(const Byte* p, const Block<narrow>* x, Multiply mul) {
-    __m256 acc = _mm256_setzero_ps();
-    for (int i = 0; i < blocks; ++i, p += three ? 112 : 144, ++x) {
+inline std::array<float,rows> project(const Byte* p,
+                                      const std::array<const Block<narrow>*,rows>& inputs, Multiply mul) {
+    __m256 acc[rows]{};
+    for (int i = 0; i < blocks; ++i, p += three ? 112 : 144) {
         uint32_t a,b,c;
         std::memcpy(&a,p+4,4);
         std::memcpy(&b,p+8,4);
         std::memcpy(&c,p+12,4);
         uint32_t s[2] = {a & 0x3f3f3f3fu, (c & 0x0f0f0f0fu) | ((a >> 2) & 0x30303030u)};
         __m128i minima = _mm_set_epi32(0,0, ((c>>4)&0x0f0f0f0f)|((b>>2)&0x30303030), b&0x3f3f3f3f);
-        __m256i prod = _mm256_setzero_si256(), tail = prod;
+        __m256i prod[rows]{}, tail[rows]{};
         for (int j = 0; j < 4; ++j) {
             __m256i lo,hi;
             if constexpr (three) {
@@ -92,43 +96,61 @@ inline float project(const Byte* p, const Block<narrow>* x, Multiply mul) {
                 hi = _mm256_and_si256(_mm256_srli_epi16(w,4),_mm256_set1_epi8(15));
             }
             // Pair sums are bounded by 2*15*128, so maddubs cannot saturate.
-            auto pl = _mm256_maddubs_epi16(lo,x->groups[2*j]);
-            auto ph = _mm256_maddubs_epi16(hi,x->groups[2*j+1]);
             auto sl = _mm256_set1_epi16((s[j/2] >> ((j%2)*16)) & 63);
             auto sh = _mm256_set1_epi16((s[j/2] >> ((j%2)*16+8)) & 63);
-            prod = mul(prod,pl,sl);
-            prod = mul(prod,ph,sh);
-            if constexpr (!narrow) {
-                tail = mul(tail,_mm256_maddubs_epi16(lo,x->low[2*j]),sl);
-                tail = mul(tail,_mm256_maddubs_epi16(hi,x->low[2*j+1]),sh);
+            for(size_t r=0;r<rows;++r) {
+                const auto& x=inputs[r][i];
+                auto pl = _mm256_maddubs_epi16(lo,x.groups[2*j]);
+                auto ph = _mm256_maddubs_epi16(hi,x.groups[2*j+1]);
+                prod[r] = mul(prod[r],pl,sl);
+                prod[r] = mul(prod[r],ph,sh);
+                if constexpr (!narrow) {
+                    tail[r] = mul(tail[r],_mm256_maddubs_epi16(lo,x.low[2*j]),sl);
+                    tail[r] = mul(tail[r],_mm256_maddubs_epi16(hi,x.low[2*j+1]),sh);
+                }
             }
         }
-        if constexpr (!narrow) prod = _mm256_add_epi32(_mm256_slli_epi32(prod,7),tail);
         uint16_t d,m;
         std::memcpy(&d,p,2);
         std::memcpy(&m,p+2,2);
-        auto offset = _mm256_mul_ps(x->sums, _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(minima)));
-        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(prod),_mm256_set1_ps(_cvtsh_ss(d)*x->scale),acc);
-        acc = _mm256_fnmadd_ps(offset,_mm256_set1_ps(_cvtsh_ss(m)*x->scale),acc);
+        for(size_t r=0;r<rows;++r) {
+            const auto& x=inputs[r][i];
+            if constexpr (!narrow) prod[r] = _mm256_add_epi32(_mm256_slli_epi32(prod[r],7),tail[r]);
+            auto offset = _mm256_mul_ps(x.sums, _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(minima)));
+            acc[r] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(prod[r]),_mm256_set1_ps(_cvtsh_ss(d)*x.scale),acc[r]);
+            acc[r] = _mm256_fnmadd_ps(offset,_mm256_set1_ps(_cvtsh_ss(m)*x.scale),acc[r]);
+        }
     }
-    return reduce(acc);
+    std::array<float,rows> result;
+    for(size_t r=0;r<rows;++r) result[r]=reduce(acc[r]);
+    return result;
 }
 
-template<int blocks, bool narrow, bool three=false>
-float avx2(const Byte* p, const Block<narrow>* x) {
+template<int blocks, bool narrow, bool three=false, size_t rows>
+std::array<float,rows> avx2_rows(const Byte* p, const std::array<const Block<narrow>*,rows>& x) {
     return project<blocks,narrow,three>(p, x, [](__m256i sum, __m256i v, __m256i scale) {
         return _mm256_add_epi32(sum, _mm256_madd_epi16(v,scale));
     });
 }
 
+template<int blocks, bool narrow, bool three=false>
+float avx2(const Byte* p, const Block<narrow>* x) {
+    return avx2_rows<blocks,narrow,three>(p,std::array{x})[0];
+}
+
 #if defined(__GNUC__) && __GNUC__ >= 12
 #pragma GCC push_options
 #pragma GCC target("avxvnni")
-template<int blocks, bool narrow, bool three=false>
-float vnni(const Byte* p, const Block<narrow>* x) {
+template<int blocks, bool narrow, bool three=false, size_t rows>
+std::array<float,rows> vnni_rows(const Byte* p, const std::array<const Block<narrow>*,rows>& x) {
     return project<blocks,narrow,three>(p, x, [](__m256i sum, __m256i v, __m256i scale) {
         return _mm256_dpwssd_avx_epi32(sum,v,scale);
     });
+}
+
+template<int blocks, bool narrow, bool three=false>
+float vnni(const Byte* p, const Block<narrow>* x) {
+    return vnni_rows<blocks,narrow,three>(p,std::array{x})[0];
 }
 #pragma GCC pop_options
 #endif

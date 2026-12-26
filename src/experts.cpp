@@ -42,6 +42,23 @@ inline float dot(const Byte* p, const Block<use_int8>* x) {
     return avx2<blocks,use_int8,three>(p,x);
 }
 
+template<bool use_vnni, int blocks, size_t rows>
+inline auto prompt_dot(const Byte* p, const std::array<const Block<use_int8>*,rows>& x) {
+#if defined(__GNUC__) && __GNUC__ >= 12
+    if constexpr (use_vnni) return vnni_rows<blocks,use_int8>(p,x);
+#endif
+    return avx2_rows<blocks,use_int8>(p,x);
+}
+
+// Adjacent entries in an expert group always come from distinct tokens.
+template<class Input, class Apply>
+inline void prompt_pairs(const int* begin,const int* end,Input input,Apply apply) {
+    const int* it=begin;
+    for(;end-it>=2;it+=2)
+        apply(it,std::array{input(it[0]),input(it[1])});
+    if(it!=end) apply(it,std::array{input(it[0])});
+}
+
 inline void merge_host(const float* outputs,const float* probs,float* residual) {
     for (int k=0; k<8; ++k)
         for (int j=0; j<2048; ++j)
@@ -153,12 +170,16 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
                 size_t offset=ids[order[a]]*blocks_per_matrix*144;
                 for (int j=start;j<start+64;++j) {
                     size_t p=offset+j*8*144;
-                    for (int t=a;t<b;++t) {
-                        int r=order[t];
-                        auto in=x.get()+(r/8)*8;
-                        float g=dot<v,8,false>(w[0]+p,in);
-                        mid[r*512+j]=(g/(1.f+std::exp(-g)))*dot<v,8,false>(w[1]+p,in);
-                    }
+                    prompt_pairs(order.data()+a,order.data()+b,
+                        [&](int r) -> const auto* { return x.get()+(r/8)*8; },
+                        [&](const int* rows,const auto& in) {
+                            auto gate=prompt_dot<v,8>(w[0]+p,in);
+                            auto up=prompt_dot<v,8>(w[1]+p,in);
+                            for(size_t k=0;k<in.size();++k) {
+                                float g=gate[k];
+                                mid[rows[k]*512+j]=(g/(1.f+std::exp(-g)))*up[k];
+                            }
+                        });
                 }
             }
             #pragma omp for schedule(static)
@@ -171,10 +192,12 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
                 int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
                 auto down=w[2]+ids[order[a]]*blocks_per_matrix*144;
                 for (int j=start;j<start+64;++j)
-                    for (int t=a;t<b;++t) {
-                        int r=order[t];
-                        out[r*2048+j]=dot<v,2,false>(down+j*2*144,packed+r*2);
-                    }
+                    prompt_pairs(order.data()+a,order.data()+b,
+                        [&](int r) -> const auto* { return packed+r*2; },
+                        [&](const int* rows,const auto& in) {
+                            auto y=prompt_dot<v,2>(down+j*2*144,in);
+                            for(size_t k=0;k<in.size();++k) out[rows[k]*2048+j]=y[k];
+                        });
             }
             #pragma omp for schedule(static)
             for (int i=0;i<(partial?0:n);++i)
