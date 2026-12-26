@@ -58,6 +58,7 @@ int main(int argc, char** argv) try {
     require(bool(a),"open");
     fd3_cuda_plan bound{sizeof(fd3_cuda_plan),128,1,4096,FD3_COMPACT_TOWER};
     require(fd3_cuda_auto(a.get(),&bound)==FD3_OK && bound.slots>0,"size one lane");
+    [[maybe_unused]] const auto solo=request(a.get(),0);
     auto flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_ASYNC_DAC|FD3_PIPELINE|
                FD3_SHORT_PACKETS|FD3_PACED_PACKETS|FD3_ADAPTIVE_SLOTS;
     require(fd3_cuda_ex(a.get(),40,2,0,1,flags)==FD3_OK,"configure");
@@ -126,13 +127,18 @@ int main(int argc, char** argv) try {
     require(fd3_cuda_auto(automatic.get(),&plan)==FD3_ERROR && *fd3_error(),"reject tiny budget");
     plan.vram_mib=4096;
     require(fd3_cuda_auto(automatic.get(),&plan)==FD3_OK && plan.positions==128 &&
-            plan.estimated_mib<=plan.vram_mib && plan.tower==FD3_COMPACT_TOWER &&
-            plan.scheduling & FD3_PACED_PACKETS,"fit two sessions");
+            plan.estimated_mib<=plan.vram_mib && plan.tower==FD3_COMPACT_TOWER,"fit two sessions");
+    constexpr auto packet_flags=FD3_SHORT_PACKETS|FD3_PACED_PACKETS;
+    require((bound.scheduling & packet_flags)==(plan.scheduling & packet_flags),
+            "session count changed DAC packet sizes");
     Buffer rejected_audio{automatic.get()};
     require(fd3_speak(automatic.get(),"Test",&oversized,&Buffer::sink,&rejected_audio)==FD3_ERROR &&
             rejected_audio.data.empty(),
             "enforce context before sharing");
-    request(automatic.get(),0);
+    [[maybe_unused]] const auto shared=request(automatic.get(),0);
+#ifdef FD3_TEST_UNIFORM_EXPERTS
+    require(shared==solo,"session count changed same-seed PCM");
+#endif
     Model peer(fd3_fork(automatic.get()),fd3_close);
     require(peer && !fd3_fork(peer.get()) && *fd3_error(),"enforce planned count");
     require(request(automatic.get(),1)==request(peer.get(),1),"planned shared replay");

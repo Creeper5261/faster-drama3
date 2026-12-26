@@ -388,6 +388,9 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
             " MiB before expert slots. Available after reserve: "+std::to_string(limit/unit)+
             " MiB. Reduce positions or sessions"+(compact?".":", or explicitly select the compact Tower."));
     }
+    // DAC convolution shapes follow the packet ramp. Changing them with the
+    // lane count changes PCM rounding even when all ten codebooks match.
+    // Keep paced packets opt-in on the manual path.
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
     flags|=FD3_L2_PREFETCH|feedback;
     if ((feedback & FD3_KV_LEASE) && (plan.sessions!=1 || n<=KvLease::rows))
@@ -395,7 +398,6 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     if (!pool->slots && (feedback & (FD3_KV_LEASE|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)))
         throw std::invalid_argument("expert feedback requires a resident bank");
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
-    if (plan.sessions>1) flags|=FD3_PACED_PACKETS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->fixed_context=n;
     engine->session_limit=plan.sessions;
