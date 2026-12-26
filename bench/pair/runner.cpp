@@ -52,6 +52,8 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
     if (!fs::create_directory(dest)) throw std::runtime_error("duplicate run");
     const auto& request=item.request;
     Trial trial(item.reference,rate,phase);
+    trial.capture=tracing && rate==-1;
+    if (trial.capture) trial.teacher.reserve(request.max_frames*(2048+4097+4096));
     if (rate>=0 && item.reference.empty()) throw std::invalid_argument("missing proposal source");
     std::vector<int16_t> pcm;
     pcm.reserve(request.max_frames*2048);
@@ -82,6 +84,14 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
     auto data=output(dest/"audio.pcm");
     data.write(reinterpret_cast<const char*>(pcm.data()),std::streamsize(pcm.size()*sizeof(int16_t)));
     data.close();
+    if (trial.capture) {
+        if (trial.teacher.size()!=trial.frames.size()*(2048+4097+4096))
+            throw std::runtime_error("incomplete serial draft trace");
+        auto raw=output(dest/"teacher.f32");
+        raw.write(reinterpret_cast<const char*>(trial.teacher.data()),
+                  std::streamsize(trial.teacher.size()*sizeof(float)));
+        raw.close();
+    }
     auto meta=output(dest/"events.tsv");
     meta<<"run\t"<<engine.slots<<'\t'<<rate<<'\t'<<phase<<'\t'<<int(finish)<<'\t'<<wall<<'\n';
     for(auto [count,t]:packets) meta<<"pcm\t"<<count<<'\t'<<t<<'\n';

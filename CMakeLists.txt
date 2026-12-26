@@ -105,10 +105,12 @@ if(BUILD_TESTING)
             add_executable(fd3-route-lab EXCLUDE_FROM_ALL bench/d5/lab.cpp src/cuda_backbone.cu
                            src/sampling.cpp src/experts.cpp)
             add_executable(fd3-pair-lab EXCLUDE_FROM_ALL bench/pair/runner.cpp src/session.cpp
-                           src/cuda_backbone.cu src/experts.cu)
+                           src/cuda_backbone.cu src/experts.cu src/cuda_speech.cu)
             target_compile_definitions(fd3-pair-lab PRIVATE FD3_PAIR_LAB FD3_HOST_Q3_PERCENT=0)
             target_include_directories(fd3-pair-lab PRIVATE bench/pair)
             target_link_libraries(fd3-pair-lab PRIVATE fd3_core CUDA::cublas)
+            add_executable(fd3-pair-replay EXCLUDE_FROM_ALL bench/pair/replay.cpp)
+            target_link_libraries(fd3-pair-replay PRIVATE fd3_core)
             set_target_properties(fd3-route-lab fd3-pair-lab PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
             target_compile_definitions(fd3-route-lab PRIVATE FD3_ROUTE_LAB FD3_HOST_Q3_PERCENT=0)
             target_include_directories(fd3-route-lab PRIVATE bench/d5)

@@ -1,3 +1,6 @@
+#ifdef FD3_PAIR_LAB
+#include "trial.hpp"
+#endif
 #include "numeric_trace.hpp"
 #include "cuda_speech.hpp"
 #include "cuda_common.cuh"
@@ -529,6 +532,12 @@ struct CudaSpeech::Impl {
 #endif
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;
+#ifdef FD3_PAIR_LAB
+            if (auto* t=pair_lab::current; t && t->capture) {
+                t->record(normalized);
+                t->record(host);
+            }
+#endif
             host.resize(vocab);
         }
 
@@ -554,6 +563,9 @@ struct CudaSpeech::Impl {
                 std::copy_n(output,vocab,host.data());
 #ifdef FD3_NUMERIC_TRACE
                 raw_heads.push_back(host);
+#endif
+#ifdef FD3_PAIR_LAB
+                if (auto* t=pair_lab::current; !book && t && t->capture) t->record(host);
 #endif
                 codes[++book] = sampler.residual(host);
                 if (mode == Step::begin) {

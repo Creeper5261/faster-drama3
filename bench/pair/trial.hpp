@@ -20,6 +20,10 @@ struct Trial {
     std::vector<Attempt> attempts;
     std::vector<Codes> frames;
     Vec tentative;
+    // Offline predictor input. Serial diagnostics only, never a live lookahead.
+    bool capture=false;
+    Vec teacher;
+    void record(const Vec& v) { teacher.insert(teacher.end(),v.begin(),v.end()); }
 
     Trial(std::span<const Codes> expected,int rate,unsigned offset)
         : oracle(expected),percent(rate),phase(offset) {
