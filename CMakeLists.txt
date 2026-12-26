@@ -185,6 +185,8 @@ if(BUILD_TESTING)
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/python_api.py $<TARGET_FILE:fd3_api> $<$<BOOL:${FD3_CUDA}>:--cuda>)
         add_test(NAME local_service COMMAND Python3::Interpreter
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/service.py $<TARGET_FILE:fd3_api> $<$<BOOL:${FD3_CUDA}>:--cuda>)
+        add_test(NAME voices COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/voices.py)
+        add_test(NAME http_protocol COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service.py)
         if(FD3_CUDA)
             set_tests_properties(python_api sharing local_service PROPERTIES RESOURCE_LOCK fd3_device)
         endif()
