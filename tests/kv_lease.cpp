@@ -24,4 +24,19 @@ int main() {
             }
         }
     }
+    // Partial last band. A shorter request reuses still-valid weights,
+    // a longer prompt invalidates exactly the overwritten tail.
+    KvLease lease;
+    lease.limit=1024;
+    lease.table.fill(-1);
+    for (int i=0;i<27;++i) lease.ranked.push_back({i,nullptr});
+    int writes=0;
+    auto load=[&](const auto&) { ++writes; };
+    lease.resize(31,80,load);
+    lease.resize(60,80,load);
+    if (writes!=27 || lease.deadline()!=160) return 5;
+    lease.resize(200,80,load);
+    if (writes!=27 || lease.active!=23 || lease.table[23]!=-1 || lease.deadline()!=592) return 6;
+    lease.resize(29,80,load);
+    if (writes!=31 || lease.table[26]!=106 || lease.deadline()!=160) return 7;
 }
