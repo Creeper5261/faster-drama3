@@ -62,11 +62,27 @@ __device__ float row_dot(const Byte* p, const float* x) {
 
 struct Pair { int slot, rank; };
 
+// Page addresses live in unused decode scratch. Graphs retain the address
+// of this directory, never a pointer into another lane's attention cache.
+struct Paged {
+    const int* slots;
+    const Byte* const* pages;
+    int base;
+    __device__ const Byte* resolve(const Byte* bank) const {
+        int slot=slots[blockIdx.y];
+        if (slot<0) return nullptr;
+        return slot<base ? bank+size_t(slot)*stride : pages[slot-base];
+    }
+};
+
 template<class Routes>
 __global__ void gated(const Byte* bank, Routes selection, const float* input, float* mid) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
-    int slot;
-    if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
+    int slot=0;
+    if constexpr (std::is_same_v<Routes,Paged>) {
+        bank=selection.resolve(bank);
+        if (!bank) return;
+    } else if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
     else if constexpr (std::is_same_v<Routes,int*>) {
         slot=selection[blockIdx.y];
         if (slot<0) return;
@@ -83,8 +99,11 @@ __global__ void gated(const Byte* bank, Routes selection, const float* input, fl
 template<class Routes>
 __global__ void down(const Byte* bank, Routes selection, const float* mid, float* output) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
-    int slot;
-    if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
+    int slot=0;
+    if constexpr (std::is_same_v<Routes,Paged>) {
+        bank=selection.resolve(bank);
+        if (!bank) return;
+    } else if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
     else if constexpr (std::is_same_v<Routes,int*>) {
         slot=selection[blockIdx.y];
         if (slot<0) return;
@@ -189,6 +208,13 @@ struct Experts::Impl {
     Pinned stage;
     cudaStream_t stream = nullptr;
 
+    std::unique_ptr<KvLease> lease;
+    const Byte** directory() {
+        constexpr size_t start=8*(512+2048)+16;
+        static_assert((prompt_work-start)*sizeof(float)>=
+                      KvLease::banks*(12288/KvLease::rows)*sizeof(Byte*));
+        return reinterpret_cast<const Byte**>(work.get()+start);
+    }
     uint32_t feedback;
     DispatchPolicy policy;
     bool audio=false;
@@ -206,7 +232,8 @@ struct Experts::Impl {
         cache(std::make_shared<gpu::Device<Byte>>((hot ? 40 : 40-cpu)*capacity*stride)),
         routes(hot ? 40*256+8 : 0),
         work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0),
-          feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)) {
+        lease(flags & FD3_KV_LEASE ? std::make_unique<KvLease>() : nullptr),
+        feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE)) {
         for (int i=0; i<40; ++i) {
             int k=0;
             for (auto part : {"gate","up","down"})
@@ -345,7 +372,7 @@ struct Experts::Impl {
         auto control=feedback ? wire(stage.ptr) : nullptr;
         int limit=feedback ? control->plan.cap : 8;
         for (int j=0; j<8; ++j) {
-            if (b.slot[ids[j]]<0) continue;
+            if ((lease ? lease->table[layer*256+ids[j]] : b.slot[ids[j]])<0) continue;
             resident|=1u<<j;
             if (count<limit) { ++count; mask|=1u<<j; }
         }
@@ -467,8 +494,14 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
         gpu::resident_slots<true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
                                                     Impl::wire(h.stage.mapped),bytes>=8192 ? read : nullptr);
     else gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
-    gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),slots,input,mid);
-    down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
+    if (h.lease) {
+        Paged selection{slots,h.directory(),40*h.capacity};
+        gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),selection,input,mid);
+        down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),selection,mid,out);
+    } else {
+        gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),slots,input,mid);
+        down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
+    }
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
     if (bytes>=8192) {
@@ -493,6 +526,64 @@ void Experts::resize_team(unsigned active) {
     // Only the owner resizes its idle team, at prefill or a frame boundary.
     static const unsigned total=std::min(12u,std::thread::hardware_concurrency());
     impl_->team.resize(impl_->cpu ? total / std::max(1u,active) : 1);
+}
+
+int Experts::borrow(const KvLease::Pages& pages,int limit,int position,std::ostream* trace) {
+    auto& h=*impl_;
+    if (!h.frozen) return 0;
+    auto& l=*h.lease;
+    static_assert(KvLease::rows*KvLease::width*sizeof(float)==stride);
+    if (!l.limit) {
+        l.limit=limit;
+        std::vector<int> ids;
+        auto score=[&](int key) {
+            auto& b=h.banks[key/256];
+            return double(b.age[key%256])/std::max(1.,double(b.warm_calls));
+        };
+        for (int key=0;key<40*256;++key) {
+            int slot=h.banks[key/256].slot[key%256];
+            l.table[key]=slot<0 ? -1 : h.offsets[key/256]+slot;
+            if (slot<0 && score(key)>0) ids.push_back(key);
+        }
+        auto n=std::min(int(ids.size()),limit/KvLease::rows*KvLease::banks);
+        std::partial_sort(ids.begin(),ids.begin()+n,ids.end(),[&](int a,int b) {
+            return score(a)==score(b) ? a<b : score(a)>score(b);
+        });
+        for (int i=0;i<n;++i) {
+            int start=limit-(i/KvLease::banks+1)*KvLease::rows;
+            auto ptr=pages[i%KvLease::banks]+start*KvLease::width;
+            l.ranked.push_back({ids[i],reinterpret_cast<Byte*>(ptr)});
+        }
+    }
+    // Prefill uses only the original bank. It may have overwritten both
+    // directory scratch and old pages below the new prompt high-water mark.
+    std::vector<const Byte*> pointers;
+    for (auto& row:l.ranked) pointers.push_back(row.address);
+    if (!pointers.empty()) check(cudaMemcpyAsync(h.directory(),pointers.data(),
+        pointers.size()*sizeof(Byte*),cudaMemcpyHostToDevice,h.stream));
+    return release(position,trace);
+}
+
+int Experts::release(int position,std::ostream* trace) {
+    auto& h=*impl_;
+    auto& l=*h.lease;
+    auto start=Clock::now();
+    int old=l.active;
+    l.resize(position,40*h.capacity,[&](const KvLease::Entry& row) {
+        const auto& b=h.banks[row.key/256];
+        for (int p=0;p<3;++p)
+            check(cudaMemcpyAsync(row.address+p*projection,b.weights[p]+(row.key%256)*projection,
+                                  projection,cudaMemcpyHostToDevice,h.stream));
+    });
+    check(cudaMemcpyAsync(h.routes.get(),l.table.data(),sizeof(l.table),cudaMemcpyHostToDevice,h.stream));
+    check(cudaStreamSynchronize(h.stream));
+    if (trace) {
+        *trace<<"kv_lease "<<position<<" active="<<l.active<<" old="<<old
+              <<" next="<<l.deadline()<<" update_ms="<<lap(start)<<" keys=";
+        for (int i=0;i<l.active;++i) *trace<<(i ? "," : "")<<l.ranked[i].key;
+        *trace<<'\n';
+    }
+    return l.deadline();
 }
 
 void Experts::freeze_hot() { impl_->freeze(); }

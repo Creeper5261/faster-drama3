@@ -135,7 +135,7 @@ int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) {
     return fd3_cuda_auto_ex(model, plan, 0);
 }
 int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) try {
-    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)) return failed("unknown feedback flag");
+    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE)) return failed("unknown feedback flag");
     if (!model || !plan || plan->size!=sizeof(*plan) || plan->tower>1 ||
         !plan->positions || plan->positions>12288 || !plan->sessions)
         return failed("invalid automatic CUDA plan");

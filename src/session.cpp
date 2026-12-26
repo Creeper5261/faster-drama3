@@ -86,6 +86,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         }
         if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';
         consume(ids.size());
+        if (flags & FD3_KV_LEASE) backbone.lease(speech.kv_pages());
     }
 #endif
     for (size_t i = begin; i < ids.size(); ++i) {
@@ -294,7 +295,9 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
     flags|=FD3_L2_PREFETCH|feedback;
-    if (!pool->slots && (feedback & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)))
+    if ((feedback & FD3_KV_LEASE) && (plan.sessions!=1 || n<=KvLease::rows))
+        throw std::invalid_argument("KV leases require one session and space for an expert");
+    if (!pool->slots && (feedback & (FD3_KV_LEASE|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)))
         throw std::invalid_argument("expert feedback requires a resident bank");
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     if (plan.sessions>1) flags|=FD3_PACED_PACKETS;

@@ -2,6 +2,7 @@
 
 #include "sampling.hpp"
 #include <optional>
+#include <array>
 
 namespace fd3 {
 
@@ -16,6 +17,7 @@ public:
     void reset(uint32_t, Sampling, std::span<const int>);
     void prefill(const Vec&);
     void prefill_batch(std::span<const Vec>);
+    std::array<float*,13> kv_pages() const;
     void save_prefix();
     void restore_prefix();
     // Only C0 and C1 are valid until finish_frame. EOS needs no continuation.

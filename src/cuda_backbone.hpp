@@ -1,6 +1,7 @@
 #pragma once
 #include "model.hpp"
 #include <atomic>
+#include "kv_lease.hpp"
 
 namespace fd3 {
 class CudaBackbone {
@@ -19,6 +20,7 @@ public:
     };
     [[nodiscard]] Activity begin(std::ostream*);
     void audio_pending(bool active);
+    void lease(const std::array<float*,13>& tower);
     void save_prefix();
     void restore_prefix();
     std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);

@@ -579,6 +579,13 @@ void CudaSpeech::prefill_batch(std::span<const Vec> rows) {
     impl_->text(rows);
 }
 
+std::array<float*,13> CudaSpeech::kv_pages() const {
+    static_assert(layers==13 && kv_stride==1024);
+    std::array<float*,layers> pages{};
+    for (int i=0;i<layers;++i) pages[i]=impl_->layer[i].cache;
+    return pages;
+}
+
 void CudaSpeech::save_prefix() {
     auto& t = *impl_;
     if (t.previous || t.pending || !t.pos) throw std::logic_error("Expected a nonempty text prefix");

@@ -391,7 +391,7 @@ struct CudaBackbone::Impl {
     }
     History history[40];
     Vec gain;
-    int cap, position=0, lookahead=0;
+    int cap, position=0, lookahead=0, reclaim=0;
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
     struct Phase {
@@ -557,10 +557,27 @@ CudaBackbone::Activity CudaBackbone::begin(std::ostream* trace) {
     b.profile={};
     return Activity(*b.active);
 }
+void CudaBackbone::lease(const std::array<float*,13>& tower) {
+    auto& b=*impl_;
+    KvLease::Pages pages{};
+    std::copy(tower.begin(),tower.end(),pages.begin());
+    size_t j=tower.size();
+    for (int i=0;i<40;++i) {
+        auto& layer=b.bank->layers[i];
+        if (!layer.query.get()) continue;
+        if (j==pages.size() || layer.state_count!=size_t(b.cap)*KvLease::width)
+            throw std::logic_error("unexpected attention cache layout");
+        pages[j++]=b.history[i].state;
+    }
+    if (j!=pages.size()) throw std::logic_error("unexpected attention layer count");
+    b.reclaim=b.experts.borrow(pages,b.cap,b.position,b.trace);
+}
 Vec CudaBackbone::step(Vec x) {
     auto& b=*impl_;
     b.rebalance();
     if(x.size()!=width || b.position>=b.cap) throw std::invalid_argument("invalid CUDA input");
+    if (b.reclaim && b.position>=b.reclaim)
+        b.reclaim=b.experts.release(b.position,b.trace);
     auto& h=*b.io.host;
     std::copy(x.begin(),x.end(),h.residual);
     h.position=b.position;

@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include "kv_lease.hpp"
 
 struct CUstream_st;
 namespace fd3 {
@@ -26,6 +27,8 @@ public:
     void resize_team(unsigned active);
     void plan(int position, std::ostream* trace);
     void audio_pending(bool active);
+    int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);
+    int release(int position,std::ostream*);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
