@@ -138,6 +138,8 @@ class Speech(unittest.TestCase):
         with Session(MODEL, library=LIBRARY) as session:
             rows = session.prompt_rows(TEXT)
             settings = dict(max_frames=16, seed=17)
+            with self.assertRaisesRegex(Error, r"FP16 Tower, 256 positions, 2 session.*compact Tower"):
+                session.cuda(positions=201, sessions=2, vram_mib=1)
             plan = session.cuda(positions=rows+16, sessions=2, vram_mib=4096, compact_tower=True)
             self.assertLessEqual(plan.estimated_mib, 4096)
             self.assertGreaterEqual(plan.positions, rows+16)

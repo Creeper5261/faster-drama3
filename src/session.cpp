@@ -22,6 +22,10 @@
 #include "experts.hpp"
 #include "placement.hpp"
 #include <cuda_runtime_api.h>
+#ifdef __linux__
+#include <sys/utsname.h>
+#include <string_view>
+#endif
 #endif
 #include <algorithm>
 #include <chrono>
@@ -300,6 +304,19 @@ Finish generate(const Model& m, const Request& r, const Sink& sink, std::ostream
 namespace {
 constexpr size_t unit=1u<<20, margin=384*unit;
 size_t rounded(size_t n) { return (n+127)/128*128; }
+size_t driver_allowance() {
+#ifdef __linux__
+    // The same Linux binary can run under WSL (WDDM) or a native driver.
+    // On native Linux the CUDA context added ~194 MiB beyond the WDDM
+    // estimate at every residency level. Round the extra up in 64 MiB steps.
+    utsname os{};
+    if (uname(&os)!=0) return 384*unit;
+    const std::string_view release(os.release);
+    if (release.find("microsoft")==release.npos && release.find("Microsoft")==release.npos)
+        return 384*unit;
+#endif
+    return 128*unit;
+}
 size_t fixed_bytes(const Model& model,size_t n,bool compact) {
     // Include context and allocator overhead once per physical model.
     // The benchmark reserves a second 30-layer recurrent matrix bank.
@@ -308,7 +325,7 @@ size_t fixed_bytes(const Model& model,size_t n,bool compact) {
 #else
     constexpr size_t extra=0;
 #endif
-    return extra+128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
+    return extra+driver_allowance()+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
            CudaDac::budget(model,n);
 }
 size_t session_bytes(size_t n) {
@@ -363,7 +380,14 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     auto first=Experts::budget(model,40,1);
     auto pool=fit_pool(limit,plan.sessions,fixed,session_bytes(n),first,
                        Experts::budget(model,40,2)-first);
-    if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
+    if (!pool) {
+        const auto minimum=fixed+(plan.sessions-1)*session_bytes(n);
+        throw std::runtime_error(std::string(compact?"Compact":"FP16")+" Tower, "+
+            std::to_string(n)+" positions, "+std::to_string(plan.sessions)+
+            " session(s) need at least "+std::to_string((minimum+unit-1)/unit)+
+            " MiB before expert slots. Available after reserve: "+std::to_string(limit/unit)+
+            " MiB. Reduce positions or sessions"+(compact?".":", or explicitly select the compact Tower."));
+    }
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
     flags|=FD3_L2_PREFETCH|feedback;
     if ((feedback & FD3_KV_LEASE) && (plan.sessions!=1 || n<=KvLease::rows))
