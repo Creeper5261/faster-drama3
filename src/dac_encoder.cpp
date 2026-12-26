@@ -1,6 +1,8 @@
 #include "dac.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <iterator>
 #include <numeric>
 #include <stdexcept>
 
@@ -27,7 +29,8 @@ Vec project(const Tensor& matrix, const Vec& x, size_t in, size_t out) {
     {
         Vec stripe(in*tile);
         #pragma omp for schedule(static)
-        for (size_t o=0; o<out; o+=tile) {
+        for (std::ptrdiff_t block=0; block<std::ptrdiff_t(out/tile); ++block) {
+            const auto o=size_t(block)*tile;
             for (size_t k=0; k<in; ++k)
                 for (size_t j=0; j<tile; ++j) stripe[k*tile+j]=w[(o+j)*in+k];
             for (size_t i=0; i<n; i+=4) {
@@ -101,7 +104,10 @@ void Dac::encode_transformer(Vec& x, const string& name, size_t layers, size_t w
         auto gate=project(weight(p+"feed_forward.w1.weight"),z,width,3*width);
         auto up=project(weight(p+"feed_forward.w3.weight"),z,width,3*width);
         #pragma omp parallel for schedule(static)
-        for (size_t i=0; i<gate.size(); ++i) gate[i]*=up[i]/(1.f+std::exp(-gate[i]));
+        for (std::ptrdiff_t index=0; index<std::ssize(gate); ++index) {
+            const auto i=size_t(index);
+            gate[i]*=up[i]/(1.f+std::exp(-gate[i]));
+        }
         add("ffn",project(weight(p+"feed_forward.w2.weight"),gate,3*width,width));
     }
     x=rms(x,weight(name+".norm.weight"));
@@ -123,7 +129,8 @@ std::vector<Codes> Dac::quantize(Vec& x) const {
         Vec table=raw;
         for (size_t j=0; j<n; ++j) unit(table.data()+8*j);
         #pragma omp parallel for schedule(static)
-        for (size_t t=0; t<codes.size(); ++t) {
+        for (std::ptrdiff_t row=0; row<std::ssize(codes); ++row) {
+            const auto t=size_t(row);
             auto* v=x.data()+t*width;
             float query[8];
             for (size_t i=0; i<8; ++i)

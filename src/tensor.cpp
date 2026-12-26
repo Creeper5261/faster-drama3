@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <immintrin.h>
 #include <numeric>
@@ -122,7 +123,7 @@ Vec Tensor::mul_rows(const Vec& x, size_t start, size_t count) const {
         for (size_t i = 0; i < count; ++i) run(i);
     } else {
         #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < count; ++i) run(i);
+        for (std::ptrdiff_t i = 0; i < std::ptrdiff_t(count); ++i) run(size_t(i));
     }
     return out;
 }

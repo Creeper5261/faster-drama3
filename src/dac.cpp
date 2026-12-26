@@ -3,6 +3,7 @@
 #include "dac.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numeric>
 #include <stdexcept>
 
@@ -184,7 +185,8 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
         if (f.packed.empty()) f.packed = w.values();
         check(stride == 1 && f.packed.size() == channels * kernel, p);
         #pragma omp parallel for schedule(static)
-        for (size_t t = 0; t < count; ++t) {
+        for (std::ptrdiff_t row = 0; row < std::ptrdiff_t(count); ++row) {
+            const auto t = size_t(row);
             float sum = 0;
             for (size_t k = 0; k < kernel; ++k)
                 for (size_t c = 0; c < channels; ++c)
@@ -205,7 +207,8 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
         check(src.size() == blocks * block_size, p);
         f.packed.resize(src.size());
         #pragma omp parallel for schedule(static)
-        for (size_t b = 0; b < blocks; ++b) {
+        for (std::ptrdiff_t block = 0; block < std::ptrdiff_t(blocks); ++block) {
+            const auto b = size_t(block);
             size_t phase = b * tile / out;
             size_t first = b * tile % out;
             auto* dst = f.packed.data() + b * block_size;
@@ -227,8 +230,8 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
     constexpr size_t span = 64;
     const size_t groups = (count + span - 1) / span;
     #pragma omp parallel for schedule(static)
-    for (size_t job = 0; job < groups * blocks; ++job) {
-        size_t b = job % blocks, begin = job / blocks * span;
+    for (std::ptrdiff_t job = 0; job < std::ptrdiff_t(groups * blocks); ++job) {
+        size_t b = size_t(job) % blocks, begin = size_t(job) / blocks * span;
         for (size_t t = begin; t < std::min(count, begin + span); t += 4) {
             alignas(64) float acc[4][tile] = {};
             auto* coeff = f.packed.data() + b * block_size;
@@ -256,7 +259,8 @@ void Dac::snake(Vec& x, const string& p) const {
     check(!gain.empty() && x.size() % gain.size() == 0, p);
     const size_t count = x.size() / gain.size();
     #pragma omp parallel for schedule(static) if(count > 16)
-    for (size_t t = 0; t < count; ++t) {
+    for (std::ptrdiff_t row = 0; row < std::ptrdiff_t(count); ++row) {
+        const auto t = size_t(row);
         for (size_t i = 0; i < gain.size(); ++i) {
             float& v = x[t * gain.size() + i];
             float s = std::sin(v * gain[i]);

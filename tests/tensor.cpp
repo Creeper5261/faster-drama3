@@ -21,4 +21,13 @@ int main() {
         expected += v;
     }
     if (t.mul(fd3::Vec(256,1))[0] != expected) throw std::runtime_error("Q4_K dot");
+
+    // Exercise the OpenMP slice path with a distinct value at every index.
+    fd3::Vec weights(514 * 256);
+    for (size_t i = 0; i < 514; ++i) weights[i * 256] = float(i + 1);
+    fd3::Tensor matrix{{514,256},0,reinterpret_cast<const unsigned char*>(weights.data()),
+                       weights.size() * sizeof(float)};
+    auto slice = matrix.mul_rows(fd3::Vec(256,1),2,512);
+    for (size_t i = 0; i < 512; ++i)
+        if (slice.at(i) != float(i + 3)) throw std::runtime_error("parallel row index");
 }
