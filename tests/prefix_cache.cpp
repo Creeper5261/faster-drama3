@@ -35,6 +35,16 @@ int main() {
     check(cache.stats().evictions==1 && cache.stats().entries==2);
     check(!cache.save(b,1000,fill) && cache.stats().entries==2);
 
+    // A reader pins its entire snapshot. An unplaceable write must not
+    // discard another usable voice before discovering the shortfall.
+    check(cache.restore(a,[&](auto) {
+        check(!cache.save(b,101,fill));
+        check(cache.stats().evictions==1 && cache.restore(c,read));
+        check(cache.save(b,100,fill));
+        check(!cache.restore(c,read) && cache.restore(b,read));
+    }));
+    check(cache.stats().bytes==2*one && cache.stats().evictions==2);
+
     cache.reset(one);
     check(cache.save(a,100,[&](std::span<float> dst) {
         std::thread peer([&] {

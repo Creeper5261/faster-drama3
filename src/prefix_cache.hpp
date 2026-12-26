@@ -78,17 +78,28 @@ public:
             return false;
         }
         const auto bytes=header+count*sizeof(float);
-        while (stats_.bytes>stats_.budget-bytes) {
-            auto victim=std::find_if(lru_.rbegin(),lru_.rend(),[](auto& e){ return !e.busy(); });
-            if (victim==lru_.rend()) {
+        // Locate a sufficient LRU suffix before evicting anything. A
+        // concurrent transfer can leave too little reclaimable space.
+        auto victim=lru_.end();
+        auto remaining=stats_.bytes;
+        while (remaining>stats_.budget-bytes) {
+            if (victim==lru_.begin()) {
                 ++stats_.skipped;
                 return false;
             }
-            stats_.bytes-=victim->bytes;
-            lru_.erase(std::prev(victim.base()));
+            --victim;
+            if (!victim->busy()) remaining-=victim->bytes;
+        }
+        while (victim!=lru_.end()) {
+            if (victim->busy()) {
+                ++victim;
+                continue;
+            }
+            victim=lru_.erase(victim);
             --stats_.entries;
             ++stats_.evictions;
         }
+        stats_.bytes=remaining;
         // Reserve the entire snapshot, including in-flight writes. Ordinary
         // host memory keeps the locked page count independent of voice count.
         try {
