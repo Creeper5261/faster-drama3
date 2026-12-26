@@ -6,8 +6,8 @@ import heapq
 import itertools
 import math
 from pathlib import Path
-from threading import Condition
-from time import monotonic
+from threading import Condition, Thread
+from time import monotonic, perf_counter
 
 from ._native import Error
 from .session import Session, _int
@@ -28,7 +28,7 @@ class Pool:
         self.capacity = len(self._idle)
         self.placement = self._idle[0].placement
         if not self.placement or any(s.placement != self.placement for s in self._idle):
-            raise ValueError("Expected identically planned CUDA sessions")
+            raise ValueError("Expected identically planned sessions")
         self._closed = False
         self._retired = 0
         self._limit = _int("max_queue", max_queue)
@@ -36,13 +36,97 @@ class Pool:
         self._waiting = []
         self._order = itertools.count()
         self._voices = Voices()
+        self._active = 0
+        self._phase = "resident"
+        self._factory = None
+        self._owner = None
+        self._last_use = monotonic()
+        self._idle_s = None
+        self._releases = self._restores = 0
+        self._release_ms = self._restore_ms = None
+
+    def _manage(self, owner, factory, idle_s):
+        # Called once before publishing the pool. The owner retains the
+        # host model, tokenizer and reference cache across GPU generations.
+        self._owner, self._factory, self._idle_s = owner, factory, idle_s
+        if idle_s is not None and idle_s > 0:
+            Thread(target=self._watch_idle, daemon=True, name="fd3-idle").start()
 
     def state(self):
         with self._condition:
-            return dict(active=self.capacity-len(self._idle)-self._retired,
-                        retired=self._retired, closed=self._closed, waiting=len(self._waiting),
-                        max_queue=self._limit, placement=asdict(self.placement),
-                        voices=self._voices.stats())
+            host = self._owner
+            cache = (host.cache_stats() if host and not self._closed and self._phase != "restoring"
+                     and hasattr(host._lib, "fd3_prefix_cache_stats") else None)
+            return dict(active=self._active, retired=self._retired, closed=self._closed,
+                        waiting=len(self._waiting), max_queue=self._limit, placement=asdict(self.placement),
+                        voices=self._voices.stats(), prefix_cache=cache,
+                        residency=dict(phase=self._phase, idle_s=self._idle_s, releases=self._releases,
+                                       restores=self._restores, release_ms=self._release_ms,
+                                       restore_ms=self._restore_ms))
+
+    def _can_suspend(self):
+        return (self._factory is not None and not self._closed and self._phase == "resident"
+                and not self._waiting and not self._active)
+
+    def _watch_idle(self):
+        while True:
+            with self._condition:
+                if self._closed:
+                    return
+                if not self._can_suspend():
+                    self._condition.wait()
+                    continue
+                remaining = self._idle_s - (monotonic() - self._last_use)
+                if remaining > 0:
+                    self._condition.wait(remaining)
+                    continue
+                cutoff = self._last_use
+            self._suspend(cutoff)
+
+    def suspend(self):
+        """Release all CUDA lanes if idle. A new borrower will recreate them."""
+        return self._suspend(None)
+
+    def _suspend(self, cutoff):
+        with self._condition:
+            if not self._can_suspend() or (cutoff is not None and self._last_use != cutoff):
+                return False
+            self._phase = "releasing"
+            self._retired = 0
+            lanes, self._idle = self._idle, []
+        start = perf_counter()
+        try:
+            for lane in lanes:
+                lane.close()
+        finally:
+            with self._condition:
+                self._phase = "suspended"
+                self._releases += 1
+                self._release_ms = (perf_counter() - start) * 1000
+                self._condition.notify_all()
+        return True
+
+    def _restore(self):
+        # Exactly one admitted request runs the factory. Other callers may
+        # still see health, leave the queue or reach their own deadlines.
+        start = perf_counter()
+        try:
+            lanes = self._factory()
+        except BaseException:
+            with self._condition:
+                self._phase = "suspended"
+                self._active -= 1
+                self._condition.notify_all()
+            raise
+        with self._condition:
+            self.placement = lanes[0].placement
+            self._phase = "resident"
+            self._restores += 1
+            self._restore_ms = (perf_counter() - start) * 1000
+            session = lanes.pop()
+            self._idle = lanes
+            self._condition.notify_all()
+            return session
 
     def voices(self):
         return self._voices.names()
@@ -60,15 +144,17 @@ class Pool:
         root = Path(directory)
         if not root.is_dir():
             raise ValueError("Voice directory not found")
-        for path in sorted(root.iterdir()):
-            if path.suffix.lower() != ".wav":
-                continue
-            name = voice_id(path.stem)
-            transcript = path.with_suffix(".txt")
-            if (not transcript.is_file() or transcript.stat().st_size > 32768
-                    or path.stat().st_size > 16 << 20):
-                raise ValueError(f"Invalid, missing or oversized voice files for {name}")
-            self.register_voice(name, path.read_bytes(), transcript.read_text(encoding="utf-8-sig").strip())
+        with self.reserve() as lane:
+            for path in sorted(root.iterdir()):
+                if path.suffix.lower() != ".wav":
+                    continue
+                name = voice_id(path.stem)
+                transcript = path.with_suffix(".txt")
+                if (not transcript.is_file() or transcript.stat().st_size > 32768
+                        or path.stat().st_size > 16 << 20):
+                    raise ValueError(f"Invalid, missing or oversized voice files for {name}")
+                self._voices.register(lane, name, path.read_bytes(),
+                                      transcript.read_text(encoding="utf-8-sig").strip(), None)
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
               cancelled=None, **settings):
@@ -99,8 +185,12 @@ class Pool:
         """Stop admitting requests. Borrowers keep their lane until they return it."""
         with self._condition:
             self._closed = True
+            self._condition.notify_all()
+            while self._phase in ("restoring", "releasing"):
+                self._condition.wait()
             release, self._idle = self._idle, []
             self._retired += len(release)
+            self._phase = "closed"
             self._condition.notify_all()
         for session in release:
             session.close()
@@ -119,7 +209,7 @@ class Pool:
         deadline = monotonic() + wait_s
         with self._condition:
             self._check(cancelled)
-            if not self._idle or self._waiting:
+            if self._waiting or (not self._idle and self._phase != "suspended"):
                 if not wait_s or len(self._waiting) >= self._limit:
                     raise Busy("No free lane or queue position")
                 ticket = (deadline, next(self._order))
@@ -130,15 +220,24 @@ class Pool:
                         if remaining <= 0:
                             raise Busy("Queue deadline expired")
                         self._check(cancelled)
-                        if self._waiting[0] == ticket and self._idle:
+                        if self._waiting[0] == ticket and (self._idle or self._phase == "suspended"):
                             break
                         self._condition.wait(min(remaining, 0.1) if cancelled else remaining)
                 finally:
                     self._waiting.remove(ticket)
                     heapq.heapify(self._waiting)
                     self._condition.notify_all()
-            session = self._idle.pop()
+            self._active += 1
+            if self._idle:
+                session = self._idle.pop()
+            else:
+                self._phase = "restoring"
+                session = None
+        if session is None:
+            session = self._restore()
         try:
+            with self._condition:
+                self._check(cancelled)
             yield session
         finally:
             # A lane's cached prompt may survive, a borrower's reference must not.
@@ -148,26 +247,32 @@ class Pool:
                     session._reset_conditioning()
                 except Exception:
                     retire = True
+            # Account for retiring lanes until native destruction finishes.
+            # Never schedule a replacement while their GPU memory is live.
+            if retire:
+                session.close()
             with self._condition:
-                retire = retire or self._closed
-                if retire:
+                self._active -= 1
+                self._last_use = monotonic()
+                closed = self._closed
+                if retire or closed:
                     self._retired += 1
                 else:
                     self._idle.append(session)
+                if not closed and self._factory and self._retired == self.capacity:
+                    self._retired = 0
+                    self._phase = "suspended"
+                refresh = self._retired or self._idle_s == 0
                 self._condition.notify_all()
-            if retire:
+            if closed and not retire:
                 session.close()
+            elif refresh:
+                self.suspend()
 
 
-@contextmanager
-def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
-              max_queue=0, library=None, preload=False, cache_mib=512, warmup="Can we take a short break?"):
-    """Prepare, calibrate and share the model before accepting requests."""
-    _int("max_queue", max_queue)
+def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup):
     with ExitStack() as stack:
-        first = stack.enter_context(Session(model, library=library, preload=preload))
-        if hasattr(first._lib, "fd3_prefix_cache_reset") or cache_mib != 512:
-            first.reset_cache(cache_mib)
+        first = stack.enter_context(host.fork())
         rows = first.prompt_rows(warmup)
         plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
                           compact_tower=compact_tower)
@@ -188,9 +293,28 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
             # A fork freezes unfilled expert slots. Do so before advertising
             # readiness even when no second consumer will attach.
             first.speak(warmup, discard, max_frames=1)
-        pool = Pool(lanes, max_queue)
-        stack.pop_all()  # the pool now owns even the still-borrowed handles
+        stack.pop_all()
+        return lanes
+
+
+@contextmanager
+def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
+              max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
+              warmup="Can we take a short break?"):
+    """A resident model by default. idle_s=0 releases lanes after the last borrower."""
+    _int("max_queue", max_queue)
+    if idle_s is not None and (type(idle_s) not in (int, float) or not 0 <= idle_s <= 86400):
+        raise ValueError("Expected an idle delay between 0 and 86400 seconds")
+    with Session(model, library=library, preload=preload) as host:
+        if hasattr(host._lib, "fd3_prefix_cache_reset") or cache_mib != 512:
+            host.reset_cache(cache_mib)
+
+        def create():
+            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup)
+
+        pool = Pool(create(), max_queue)
         try:
+            pool._manage(host, create, idle_s)
             yield pool
         finally:
             pool.close()
