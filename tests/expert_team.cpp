@@ -5,9 +5,47 @@
 #include <stdexcept>
 #include <thread>
 
+static void cancellation() {
+    fd3::ExpertTeam team(1);
+    int waits=0;
+    std::atomic<int> called{0};
+    auto noop=[&](int,const std::atomic<bool>&) noexcept { ++called; };
+    auto wait=[&]() noexcept { ++waits; };
+    if(team.run_until(7,noop,wait)!=7 || team.run_until(0,noop,wait)!=0 || called || waits!=2)
+        throw std::runtime_error("owner ran speculative work or missed the wait");
+
+    team.resize(4);
+    using Clock=std::chrono::steady_clock;
+    auto deadline=Clock::now()+std::chrono::seconds(3);
+    std::atomic<int> acknowledged{0};
+    std::atomic<bool> first{false};
+    int dropped=team.run_until(32,[&](int rank,const std::atomic<bool>& stopped) noexcept {
+        if(!rank) first=true;
+        ++called;
+        while(!stopped.load(std::memory_order_acquire)) std::this_thread::yield();
+        ++acknowledged;
+    },[&]() noexcept {
+        while(!first && Clock::now()<deadline) std::this_thread::yield();
+    });
+    if(!first || called!=acknowledged || dropped+called!=32)
+        throw std::runtime_error("job escaped cancellation");
+
+    for(int pass=0;pass<3000;++pass) {
+        called=0;
+        int size=pass%29+1;
+        int skipped=team.run_until(size,noop,wait);
+        std::atomic<int> total{0};
+        team.run(17,[&](int i) noexcept { total+=i; });
+        if(called+skipped!=size || total!=136 || waits!=pass+3)
+            throw std::runtime_error("stale claim after immediate cancellation");
+        if(pass%300==0) team.resize(1+pass/300%6);
+    }
+}
+
 // Reuse stack-backed jobs of different lengths, including one tile and
 // no tiles, without requiring the operating system to wake every worker.
 int main() {
+    cancellation();
     for (unsigned n : {1u, 2u, 8u}) {
         fd3::ExpertTeam team(n);
         std::array<std::atomic<int>, 129> counts{};

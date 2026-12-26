@@ -19,6 +19,7 @@ class ExpertTeam {
     void worker() noexcept;
     void stop() noexcept;
     void execute(int count) noexcept;
+    int withdraw() noexcept;
 
 public:
     explicit ExpertTeam(unsigned participants);
@@ -26,6 +27,32 @@ public:
     // Owner only, between jobs. One participant is the caller.
     void resize(unsigned participants);
     unsigned size() const noexcept { return unsigned(workers.size())+1; }
+
+    // The owner only waits for the real dependency. Workers may claim
+    // optional jobs in the meantime. Check stop between bounded chunks.
+    // On return all claimed jobs have released the stack-backed context.
+    // Returns the number of jobs withdrawn before a worker claimed them.
+    template<class Work, class Wait>
+    int run_until(int count, Work work, Wait wait) noexcept {
+        static_assert(std::is_nothrow_invocable_v<Work&,int,const std::atomic<bool>&>);
+        static_assert(std::is_nothrow_invocable_v<Wait&>);
+        if (count <= 0 || workers.empty()) {
+            wait();
+            return count > 0 ? count : 0;
+        }
+        alignas(64) std::atomic<bool> stop_now{false};
+        auto job = [&](int i) noexcept {
+            work(count-1-i, static_cast<const std::atomic<bool>&>(stop_now));
+        };
+        context = &job;
+        invoke = [](void* ptr, int i) noexcept { (*static_cast<decltype(job)*>(ptr))(i); };
+        unfinished.store(count, std::memory_order_relaxed);
+        available.store(count, std::memory_order_release);
+        available.notify_all();
+        wait();
+        stop_now.store(true, std::memory_order_release);
+        return withdraw();
+    }
 
     template<class F>
     void run(int count, F fn) noexcept {
