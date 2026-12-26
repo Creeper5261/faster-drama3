@@ -48,7 +48,10 @@ class Trace:
 
 
 def load(path: Path):
-    data = path.read_bytes()
+    return parse(path, path.read_bytes())
+
+
+def parse(path: Path, data: bytes):
     lines = data.decode().splitlines()
     if not lines or lines[-1] != "finish eos":
         raise ValueError(f"{path}: expected complete EOS trace")
