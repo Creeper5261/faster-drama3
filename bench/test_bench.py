@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from replay_hotset import replay
-from stream_metrics import FRAME, MS, measure, read_events, summarize
+from stream_metrics import FRAME, MS, measure, overlap, percentile, read_events, summarize
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -31,6 +31,17 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(result["ms_per_frame"], 45)
         self.assertAlmostEqual(result["whole_x"], 7 * MS / 220)
         self.assertAlmostEqual(result["buffer_ms"], max(110 - 2 * MS, 70 - MS))
+
+    def test_overlap_and_tail(self):
+        a = [(FRAME, 0), (FRAME, 21), (2*FRAME, 45), (FRAME, 55)]
+        b = [(FRAME, 20), (2*FRAME, 44), (FRAME, 57)]
+        stats = overlap(a, b)
+        self.assertEqual(stats["overlap_ms"], 35)
+        self.assertEqual(stats["rates"], [4*MS/35, 2*MS/35])
+        self.assertEqual(percentile([2, 1, 7, 4], 95), 7)
+        self.assertEqual(percentile(range(1, 101), 95), 95)
+        with self.assertRaises(ValueError):
+            overlap(a, [(FRAME, 55), (FRAME, 56)])
 
     def test_invalid_inputs(self):
         with self.assertRaises(ValueError):

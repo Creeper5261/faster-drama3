@@ -3,7 +3,7 @@
 import argparse
 import csv
 import json
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
 
@@ -55,16 +55,45 @@ def measure(samples, wall, packets):
                 span_frames=delivered - packets[0][0] // FRAME)
 
 
+def overlap(left, right):
+    """Compare only between the later first and earlier last callback.
+
+    Each list contains (PCM samples, absolute ms) on a common clock.
+    Delivery is discrete, so report the span along with both rates.
+    """
+    begin = max(left[0][1], right[0][1])
+    end = min(left[-1][1], right[-1][1])
+    if end <= begin:
+        raise ValueError("No overlap between audio deliveries")
+    rates = [sum(n for n, t in lane if begin < t <= end) * MS / FRAME / (end-begin)
+             for lane in (left, right)]
+    return dict(begin_ms=begin, end_ms=end, overlap_ms=end-begin, rates=rates)
+
+
+def percentile(values, p):
+    """Nearest rank, including the observed worst case for small sets."""
+    samples = sorted(values)
+    if not samples or not 0 < p <= 100:
+        raise ValueError("Invalid quantile or empty sample")
+    return samples[ceil(len(samples) * p / 100)-1]
+
+
+def rollup(rows):
+    """Pool the time and audio delivered during non-calibration requests."""
+    if not rows:
+        raise ValueError("No warm requests")
+    ms = sum(r["span_ms"] for r in rows) / sum(r["span_frames"] for r in rows)
+    return dict(first_ms=median(r["first_ms"] for r in rows),
+                worst_first_ms=max(r["first_ms"] for r in rows),
+                ms_per_frame=ms, steady_x=MS / ms,
+                whole_x=MS * sum(r["frames"] for r in rows) / sum(r["wall_ms"] for r in rows),
+                buffer_ms=max(r["extra_buffer_ms"] for r in rows))
+
+
 def summarize(rows):
     if len(rows) != 7:
         raise ValueError("expected calibration and six warm requests")
-    warm = rows[1:]
-    ms = sum(r["span_ms"] for r in warm) / sum(r["span_frames"] for r in warm)
-    return dict(first_ms=median(r["first_ms"] for r in warm),
-                worst_first_ms=max(r["first_ms"] for r in warm),
-                ms_per_frame=ms, steady_x=MS / ms,
-                whole_x=MS * sum(r["frames"] for r in warm) / sum(r["wall_ms"] for r in warm),
-                buffer_ms=max(r["extra_buffer_ms"] for r in warm))
+    return rollup(rows[1:])
 
 
 if __name__ == "__main__":
