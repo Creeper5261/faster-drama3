@@ -1,10 +1,17 @@
 import unittest
 
-from long_context import playable, signal_check, summarize
+from long_context import board_stats, playable, signal_check, summarize
 from stream_metrics import FRAME, MS
 
 
 class Windows(unittest.TestCase):
+    def test_auto_has_no_requested_ceiling(self):
+        self.assertIsNone(board_stats(0, 6, [6, 4102, 7], 0)["within_budget"])
+        self.assertTrue(board_stats(0, 6, [6, 4102, 7], 4096)["within_budget"])
+        self.assertFalse(board_stats(0, 6, [6, 4103, 7], 4096)["within_budget"])
+        with self.assertRaises(RuntimeError):
+            board_stats(0, 6, [6], 0)
+
     def test_real_packet_boundaries(self):
         count, events = 0, []
         for n in [1] + [8]*60 + [3]:

@@ -69,6 +69,17 @@ def dump(path, value):
     tmp.replace(path)
 
 
+def board_stats(index, baseline, samples, budget):
+    if len(samples) < 2:
+        raise RuntimeError("no GPU samples")
+    peak = max(samples)
+    delta = peak - baseline
+    # A zero request lets the runtime plan against available memory.
+    return dict(index=index, samples=len(samples), baseline_mib=baseline,
+                peak_mib=peak, delta_mib=delta,
+                within_budget=delta <= budget if budget else None)
+
+
 @contextmanager
 def gpu_samples(index, directory, meta):
     """Optional whole-board sampling. Other applications can perturb this delta."""
@@ -100,11 +111,7 @@ def gpu_samples(index, directory, meta):
                     proc.kill()
                     proc.wait()
     samples = [int(s.split(",")[0]) for s in path.read_text().splitlines() if s.strip()]
-    if len(samples) < 2:
-        raise RuntimeError("no GPU samples")
-    meta["board"] = dict(index=index, samples=len(samples), baseline_mib=baseline,
-                         peak_mib=max(samples), delta_mib=max(samples)-baseline,
-                         within_budget=max(samples)-baseline <= meta["budget"])
+    meta["board"] = board_stats(index, baseline, samples, meta["budget"])
 
 
 def signal_check(pcm, finish, threshold_db=-50, max_quiet_s=2.):
