@@ -247,7 +247,7 @@ Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
     std::lock_guard guard(*src.group);
     // 30 recurrent matrices, DAC history, workspace, graph headroom and
     // 10 Backbone + 13 Tower attention caches with 1,024 floats per position.
-    const size_t extra=192*unit+src.capacity*23*1024*sizeof(float);
+    const size_t extra=224*unit+src.capacity*23*1024*sizeof(float);
     size_t available;
     if (extra>headroom(available) || (mib && src.reservation+src.group.use_count()*extra>mib*unit))
         throw std::runtime_error("insufficient CUDA budget for another session");
@@ -266,7 +266,10 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         size_t available,total;
         size_t limit=headroom(available);
         if(mib) limit=std::min(limit,mib*unit);
-        size_t fixed=CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+CudaDac::budget(model,n);
+        // Allow for the context and driver allocations that are invisible
+        // to the tensor budget. Account for these once per physical model.
+        size_t fixed=128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
+                     CudaDac::budget(model,n);
         size_t bank=Experts::budget(model,cpu,slots);
         if(fixed+bank>limit)
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+

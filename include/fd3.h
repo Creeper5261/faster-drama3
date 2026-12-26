@@ -57,7 +57,9 @@ FD3_API fd3_model* fd3_open_preloaded(const char* path);
 FD3_API fd3_model* fd3_fork(fd3_model* source);
 enum { FD3_FP16_TOWER=0, FD3_COMPACT_TOWER=1 };
 /* Configure CUDA before speaking, with no concurrent calls. Zero MiB uses
-   available memory less a safety reserve. CPU layers apply to routed experts only. */
+   available memory less a safety reserve. Nonzero MiB bounds the estimated
+   plan including sessions, not unrelated allocations or driver memory.
+   CPU layers apply to routed experts only. */
 FD3_API int fd3_cuda(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                      uint32_t mib, uint32_t compact_tower);
 /* Optional scheduling only. With 40 CPU layers, slots 1..256 calibrate

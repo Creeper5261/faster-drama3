@@ -77,6 +77,19 @@ int main(int argc, char** argv) try {
     require(request(b.get(),0)==x && retry.get()==y,"swapped replay");
     a.reset();
     require(request(b.get(),1)==y,"peer after parent close");
+    Model c(fd3_fork(b.get()),fd3_close);
+    require(bool(c),"fork from sibling");
+    b.reset();
+    require(request(c.get(),0)==x,"second generation of handles");
+    require(fd3_cuda_ex(c.get(),40,7,4096,1,flags)==FD3_OK,"set bounded plan");
+    request(c.get(),0);
+    Model rejected(fd3_fork(c.get()),fd3_close);
+    require(!rejected && *fd3_error(),"session beyond budget");
+    request(c.get(),1);
+    require(fd3_cuda_ex(c.get(),40,0,0,1,flags&~FD3_ADAPTIVE_SLOTS)==FD3_OK,"no slots");
+    auto cold=request(c.get(),0);
+    Model d(fd3_fork(c.get()),fd3_close);
+    require(d && request(d.get(),0)==cold,"shared model without hot experts");
     std::puts("Independent PCM replay passed");
     return 0;
 } catch (const std::exception&) { return 1; }
