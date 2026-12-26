@@ -23,7 +23,7 @@ class ExpertTeam {
 public:
     explicit ExpertTeam(unsigned participants);
     ~ExpertTeam();
-    // Owner only, between requests. One participant is the caller.
+    // Owner only, between jobs. One participant is the caller.
     void resize(unsigned participants);
     unsigned size() const noexcept { return unsigned(workers.size())+1; }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include <atomic>
 
 namespace fd3 {
 class CudaBackbone {
@@ -8,7 +9,15 @@ public:
     CudaBackbone(const Model&, size_t positions, int cpu_layers, int slots, bool adaptive, bool prefetch);
     CudaBackbone(CudaBackbone& source, ShareWeights);
     ~CudaBackbone();
-    void reset(std::ostream*);
+    class Activity {
+        std::atomic<unsigned>& active;
+    public:
+        explicit Activity(std::atomic<unsigned>& n) : active(n) { ++active; }
+        ~Activity() { --active; }
+        Activity(const Activity&) = delete;
+        Activity& operator=(const Activity&) = delete;
+    };
+    [[nodiscard]] Activity begin(std::ostream*);
     void save_prefix();
     void restore_prefix();
     std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);

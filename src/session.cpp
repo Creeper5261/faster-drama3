@@ -329,7 +329,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
     if(trace) *trace<<"cuda cpu_layers="<<cpu<<" slots="<<slots<<" compact="<<compact<<'\n';
     auto& s=*state;
     try {
-        s.backbone.reset(trace);
+        auto activity=s.backbone.begin(trace);
         s.speech.reset(r.seed,r.sampling,r.prompt);
         s.dac.reset();
         auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true,flags,&s.prefix);

@@ -431,14 +431,10 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     if (bytes>=8192) lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
 }
 
-void Experts::begin_request() {
-    // Split the single-stream CPU budget across the live bank owners.
-    // The bank is shared even when all routed work stays on the CPU.
-    // Only adjust an idle team, never interrupt a sibling's tiles.
-    auto& h=*impl_;
-    const unsigned total=std::min(12u,std::thread::hardware_concurrency());
-    h.team.resize(h.cpu ? total / unsigned(h.cache.use_count()) : 1);
-    h.freeze();
+void Experts::resize_team(unsigned active) {
+    // Only the owner resizes its idle team, at prefill or a frame boundary.
+    static const unsigned total=std::min(12u,std::thread::hardware_concurrency());
+    impl_->team.resize(impl_->cpu ? total / std::max(1u,active) : 1);
 }
 
 void Experts::freeze_hot() { impl_->freeze(); }

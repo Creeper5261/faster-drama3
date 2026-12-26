@@ -365,6 +365,14 @@ struct CudaBackbone::Impl {
     using Layers=std::array<Layer,40>;
     std::shared_ptr<Layers> layers;
     Experts experts;
+    std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
+    unsigned participants=0;
+    void rebalance() {
+        unsigned now=active->load(std::memory_order_relaxed);
+        if (now==participants) return;
+        experts.resize_team(now);
+        participants=now;
+    }
     History history[40];
     Vec gain;
     int cap, position=0, lookahead=0;
@@ -394,7 +402,7 @@ struct CudaBackbone::Impl {
     Impl(Impl& src, ShareWeights tag)
         : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
           prefix_state(src.prefix_state), saved(src.saved), layers(src.layers),
-          experts(src.experts,tag), gain(src.gain), cap(src.cap), lookahead(src.lookahead), capacity(src.capacity) {
+          experts(src.experts,tag), active(src.active), gain(src.gain), cap(src.cap), lookahead(src.lookahead), capacity(src.capacity) {
         capture();
     }
     void capture() {
@@ -507,20 +515,22 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     return (size_t(1680)<<20)+sizeof(float)*(n*10*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch)
-    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch)) { reset(nullptr); }
+    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch)) {}
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
-void CudaBackbone::reset(std::ostream* trace) {
+CudaBackbone::Activity CudaBackbone::begin(std::ostream* trace) {
     auto& b=*impl_;
-    b.experts.begin_request();
+    b.experts.freeze_hot();
     b.position=0;
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;
     b.profile={};
+    return Activity(*b.active);
 }
 Vec CudaBackbone::step(Vec x) {
     auto& b=*impl_;
+    b.rebalance();
     if(x.size()!=width || b.position>=b.cap) throw std::invalid_argument("invalid CUDA input");
     auto& h=*b.io.host;
     std::copy(x.begin(),x.end(),h.residual);
@@ -537,6 +547,7 @@ void CudaBackbone::restore_prefix() {
 }
 std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
+    b.rebalance();
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
         if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");
