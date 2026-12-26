@@ -8,11 +8,11 @@ namespace fd3::gpu {
 // The capture keeps the table address fixed across calibration.
 template<bool feedback=false>
 static __global__ void resident_slots(const float* logits,const int* table,int* slots,
-                                      DispatchWire* wire=nullptr,int* read=nullptr) {
+                                      const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr) {
     unsigned mask=0;
     int remaining=8;
     if constexpr (feedback) {
-        if (!threadIdx.x) remaining=wire->plan.cap;
+        if (!threadIdx.x) remaining=plan->cap;
     }
     constexpr unsigned full=0xffffffffu;
     int lane=threadIdx.x;
@@ -50,7 +50,7 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
             wire->mask=mask;
             // Write the predicate to device memory so lookahead blocks
             // never fetch policy state from host memory individually.
-            int enabled=read && 8-__popc(mask)>=wire->plan.min_misses;
+            int enabled=read && 8-__popc(mask)>=plan->min_misses;
             if (read) *read=enabled;
             wire->read=enabled;
         }

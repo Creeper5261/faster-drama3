@@ -11,7 +11,6 @@ struct Dispatch {
 };
 
 struct DispatchWire {
-    Dispatch plan;
     unsigned mask;
     int read;
 };

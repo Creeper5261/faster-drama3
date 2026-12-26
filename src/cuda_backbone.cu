@@ -95,8 +95,15 @@ __global__ void route(const half* weights,const float* x,float* scores,float* pu
         if(device) device[row]=v;
     }
 }
+// Carry the dispatch decision together with the position through the
+// first normalization. No mapped host load in the routing warp.
+struct alignas(16) LayerHeader {
+    int position;
+    Dispatch plan;
+    int reserved;
+};
 __global__ void norm(float* x,const float* add,const float* scale,float* out,
-                     const float* source=nullptr,int* pos=nullptr,const int* time=nullptr) {
+                     const float* source=nullptr,LayerHeader* pos=nullptr,const LayerHeader* time=nullptr) {
     __shared__ float s[8];
     int lane=threadIdx.x;
     const int offset=blockIdx.x*width;
@@ -243,7 +250,7 @@ __global__ void shared_add(float* x,const float* y,const float* input,const floa
 
 struct Exchange {
     float residual[chunk*width], input[chunk*width], logits[chunk*256];
-    int position;
+    LayerHeader header;
 };
 struct History {
     float* state{};
@@ -298,14 +305,14 @@ struct Layer {
                  cudaEvent_t ready=nullptr) const {
         auto* state=h.state;
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
-        norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
+        norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->header,&host->header);
         inputs.run(u,scratch,s,count);
         if(query.get()) {
-            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->position);
-            scores<<<dim3(16,count),256,0,s>>>(scratch,state,&d->position,tmp,cap);
-            attend<<<dim3(16,count),256,0,s>>>(scratch,state,&d->position,tmp,cap,y);
+            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->header.position);
+            scores<<<dim3(16,count),256,0,s>>>(scratch,state,&d->header.position,tmp,cap);
+            attend<<<dim3(16,count),256,0,s>>>(scratch,state,&d->header.position,tmp,cap,y);
         } else {
-            filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->position,count,bias.get(),rate.get());
+            filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->header.position,count,bias.get(),rate.get());
             delta<<<1024,128,0,s>>>(state,scratch,y,count);
             gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
         }
@@ -322,7 +329,7 @@ struct Layer {
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
         h.graph.capture(s,[&] {
             forward(h,s,host,d,scratch,cap,1,ready);
-            if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes : nullptr,
+            if(ready) experts.capture(layer,d->logits,d->input,&d->header.plan,s,next ? next->bytes : nullptr,
                                       next ? std::min(limit,next->cols*next->rows) : 0);
         });
     }
@@ -349,7 +356,7 @@ struct Channel {
     cudaEvent_t ready{};
     explicit Channel(bool hot) {
         check(cudaHostAlloc(&host,sizeof(Exchange),cudaHostAllocMapped));
-        host->position=0;
+        host->header={};
         auto r=cudaHostGetDevicePointer(&mapped,host,0);
         // Keep the serial layer chain ahead of asynchronous DAC and C2..C9.
         int priority=0;
@@ -452,7 +459,7 @@ struct CudaBackbone::Impl {
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
         if(count==1 && !prompt) {
-            experts.plan(position,trace);
+            experts.plan(position,trace,h.header.plan);
             history[i].graph.launch(io.stream);
         }
         else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
@@ -580,7 +587,7 @@ Vec CudaBackbone::step(Vec x) {
         b.reclaim=b.experts.release(b.position,b.trace);
     auto& h=*b.io.host;
     std::copy(x.begin(),x.end(),h.residual);
-    h.position=b.position;
+    h.header.position=b.position;
     for(int i=0;i<40;++i) b.layer(i);
     ++b.position;
     return b.finish(h.residual);
@@ -602,7 +609,7 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
     while(!inputs.empty()) {
         int count=int(std::min<size_t>(chunk,inputs.size()));
         auto& h=*b.io.host;
-        h.position=b.position;
+        h.header.position=b.position;
         for(int k=0;k<count;++k)
             std::copy_n(inputs[k].data(),width,h.residual+k*width);
         for(int i=0;i<40;++i) b.layer(i,count,true,use_hot);

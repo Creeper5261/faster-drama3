@@ -1,6 +1,7 @@
 #pragma once
 #include "model.hpp"
 #include "kv_lease.hpp"
+#include "dispatch.hpp"
 
 struct CUstream_st;
 namespace fd3 {
@@ -22,10 +23,10 @@ public:
     void add(int layer, const float* input, const int* ids, const float* probs, float* residual,
              CUstream_st* upstream=nullptr, Timing* timing=nullptr);
     // Append the resident branch to a single-row Backbone graph.
-    void capture(int layer, const float* logits, const float* input, CUstream_st* stream,
+    void capture(int layer, const float* logits, const float* input, const Dispatch*, CUstream_st* stream,
                  const unsigned char* next, int bytes);
     void resize_team(unsigned active);
-    void plan(int position, std::ostream* trace);
+    void plan(int position, std::ostream* trace, Dispatch&);
     void dac_active(bool active);
     int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);
     int release(int position,std::ostream*);

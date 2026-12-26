@@ -15,6 +15,7 @@ int main() try {
     if (!devices) return 77;
     Device<float> logits(256);
     Device<fd3::DispatchWire> control(1);
+    Device<fd3::Dispatch> decision(1);
     Device<int> enabled(1);
     fd3::DispatchPolicy policy;
     if (policy.plan(FD3_BALANCE,true).cap!=5 || policy.plan(FD3_BALANCE,false).cap!=8) return 1;
@@ -64,21 +65,23 @@ int main() try {
             std::fprintf(stderr,"resident rank mismatch on pass %d, rank %d\n",pass,i);
             return 1;
         }
-        fd3::DispatchWire wire{{pass%9,3+pass%3},256,-1};
+        fd3::Dispatch plan{pass%9,3+pass%3};
+        check(cudaMemcpy(decision.get(),&plan,sizeof(plan),cudaMemcpyHostToDevice));
+        fd3::DispatchWire wire{256,-1};
         check(cudaMemcpy(control.get(),&wire,sizeof(wire),cudaMemcpyHostToDevice));
         int* predicate=pass%4 ? enabled.get() : nullptr;
-        resident_slots<true><<<1,32>>>(logits.get(),table.get(),picked.get(),control.get(),predicate);
+        resident_slots<true><<<1,32>>>(logits.get(),table.get(),picked.get(),decision.get(),control.get(),predicate);
         check(cudaMemcpy(&wire,control.get(),sizeof(wire),cudaMemcpyDeviceToHost));
         check(cudaMemcpy(result.data(),picked.get(),sizeof(result),cudaMemcpyDeviceToHost));
         int count=0;
         unsigned mask=0;
         for (int i=0;i<8;++i) {
             int slot=map[order[i]];
-            if (count==wire.plan.cap) slot=-1;
+            if (count==plan.cap) slot=-1;
             if (slot>=0) { ++count; mask|=1u<<i; }
             if (result[i]!=slot) return 1;
         }
-        if (wire.mask!=mask || wire.read!=int(predicate && 8-count>=wire.plan.min_misses)) return 1;
+        if (wire.mask!=mask || wire.read!=int(predicate && 8-count>=plan.min_misses)) return 1;
         if (predicate) {
             int device_read;
             check(cudaMemcpy(&device_read,predicate,sizeof(int),cudaMemcpyDeviceToHost));

@@ -218,6 +218,7 @@ struct Experts::Impl {
     }
     uint32_t feedback;
     DispatchPolicy policy;
+    Dispatch decision{};
     std::atomic<bool> decoding{false};
     bool audio=false;
     int position=0;
@@ -372,7 +373,7 @@ struct Experts::Impl {
         int count=0;
         unsigned mask=0, resident=0;
         auto control=feedback ? wire(stage.ptr) : nullptr;
-        int limit=feedback ? control->plan.cap : 8;
+        int limit=feedback ? decision.cap : 8;
         for (int j=0; j<8; ++j) {
             if ((lease ? lease->table[layer*256+ids[j]] : b.slot[ids[j]])<0) continue;
             resident|=1u<<j;
@@ -398,7 +399,7 @@ struct Experts::Impl {
             double host=timing->host_ms-host_before, join=timing->join_ms-join_before;
             if (trace) *trace<<"dispatch "<<position<<' '<<layer
                 <<" resident="<<resident<<" gpu="<<control->mask<<" cpu="<<(255u^mask)
-                <<" cap="<<limit<<" threshold="<<control->plan.min_misses<<" l2="<<control->read
+                <<" cap="<<limit<<" threshold="<<decision.min_misses<<" l2="<<control->read
                 <<" audio="<<audio<<" host_ms="<<host<<" join_ms="<<join<<'\n';
             policy.observe(8-count,host,join);
         }
@@ -481,7 +482,7 @@ Experts::Experts(Experts& source, ShareWeights tag) {
 }
 Experts::~Experts() = default;
 
-void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream,
+void Experts::capture(int layer,const float* logits,const float* input,const Dispatch* decision,cudaStream_t stream,
                       const Byte* next,int bytes) {
     auto& h=*impl_;
     if (!h.hot) {
@@ -494,7 +495,7 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     int* read=reinterpret_cast<int*>(out+8*2048);
     if (h.feedback)
         gpu::resident_slots<true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
-                                                    Impl::wire(h.stage.mapped),bytes>=8192 ? read : nullptr);
+                                                    decision,Impl::wire(h.stage.mapped),bytes>=8192 ? read : nullptr);
     else gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
     if (h.lease) {
         Paged selection{slots,h.directory(),40*h.capacity};
@@ -513,14 +514,14 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
 }
 
 void Experts::dac_active(bool active) { impl_->decoding.store(active,std::memory_order_relaxed); }
-void Experts::plan(int position, std::ostream* trace) {
+void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
     auto& h=*impl_;
     if (!h.feedback) return;
     h.position=position;
     h.trace=trace;
     auto* wire=Impl::wire(h.stage.ptr);
     h.audio=h.decoding.load(std::memory_order_relaxed);
-    wire->plan=h.policy.plan(h.feedback,h.audio);
+    input=h.decision=h.policy.plan(h.feedback,h.audio);
     wire->mask=256;
     wire->read=-1;
 }
