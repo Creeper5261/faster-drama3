@@ -1,3 +1,4 @@
+#include "numeric_trace.hpp"
 #include "session.hpp"
 #include "playback.hpp"
 #include "../include/fd3.h"
@@ -175,6 +176,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         std::optional<Codes> frame;
 #ifdef FD3_CUDA
         if constexpr (std::is_same_v<B,CudaBackbone>) {
+#ifdef FD3_NUMERIC_TRACE
+            if (trace) numeric_row(*trace, "final", i, 0, hidden);
+#endif
             // First PCM takes priority. Only C0 and C1 feed the next backbone
             // position. Finish the other books before touching the sampler again.
             advanced=(flags & FD3_PIPELINE) && i>2 && i+1<request.max_frames;
@@ -192,6 +196,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                 }
             } else frame=speech.sample(hidden);
             if (trace) speech.sampler().flush(*trace,i);
+#ifdef FD3_NUMERIC_TRACE
+            if (trace) speech.dump_numeric(*trace, i);
+#endif
         } else
 #endif
         frame=speech.sample(hidden);

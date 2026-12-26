@@ -1,3 +1,4 @@
+#include "numeric_trace.hpp"
 #include "cuda_backbone.hpp"
 #include "cuda_common.cuh"
 #include "experts.hpp"
@@ -494,6 +495,10 @@ struct CudaBackbone::Impl {
             stat.moe_ms+=expert;
         }
         if(trace) for(int k=0;k<count;++k) {
+#ifdef FD3_NUMERIC_TRACE
+            numeric_row(*trace, "bb", position+k, i, {h.residual+k*width, width});
+            numeric_row(*trace, "router", position+k, i, {h.logits+k*256, 256});
+#endif
             *trace<<"layer_bits "<<position+k<<' '<<i<<' '
                   <<signature({h.input+k*width,width})<<' '
                   <<signature({h.residual+k*width,width})<<'\n';

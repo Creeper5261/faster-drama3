@@ -16,6 +16,9 @@ public:
     static size_t budget(const Model&, size_t positions, bool compact = false);
     void reset(uint32_t, Sampling, std::span<const int>);
     Sampler& sampler();
+#ifdef FD3_NUMERIC_TRACE
+    void dump_numeric(std::ostream&, size_t frame);
+#endif
     void prefill(const Vec&);
     void prefill_batch(std::span<const Vec>);
     std::array<float*,13> kv_pages() const;

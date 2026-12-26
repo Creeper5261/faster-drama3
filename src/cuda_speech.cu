@@ -1,3 +1,4 @@
+#include "numeric_trace.hpp"
 #include "cuda_speech.hpp"
 #include "cuda_common.cuh"
 
@@ -324,6 +325,10 @@ struct CudaSpeech::Impl {
     std::optional<Codes> previous, pending;
     Vec prefix;
     Device<int> frame_position{1};
+#ifdef FD3_NUMERIC_TRACE
+    Device<float> snapshots{layers * width};
+    std::vector<Vec> raw_heads;
+#endif
     std::array<gpu::Graph,layers-shared> segments;
 
     Impl(const Model& m, size_t positions, bool compact)
@@ -469,6 +474,10 @@ struct CudaSpeech::Impl {
                     auto* row = staging.data + std::min(i,shared)*width;
                     check(cudaMemcpyAsync(input,row,width*sizeof(float),cudaMemcpyHostToDevice,stream));
                     transform(layer[i],1,false,frame_position.get());
+#ifdef FD3_NUMERIC_TRACE
+                    check(cudaMemcpyAsync(snapshots.get() + i*width, hidden, width*sizeof(float),
+                                          cudaMemcpyDeviceToDevice, stream));
+#endif
                 }
                 auto head=layer[shared+book].head.dense;
                 project<width><<<vocab/4,128,0,stream>>>(head,hidden,logits);
@@ -514,6 +523,10 @@ struct CudaSpeech::Impl {
             else
                 semantic_head<false><<<(vocab + 4) / 4, 128, 0, stream>>>(params->semantic.get(), hidden, logits);
             read(host, logits);
+#ifdef FD3_NUMERIC_TRACE
+            raw_heads.clear();
+            raw_heads.push_back(host);
+#endif
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;
             host.resize(vocab);
@@ -539,6 +552,9 @@ struct CudaSpeech::Impl {
                 segments[book].launch(stream);
                 check(cudaStreamSynchronize(stream));
                 std::copy_n(output,vocab,host.data());
+#ifdef FD3_NUMERIC_TRACE
+                raw_heads.push_back(host);
+#endif
                 codes[++book] = sampler.residual(host);
                 if (mode == Step::begin) {
                     pending = codes;
@@ -572,6 +588,19 @@ void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
 }
 
 Sampler& CudaSpeech::sampler() { return impl_->sampler; }
+#ifdef FD3_NUMERIC_TRACE
+void CudaSpeech::dump_numeric(std::ostream& out, size_t frame) {
+    const auto& heads = impl_->raw_heads;
+    for (size_t i = 0; i < heads.size(); ++i)
+        numeric_row(out, "head", frame, int(i), heads[i]);
+    if (heads.size() == 1) return; // EOS has no residual or Tower rows.
+    Vec states(layers * width);
+    check(cudaMemcpy(states.data(), impl_->snapshots.get(), states.size() * sizeof(float),
+                     cudaMemcpyDeviceToHost));
+    for (int i = 0; i < layers; ++i)
+        numeric_row(out, "tw", frame, i, {states.data() + i*width, width});
+}
+#endif
 
 void CudaSpeech::prefill(const Vec& hidden) {
     impl_->text(std::span<const Vec>(&hidden, 1));
