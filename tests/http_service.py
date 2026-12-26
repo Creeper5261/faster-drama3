@@ -1,0 +1,326 @@
+"""Local HTTP protocol tests with a deterministic, model-free PCM source."""
+
+import base64
+from contextlib import contextmanager
+from http.client import HTTPConnection, IncompleteRead
+import importlib.util
+import io
+import json
+import math
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+from threading import Event, Thread
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import quote
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+from faster_drama3 import Busy, Error, Finish, Placement, Pool
+from faster_drama3.server import Server, _parser
+
+
+SPEECH = "/v1/audio/speech"
+VOICES = "/v1/audio/voices"
+BASE = dict(model="drama-3", voice="default", input="One, two.")
+RAW = dict(BASE, response_format="pcm", sample_rate=44100)
+SAMPLES = [round(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(4096)]
+PCM = struct.pack("<4096h", *SAMPLES)
+SOXR = importlib.util.find_spec("soxr")
+MP3 = importlib.util.find_spec("soundfile")
+
+
+class Engine:
+    """Only the server-facing SDK contract. No model files or device state."""
+
+    capacity = 1
+
+    def __init__(self):
+        self.recordings = {}
+        self.calls = []
+        self.pause = Event()
+        self.pause.set()
+        self.aborted = Event()
+        self.failure = None
+
+    def state(self):
+        return dict(max_queue=1, retired=0, closed=False, active=0)
+
+    def voices(self):
+        return list(self.recordings)
+
+    def register_voice(self, name, wav, transcript, *, wait_s, cancelled):
+        self.recordings[name] = (wav, transcript)
+        return {"id": name}
+
+    def delete_voice(self, name):
+        return self.recordings.pop(name, None) is not None
+
+    def speak(self, text, sink, *, wait_s, cancelled, **settings):
+        self.calls.append((text, wait_s, settings))
+        if "voice" in settings and settings["voice"] not in self.recordings:
+            raise KeyError
+        if self.failure == "empty":
+            return Finish.EOS
+        if self.failure == "after":
+            sink(PCM[:4096])
+            raise Error("Internal details must not be sent")
+        if self.failure == "timeout":
+            time.sleep(0.05)
+        elif self.failure:
+            raise self.failure
+        for packet in (PCM[:4096], PCM[4096:]):
+            if cancelled():
+                self.aborted.set()
+                raise ConnectionAbortedError
+            sink(packet)
+            self.pause.wait(2)
+        return Finish.LIMIT
+
+
+@contextmanager
+def serving(engine):
+    with Server(engine) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        try:
+            yield server.server_port
+        finally:
+            engine.pause.set()
+            server.shutdown()
+            worker.join()
+
+
+def request(port, method="POST", path=SPEECH, body=None, **headers):
+    client = HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        if body is not None and not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        client.request(method, path, body, {"Content-Type": "application/json", **headers})
+        with client.getresponse() as response:
+            data = response.read()
+            if response.getheader("Content-Type") == "application/json":
+                data = json.loads(data)
+            return response.status, response.headers, data
+    finally:
+        client.close()
+
+
+class Protocol(unittest.TestCase):
+    def setUp(self):
+        self.engine = Engine()
+        service = serving(self.engine)
+        self.port = service.__enter__()
+        self.addCleanup(service.__exit__, None, None, None)
+
+    def call(self, *args, **kwargs):
+        return request(self.port, *args, **kwargs)
+
+    def test_pool_queue_disconnect_and_distinct_timeouts(self):
+        lane = SimpleNamespace(placement=Placement(128, 1, 0, False, 0, 0, 0, 0),
+                               reusable=True, _reset_conditioning=lambda: None,
+                               prompt_rows=lambda text: 32, close=lambda: None)
+        pool = Pool([lane], 1)
+        self.addCleanup(pool.close)
+
+        def wait_for(count):
+            deadline = time.monotonic() + 2
+            while pool.state()["waiting"] != count and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(pool.state()["waiting"], count)
+
+        with Server(pool) as server, pool.reserve():
+            worker = Thread(target=server.serve_forever, args=(0.01,))
+            worker.start()
+            port = server.server_port
+            try:
+                client = HTTPConnection("127.0.0.1", port, timeout=2)
+                try:
+                    client.request("POST", SPEECH, json.dumps(dict(RAW, wait_ms=5000)),
+                                   {"Content-Type": "application/json"})
+                    wait_for(1)
+                    self.assertEqual(request(port, body=dict(RAW, wait_ms=5000))[0], 503)
+                finally:
+                    client.close()
+                wait_for(0)
+                for wait, total, status in ((10, 5000, 503), (5000, 20, 504)):
+                    body = dict(RAW, wait_ms=wait, timeout_ms=total)
+                    self.assertEqual(request(port, body=body)[0], status)
+                    self.assertEqual(pool.state()["waiting"], 0)
+            finally:
+                server.shutdown()
+                worker.join(2)
+        self.assertEqual(pool.state()["active"], 0)
+        self.assertEqual(server.disconnects, 1)
+
+    def test_parent_pipe_close(self):
+        with Server(self.engine) as server:
+            read_fd, write_fd = os.pipe()
+            try:
+                with os.fdopen(write_fd, "wb"):
+                    server.watch_stdin(read_fd)
+                    worker = Thread(target=server.serve_forever, args=(0.01,))
+                    worker.start()
+                    self.assertEqual(request(server.server_port, "GET", "/health")[0], 200)
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            finally:
+                server.shutdown()
+                os.close(read_fd)
+
+    def test_cli(self):
+        args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])
+        self.assertEqual((args.model, args.vram_mib, args.cache_mib, args.voices_dir),
+                         ("model", 4096, 512, "voices"))
+        args = _parser().parse_args(["--model", "model", "--vram-mib", "6144"])
+        self.assertEqual(args.vram_mib, 6144)
+
+    def test_discovery_and_loopback(self):
+        status, _, state = self.call("GET", "/health")
+        self.assertEqual((status, state["service"], state["api_version"], state["ready"]),
+                         (200, "faster-drama3", 1, True))
+        self.assertEqual(state["instance_id"], self.call("GET", "/health")[2]["instance_id"])
+        with Server(self.engine) as second:
+            self.assertNotEqual(state["instance_id"], second.instance_id)
+        self.assertEqual(self.call("GET", "/v1/models")[2]["data"][0]["id"], BASE["model"])
+        self.assertEqual(self.call("GET", "/v1/audio/models")[2]["models"][0]["id"], BASE["model"])
+        self.assertEqual(self.call("GET", VOICES)[2]["voices"], [dict(id="default", name="default")])
+        for headers in ({"Host": "other.invalid"}, {"Origin": "null"}):
+            self.assertEqual(self.call(body=RAW, **headers)[0], 403)
+        self.assertEqual(self.call("GET", "/unknown")[0], 404)
+        self.assertFalse(self.engine.calls)
+
+    def test_legacy_pcm_and_finish(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:
+            body = json.dumps(dict(input="Hello", seed=5, max_frames=2, wait_ms=100)).encode()
+            conn.sendall((f"POST {SPEECH} HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                          f"Content-Length: {len(body)}\r\nContent-Type: application/json\r\n\r\n"
+                          ).encode() + body)
+            with conn.makefile("rb") as stream:
+                headers, data = stream.read().split(b"\r\n\r\n", 1)
+        self.assertIn(b"Content-Type: application/octet-stream", headers)
+        self.assertIn(b"X-Audio-Format: pcm_s16le; rate=44100; channels=1", headers)
+        self.assertEqual(data, b"1000\r\n" + PCM[:4096] + b"\r\n1000\r\n" + PCM[4096:]
+                         + b"\r\n0\r\nX-Finish: limit\r\n\r\n")
+        self.assertEqual(self.engine.calls, [("Hello", 0.1, dict(seed=5, max_frames=2))])
+
+    def test_wav_and_sampling(self):
+        status, headers, data = self.call(body=dict(BASE, model="tts-1", speed=1.0,
+                                                    response_format="wav", params={
+                                                        "seed": 0, "temperature": 0.5, "top_k": 8,
+                                                        "top_p": 0.8, "max_frames": 7}))
+        self.assertEqual((status, headers["Content-Type"], headers["X-Finish"]),
+                         (200, "audio/wav", "limit"))
+        self.assertEqual(int(headers["Content-Length"]), len(data))
+        with wave.open(io.BytesIO(data)) as w:
+            self.assertEqual((w.getnchannels(), w.getframerate(), w.getsampwidth()), (1, 44100, 2))
+            self.assertEqual(w.readframes(w.getnframes()), PCM)
+        self.assertEqual(self.engine.calls[-1][2],
+                         dict(seed=0, temperature=0.5, top_k=8, top_p=0.8, max_frames=7))
+
+    def test_voice_lifecycle_and_references(self):
+        path = VOICES + "/" + quote("角色.1")
+        wav = self.call(body=dict(BASE, response_format="wav"))[2]
+        rec = dict(audio=base64.b64encode(wav).decode(), transcript="One.")
+        self.assertEqual(self.call("PUT", path, rec)[0], 200)
+        self.assertEqual(self.call("GET", VOICES)[2]["voices"][-1], dict(id="角色.1", name="角色.1"))
+        self.assertEqual(self.call(body=dict(RAW, voice={"id": "角色.1"}))[2], PCM)
+        self.assertEqual(self.engine.calls[-1][2]["voice"], "角色.1")
+        self.assertEqual(self.call(body=dict(RAW, references=["角色.1", rec]))[2], PCM)
+        self.assertEqual(self.engine.calls[-1][2]["references"], ("角色.1", (wav, "One.")))
+        self.assertEqual(self.call("PUT", path, dict(rec, transcript="Updated"))[0], 200)
+        self.assertEqual(self.engine.recordings["角色.1"], (wav, "Updated"))
+        self.assertEqual(self.call("DELETE", path)[0], 200)
+        self.assertEqual(self.call("DELETE", path)[0], 404)
+        self.assertEqual(self.call(body=dict(RAW, voice="角色.1"))[2]["error"]["code"],
+                         "voice_not_found")
+
+    def test_rejected_before_admission(self):
+        for bad in ([], {}, {"input": " "}, {"input": "\ud800"}, {"input": "a", "seed": True},
+                    {"input": "text", "speed": 1}, b'{"input":"a","input":"b"}',
+                    b'{"input":"a","seed":1e1000}', {"input": "a", "trace_path": "bad"}):
+            self.assertEqual(self.call(body=bad)[0], 400)
+        for opts in (dict(model="unknown"), dict(voice=None), dict(voice={"id": "a", "name": "b"}),
+                     dict(response_format="flac"), dict(sample_rate=48000), dict(speed=0.8),
+                     dict(speed=True), dict(top_k=0), dict(temperature=float("nan")),
+                     dict(top_p=float("inf")), dict(temperature=-1), dict(top_p=0),
+                     dict(seed=2**32), dict(max_frames=4097), dict(wait_ms=-1), dict(timeout_ms=0),
+                     dict(references=[]), dict(voice="x", references=["y"]), dict(params=None),
+                     dict(params={"seed": 3}, seed=4), dict(params={"trace_path": "file"}),
+                     dict(references=[{"audio_path": "file", "transcript": "hi"}]),
+                     dict(references=[{"audio": "!", "transcript": "hi"}]),
+                     dict(stream_format="sse")):
+            with self.subTest(opts=opts):
+                status, _, reply = self.call(body=dict(RAW, **opts))
+                self.assertEqual(status, 400)
+                self.assertEqual(reply["error"]["type"], "invalid_request_error")
+        self.assertEqual(self.call("PUT", VOICES + "/default", {})[0], 400)
+        self.assertEqual(self.call("PUT", VOICES + "/name", {"path": "file"})[0], 400)
+        self.assertFalse(self.engine.calls)
+
+    def test_errors_and_recovery(self):
+        for failure, status in ((ValueError(), 400), (Busy("Busy"), 503), ("timeout", 504),
+                                ("empty", 500), (Error("internal"), 500)):
+            self.engine.failure = failure
+            request_body = dict(RAW, timeout_ms=10) if failure == "timeout" else RAW
+            reply = self.call(body=request_body)
+            self.assertEqual(reply[0], status)
+            self.assertNotIn("internal", reply[2]["error"]["message"])
+        self.engine.failure = "after"
+        with self.assertRaises(IncompleteRead) as exc:
+            self.call(body=RAW)
+        self.assertEqual(exc.exception.partial, PCM[:4096])
+        self.assertEqual(self.call(body=dict(BASE, response_format="wav"))[0], 500)
+        self.engine.failure = None
+        self.assertEqual(self.call(body=RAW)[2], PCM)
+
+    def test_first_packet_and_disconnect(self):
+        self.engine.pause.clear()
+        client = HTTPConnection("127.0.0.1", self.port, timeout=1)
+        try:
+            client.request("POST", SPEECH, json.dumps(RAW), {"Content-Type": "application/json"})
+            with client.getresponse() as response:
+                self.assertEqual(response.getheader("Content-Type"), "audio/pcm")
+                self.assertEqual(response.read(4096), PCM[:4096])
+                self.assertFalse(self.engine.pause.is_set())
+        finally:
+            client.close()
+            self.engine.pause.set()
+        self.assertTrue(self.engine.aborted.wait(2))
+        self.assertEqual(self.call(body=RAW)[2], PCM)
+
+    def test_unavailable_codecs_do_not_consume_a_lane(self):
+        with patch.dict(sys.modules, {"soundfile": None, "soxr": None}):
+            for body in (BASE, dict(BASE, response_format="pcm")):
+                self.assertEqual(self.call(body=body)[2]["error"]["code"], "codec_unavailable")
+            self.assertFalse(self.engine.calls)
+            self.assertEqual(self.call(body=RAW)[2], PCM)
+
+    @unittest.skipUnless(SOXR, "Install the server extra to check resampling")
+    def test_pcm_default_and_wav_resampling(self):
+        status, headers, raw = self.call(body=dict(BASE, response_format="pcm"))
+        self.assertEqual((status, headers["X-Sample-Rate"]), (200, "24000"))
+        self.assertEqual(len(raw), round(len(SAMPLES) * 24000 / 44100) * 2)
+        data = self.call(body=dict(BASE, response_format="wav", sample_rate=24000))[2]
+        with wave.open(io.BytesIO(data)) as w:
+            self.assertEqual(w.getframerate(), 24000)
+            self.assertEqual(w.readframes(w.getnframes()), raw)
+
+    @unittest.skipUnless(MP3, "Install the server extra to decode MP3")
+    def test_default_mp3(self):
+        import soundfile as sf
+        status, headers, data = self.call(body=BASE)
+        self.assertEqual((status, headers["Content-Type"]), (200, "audio/mpeg"))
+        samples, rate = sf.read(io.BytesIO(data), dtype="int16")
+        self.assertEqual((len(samples), rate, samples.ndim), (len(SAMPLES), 44100, 1))
+        error = sum((int(a)-b)**2 for a, b in zip(samples, SAMPLES))
+        self.assertLess(error, sum(x*x for x in SAMPLES) * 0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()
