@@ -89,6 +89,11 @@ endif()
 install(TARGETS faster-drama3 fd3-inspect fd3_api)
 install(FILES include/fd3.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 
+set(FD3_WINDOWS_PYTHON "" CACHE FILEPATH "Optional python-3.14.11-embed-amd64.zip for the Windows server")
+if(FD3_WINDOWS_PYTHON)
+    include(cmake/windows-server.cmake)
+endif()
+
 if(BUILD_TESTING)
     function(fd3_test name source lib)
         add_executable(${name}_test tests/${source})
