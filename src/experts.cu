@@ -1,5 +1,6 @@
 #include "experts.hpp"
 #include "hot_layout.hpp"
+#include "resident_slots.cuh"
 #include "cuda_common.cuh"
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -58,7 +59,10 @@ __global__ void gated(const Byte* bank, Routes selection, const float* input, fl
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
     int slot;
     if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
-    else {
+    else if constexpr (std::is_same_v<Routes,int*>) {
+        slot=selection[blockIdx.y];
+        if (slot<0) return;
+    } else {
         slot=selection[blockIdx.y].slot;
         input+=(selection[blockIdx.y].rank/8)*2048;
     }
@@ -73,7 +77,10 @@ __global__ void down(const Byte* bank, Routes selection, const float* mid, float
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
     int slot;
     if constexpr (std::is_same_v<Routes,Selection>) slot=selection.slots[blockIdx.y];
-    else slot=selection[blockIdx.y].slot;
+    else if constexpr (std::is_same_v<Routes,int*>) {
+        slot=selection[blockIdx.y];
+        if (slot<0) return;
+    } else slot=selection[blockIdx.y].slot;
     auto p = bank + size_t(slot)*stride + 2*projection+j*2*144;
     float y = row_dot<2>(p,mid+blockIdx.y*512);
     if constexpr (std::is_same_v<Routes,Selection>) y*=selection.probs[blockIdx.y];
@@ -87,9 +94,26 @@ __global__ void combine(float* output) {
     output[j] = y;
 }
 
+// Only transfer ranks present on this device. Each block writes
+// consecutive words into the mapped host buffer, fenced by the same graph.
+__global__ void publish(const int* slots,const float4* src,float4* dst) {
+    if (slots[blockIdx.y]<0) return;
+    int j=(blockIdx.y*4+blockIdx.x)*128+threadIdx.x;
+    dst[j]=src[j];
+}
+
 struct Pinned {
     Byte* ptr = nullptr;
-    explicit Pinned(size_t bytes) { if (bytes) check(cudaMallocHost(&ptr,bytes)); }
+    Byte* mapped = nullptr;
+    explicit Pinned(size_t bytes) {
+        if (!bytes) return;
+        check(cudaHostAlloc(&ptr,bytes,cudaHostAllocMapped));
+        auto result=cudaHostGetDevicePointer(&mapped,ptr,0);
+        if (result!=cudaSuccess) {
+            cudaFreeHost(ptr);
+            check(result);
+        }
+    }
     ~Pinned() { if (ptr) cudaFreeHost(ptr); }
 };
 
@@ -121,7 +145,10 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
             if (model[name].type!=12 || model[name].bytes!=256*projection)
                 throw std::invalid_argument("hybrid experts require Q4_K: "+name);
         }
-    return slots ? (cpu_layers==40 ? 40 : 40-cpu_layers)*slots*stride + (cpu_layers==40?prompt_work:workspace)*sizeof(float) : 0;
+    if (!slots) return 0;
+    if (cpu_layers==40)
+        return 40*slots*stride+prompt_work*sizeof(float)+(40*256+8)*sizeof(int);
+    return (40-cpu_layers)*slots*stride+workspace*sizeof(float);
 }
 
 struct Experts::Impl {
@@ -133,6 +160,7 @@ struct Experts::Impl {
     int uploaded=0;
     Bank banks[40];
     gpu::Device<Byte> cache;
+    gpu::Device<int> routes;
     gpu::Device<float> work;
     Pinned stage;
     cudaStream_t stream = nullptr;
@@ -140,6 +168,7 @@ struct Experts::Impl {
     Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots) :
         cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0), adaptive(dynamic_slots),
         cache((hot ? 40 : 40-cpu)*capacity*stride),
+        routes(hot ? 40*256+8 : 0),
         work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0) {
         for (int i=0; i<40; ++i) {
             int k=0;
@@ -149,6 +178,10 @@ struct Experts::Impl {
             if (i<cpu) banks[i].packed=Experts::prepare(banks[i].weights);
         }
         for (int i=0;i<=40;++i) offsets[i]=i*capacity;
+        if (hot) {
+            check(cudaMemset(routes.get(),0xff,(40*256+8)*sizeof(int)));
+            check(cudaStreamSynchronize(nullptr));
+        }
         if (capacity) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     }
     ~Impl() {
@@ -190,7 +223,15 @@ struct Experts::Impl {
     void freeze() {
         if (!hot || frozen || !banks[39].calls) return;
         stage_until(40);
-        for (auto& b:banks) b.warm_calls=b.calls;
+        std::array<int,40*256> table;
+        for (int i=0;i<40;++i) {
+            auto& b=banks[i];
+            b.warm_calls=b.calls;
+            for (int j=0;j<256;++j)
+                table[256*i+j]=b.slot[j]<0 ? -1 : offsets[i]+b.slot[j];
+        }
+        check(cudaMemcpyAsync(routes.get(),table.data(),sizeof(table),cudaMemcpyHostToDevice,stream));
+        check(cudaStreamSynchronize(stream));
         frozen=true;
     }
 
@@ -240,40 +281,16 @@ struct Experts::Impl {
     }
 
     void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
-               const float* device_input,cudaStream_t upstream,Timing* timing) {
+               cudaStream_t queue,Timing* timing) {
         auto t=timing ? Clock::now() : Clock::time_point{};
         Bank& b=banks[layer];
-        Selection selection{};
         int count=0;
         unsigned mask=0;
-        for (int j=0; j<8; ++j) {
-            int slot=b.slot[ids[j]];
-            if (slot<0) continue;
-            mask |= 1u<<j;
-            selection.slots[count]=slot;
-            selection.probs[count++]=1.f; // merge once in router order
-        }
-        // Queue the hot path behind shared_add. The same fence now protects
-        // both the shared residual and the resident experts at rank merge.
-        cudaStream_t queue=upstream ? upstream : stream;
+        for (int j=0; j<8; ++j)
+            if (b.slot[ids[j]]>=0) { ++count; mask|=1u<<j; }
+        b.hits+=count;
+        if (count) ++b.split_calls;
         float* pinned=reinterpret_cast<float*>(stage.ptr);
-        if (count) {
-            b.hits+=count;
-            ++b.split_calls;
-            const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
-            float* x=work.get();
-            float* mid=x+2048;
-            float* y=mid+8*512;
-            if (!device_input) {
-                std::memcpy(pinned,input,2048*sizeof(float));
-                check(cudaMemcpyAsync(x,pinned,2048*sizeof(float),cudaMemcpyHostToDevice,queue));
-                device_input=x;
-            }
-            gated<<<dim3(128,count),128,0,queue>>>(bank,selection,device_input,mid);
-            down<<<dim3(512,count),128,0,queue>>>(bank,selection,mid,y);
-            check(cudaGetLastError());
-            check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,queue));
-        }
         alignas(64) float outputs[8*2048];
         if (timing) {
             timing->hits+=count;
@@ -285,9 +302,8 @@ struct Experts::Impl {
         if (timing) timing->join_ms+=lap(t);
         // Preserve the CPU compilation unit and its FMA policy on all misses.
         if (!count) return Experts::merge_misses(outputs,probs,residual);
-        int rank=0;
         for (int j=0; j<8; ++j) {
-            const float* row=(mask&(1u<<j)) ? pinned+(++rank)*2048 : outputs+j*2048;
+            const float* row=(mask&(1u<<j)) ? pinned+j*2048 : outputs+j*2048;
             for (int k=0; k<2048; ++k) residual[k]+=probs[j]*row[k];
         }
     }
@@ -355,6 +371,18 @@ Experts::Experts(const Model& model, int cpu_layers, int slots, bool adaptive) {
 }
 Experts::~Experts() = default;
 
+void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream) {
+    auto& h=*impl_;
+    int* slots=h.routes.get()+40*256;
+    float* mid=h.work.get();
+    float* out=mid+8*512;
+    gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
+    gated<<<dim3(128,8),128,0,stream>>>(h.cache.get(),slots,input,mid);
+    down<<<dim3(512,8),128,0,stream>>>(h.cache.get(),slots,mid,out);
+    publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
+                                      reinterpret_cast<float4*>(h.stage.mapped));
+}
+
 void Experts::freeze_hot() { impl_->freeze(); }
 
 void Experts::batch(int layer, int count, const float* inputs, const int* ids,
@@ -375,7 +403,7 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
 }
 
 void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-                  const float* device_input,cudaStream_t upstream,Timing* timing) {
+                  cudaStream_t upstream,Timing* timing) {
     if (layer<0 || layer>=40) throw std::out_of_range("expert layer");
     for (int j=0; j<8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
@@ -383,7 +411,10 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     ++b.calls;
     if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
-        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream,timing);
+        if (impl_->frozen) {
+            if (!upstream) throw std::logic_error("resident decode requires a captured stream");
+            return impl_->split(layer,input,ids,probs,residual,upstream,timing);
+        }
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
         if (layer==39 && b.calls>=32 && impl_->uploaded<40)

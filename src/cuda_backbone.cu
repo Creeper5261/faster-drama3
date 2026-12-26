@@ -81,7 +81,7 @@ void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const 
     if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
     else project<8><<<dim3(rows/4,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
 }
-__global__ void route(const half* weights,const float* x,float* scores,float* publish) {
+__global__ void route(const half* weights,const float* x,float* scores,float* publish,float* device) {
     int row=blockIdx.x*4+threadIdx.x/32;
     x+=blockIdx.y*width;
     scores+=blockIdx.y*256;
@@ -90,7 +90,10 @@ __global__ void route(const half* weights,const float* x,float* scores,float* pu
     float v=0;
     for(int j=threadIdx.x%32;j<width;j+=32) v+=__half2float(weights[row*width+j])*x[j];
     v=sum(v);
-    if(threadIdx.x%32==0) scores[row]=v;
+    if(threadIdx.x%32==0) {
+        scores[row]=v;
+        if(device) device[row]=v;
+    }
 }
 __global__ void norm(float* x,const float* add,const float* scale,float* out,
                      const float* source=nullptr,int* pos=nullptr,const int* time=nullptr) {
@@ -306,16 +309,17 @@ struct Layer {
         }
         output.run(y,scratch,s,count);
         norm<<<count,256,0,s>>>(x,scratch,norm2.get(),u);
-        route<<<dim3(64,count),128,0,s>>>(router.get(),u,host->logits,ready?host->input:nullptr);
+        route<<<dim3(64,count),128,0,s>>>(router.get(),u,host->logits,ready?host->input:nullptr,ready?d->logits:nullptr);
         if(ready) check(cudaEventRecordWithFlags(ready,s,cudaEventRecordExternal));
         gate_up.run(u,scratch,s,count);
         activate<<<dim3(4,count),128,0,s>>>(scratch,tmp);
         down.run(tmp,y,s,count);
         shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,ready?nullptr:host->input);
     }
-    void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready) {
+    void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready,Experts& experts,int layer) {
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
         forward(s,host,d,scratch,cap,1,ready);
+        if(ready) experts.capture(layer,d->logits,d->input,s);
         cudaGraph_t g{};
         check(cudaStreamEndCapture(s,&g));
         auto result=cudaGraphInstantiate(&graph,g,0);
@@ -377,7 +381,7 @@ struct CudaBackbone::Impl {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
             layers[i].init(m,i,n);
-            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n,io.ready);
+            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n,io.ready,experts,i);
         }
     }
     static void route_top8(const float* p,int* selected,float* prob) {
@@ -398,11 +402,11 @@ struct CudaBackbone::Impl {
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
-        if(count==1) check(cudaGraphLaunch(layers[i].graph,io.stream));
+        if(count==1 && !prompt) check(cudaGraphLaunch(layers[i].graph,io.stream));
         else layers[i].forward(io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
-        bool early=count==1 && io.ready;
+        bool early=count==1 && !prompt && io.ready;
         if(early) check(cudaEventSynchronize(io.ready));
         else check(cudaStreamSynchronize(io.stream));
         auto routed=trace ? Clock::now() : Clock::time_point{};
@@ -414,11 +418,10 @@ struct CudaBackbone::Impl {
             if(early) cudaStreamSynchronize(io.stream);
             throw;
         }
-        if(early && prompt) check(cudaStreamSynchronize(io.stream));
         auto split=trace ? Clock::now() : Clock::time_point{};
         auto& stat=prompt ? profile.prefill[i] : profile.decode[i];
         auto timing=trace ? &stat.times : nullptr;
-        if(!prompt) experts.add(i,h.input,ids,prob,h.residual,buffer.get()->input,early?io.stream:nullptr,timing);
+        if(!prompt) experts.add(i,h.input,ids,prob,h.residual,early?io.stream:nullptr,timing);
         else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr,timing);
         if (trace) {
             using Ms=std::chrono::duration<double,std::milli>;

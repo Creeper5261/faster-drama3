@@ -17,7 +17,9 @@ public:
         uint64_t hits=0;
     };
     void add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-             const float* device_input=nullptr, CUstream_st* upstream=nullptr, Timing* timing=nullptr);
+             CUstream_st* upstream=nullptr, Timing* timing=nullptr);
+    // Append the resident branch to a single-row Backbone graph.
+    void capture(int layer, const float* logits, const float* input, CUstream_st* stream);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
