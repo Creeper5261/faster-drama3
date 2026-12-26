@@ -24,11 +24,11 @@ __device__ float sig(float x) { return 1.f/(1.f+__expf(-x)); }
 // Preserve the GGUF Q8_0 block scales, separating them from the signed
 // bytes at upload so neighboring lanes can read aligned words.
 struct Matrix {
-    Device<unsigned char> bytes;
+    unsigned char* bytes{};
     int rows, cols;
     // Stack projections sharing the same input in one launch, including
     // the two small delta heads which otherwise occupy only eight CTAs.
-    void load(const Model& model,const std::string& prefix,int n,
+    void load(std::span<unsigned char>& arena,const Model& model,const std::string& prefix,int n,
               std::initializer_list<std::pair<const char*,int>> parts) {
         rows=0; cols=n;
         for (auto part:parts) rows+=part.second;
@@ -41,8 +41,10 @@ struct Matrix {
             copy_q8(packed.data(),rows*n,block,t.data,m*n/32);
             block+=m*n/32;
         }
-        bytes=Device<unsigned char>(packed.size());
-        check(cudaMemcpy(bytes.get(),packed.data(),packed.size(),cudaMemcpyHostToDevice));
+        if (packed.size()>arena.size()) throw std::logic_error("CUDA projection bank overflow");
+        bytes=arena.data();
+        arena=arena.subspan(packed.size());
+        check(cudaMemcpy(bytes,packed.data(),packed.size(),cudaMemcpyHostToDevice));
     }
     void run(const float* x,float* out,cudaStream_t stream,int count) const;
 };
@@ -73,8 +75,8 @@ __global__ void project(const char4* w,const half* scale,const float4* input,flo
     }
 }
 void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const {
-    auto w=reinterpret_cast<const char4*>(bytes.get());
-    auto d=reinterpret_cast<const half*>(bytes.get()+rows*cols);
+    auto w=reinterpret_cast<const char4*>(bytes);
+    auto d=reinterpret_cast<const half*>(bytes+rows*cols);
     auto v=reinterpret_cast<const float4*>(x);
     if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
     else project<8><<<dim3(rows/4,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
@@ -244,7 +246,7 @@ struct Exchange {
     int position;
 };
 struct History {
-    Device<float> state;
+    float* state{};
     Graph graph;
 };
 struct Layer {
@@ -252,7 +254,7 @@ struct Layer {
     Device<float> norm1,norm2,query,key,bias,rate,filter_w,gain,share;
     Device<half> router;
     size_t state_count{};
-    void init(const Model& model,int i,int cap) {
+    void init(const Model& model,int i,int cap,std::span<unsigned char>& arena) {
         std::string p=std::string(root)+"layers."+std::to_string(i)+".";
         auto load=[&](std::string key,size_t n,bool exponent=false) {
             auto values=model[p+key].values();
@@ -269,14 +271,14 @@ struct Layer {
         if(r.type!=1 || r.shape!=std::vector<size_t>{256,width}) throw std::runtime_error("expected FP16 router");
         router=Device<half>(256*width);
         check(cudaMemcpy(router.get(),r.data,r.bytes,cudaMemcpyHostToDevice));
-        gate_up.load(model,p+"mlp.shared_expert.",width,{{"gate_proj",512},{"up_proj",512}});
-        down.load(model,p+"mlp.shared_expert.",512,{{"down_proj",width}});
+        gate_up.load(arena,model,p+"mlp.shared_expert.",width,{{"gate_proj",512},{"up_proj",512}});
+        down.load(arena,model,p+"mlp.shared_expert.",512,{{"down_proj",width}});
         if(i%4==3) {
             p+="self_attn.";
             query=load("q_norm.weight",256);
             key=load("k_norm.weight",256);
-            inputs.load(model,p,width,{{"q_proj",8192},{"k_proj",512},{"v_proj",512}});
-            output.load(model,p,4096,{{"o_proj",width}});
+            inputs.load(arena,model,p,width,{{"q_proj",8192},{"k_proj",512},{"v_proj",512}});
+            output.load(arena,model,p,4096,{{"o_proj",width}});
             state_count=cap*1024;
         } else {
             p+="linear_attn.";
@@ -284,9 +286,9 @@ struct Layer {
             bias=load("dt_bias",32);
             rate=load("A_log",32,true);
             gain=load("norm.weight",128);
-            inputs.load(model,p,width,{{"in_proj_qkv",8192},{"in_proj_a",32},
+            inputs.load(arena,model,p,width,{{"in_proj_qkv",8192},{"in_proj_a",32},
                                        {"in_proj_b",32},{"in_proj_z",4096}});
-            output.load(model,p,4096,{{"out_proj",width}});
+            output.load(arena,model,p,4096,{{"out_proj",width}});
             state_count=4096*128+4*8192;
         }
     }
@@ -294,17 +296,17 @@ struct Layer {
     // and CPU access is fenced by stream completion at each router.
     void forward(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
                  cudaEvent_t ready=nullptr) const {
-        auto& state=h.state;
+        auto* state=h.state;
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
         inputs.run(u,scratch,s,count);
         if(query.get()) {
-            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state.get(),&d->position);
-            scores<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap);
-            attend<<<dim3(16,count),256,0,s>>>(scratch,state.get(),&d->position,tmp,cap,y);
+            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->position);
+            scores<<<dim3(16,count),256,0,s>>>(scratch,state,&d->position,tmp,cap);
+            attend<<<dim3(16,count),256,0,s>>>(scratch,state,&d->position,tmp,cap,y);
         } else {
-            filter<<<64,128,0,s>>>(state.get()+4096*128,filter_w.get(),scratch,&d->position,count,bias.get(),rate.get());
-            delta<<<1024,128,0,s>>>(state.get(),scratch,y,count);
+            filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->position,count,bias.get(),rate.get());
+            delta<<<1024,128,0,s>>>(state,scratch,y,count);
             gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
         }
         output.run(y,scratch,s,count);
@@ -318,14 +320,28 @@ struct Layer {
     }
     void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
-        h.state=Device<float>(state_count);
         h.graph.capture(s,[&] {
             forward(h,s,host,d,scratch,cap,1,ready);
-            if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes.get() : nullptr,
+            if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes : nullptr,
                                       next ? std::min(limit,next->cols*next->rows) : 0);
         });
     }
 };
+// Device allocations round up independently. Pack all Q8 matrices into
+// one immutable bank. Each matrix begins on a multiple of 256 bytes.
+struct LayerBank {
+    static constexpr size_t q8_bytes =
+        size_t(width)*(40*(3*512+4096)+30*12352+10*9216)/32*34;
+    Device<unsigned char> storage{q8_bytes};
+    std::array<Layer,40> layers;
+
+    LayerBank(const Model& model,int cap) {
+        std::span<unsigned char> arena{storage.get(),q8_bytes};
+        for(int i=0;i<40;++i) layers[i].init(model,i,cap,arena);
+        if (!arena.empty()) throw std::logic_error("incomplete CUDA projection bank");
+    }
+};
+
 struct Channel {
     Exchange* host{};
     Exchange* mapped{};
@@ -362,8 +378,8 @@ struct CudaBackbone::Impl {
     struct FreeHost { void operator()(float* p) const { cudaFreeHost(p); } };
     std::shared_ptr<float> prefix_state;
     int saved=-1;
-    using Layers=std::array<Layer,40>;
-    std::shared_ptr<Layers> layers;
+    std::shared_ptr<LayerBank> bank;
+    Device<float> history_storage;
     Experts experts;
     std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
     unsigned participants=0;
@@ -386,7 +402,7 @@ struct CudaBackbone::Impl {
     struct Profile { Phase prefill[40], decode[40]; } profile;
     Impl(const Model& m,int n,int prefix,int slots,bool adaptive,bool prefetch)
         : io(prefix==40 && (slots>0 || prefetch)), scratch(chunk*(16448+std::max(n*16,512))),
-          layers(std::make_shared<Layers>()), experts(m,prefix,slots,adaptive),
+          bank(std::make_shared<LayerBank>(m,n)), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         if (prefetch) {
@@ -396,19 +412,24 @@ struct CudaBackbone::Impl {
             // Leave space for current-frame activations and asynchronous audio.
             lookahead=3*(l2/4);
         }
-        for(int i=0;i<40;++i) (*layers)[i].init(m,i,n);
         capture();
     }
     Impl(Impl& src, ShareWeights tag)
         : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
-          prefix_state(src.prefix_state), saved(src.saved), layers(src.layers),
+          prefix_state(src.prefix_state), saved(src.saved), bank(src.bank),
           experts(src.experts,tag), active(src.active), gain(src.gain), cap(src.cap), lookahead(src.lookahead), capacity(src.capacity) {
         capture();
     }
     void capture() {
+        size_t floats=0;
+        for (const auto& layer : bank->layers) floats+=layer.state_count;
+        history_storage=Device<float>(floats);
+        auto* cursor=history_storage.get();
         for(int i=0;i<40;++i) {
-            const Matrix* next=i<39 ? &(*layers)[i+1].inputs : nullptr;
-            (*layers)[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
+            history[i].state=cursor;
+            cursor+=bank->layers[i].state_count;
+            const Matrix* next=i<39 ? &bank->layers[i+1].inputs : nullptr;
+            bank->layers[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
                                  cap,io.ready,experts,i,next,lookahead);
         }
     }
@@ -425,13 +446,13 @@ struct CudaBackbone::Impl {
     void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
         // Restored prefixes overwrite the recurrent state. At position zero
         // only the delta history needs clearing; attention reads up to t.
-        if (!position && !(*layers)[i].query.get())
-            check(cudaMemsetAsync(history[i].state.get(),0,(*layers)[i].state_count*sizeof(float),io.stream));
+        if (!position && !bank->layers[i].query.get())
+            check(cudaMemsetAsync(history[i].state,0,bank->layers[i].state_count*sizeof(float),io.stream));
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
         if(count==1 && !prompt) history[i].graph.launch(io.stream);
-        else (*layers)[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
+        else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
         bool early=count==1 && !prompt && io.ready;
@@ -484,7 +505,7 @@ struct CudaBackbone::Impl {
         if(save) {
             saved=-1;
             size_t size=0;
-            for(auto& l:*layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
+            for(auto& l:bank->layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
             if(size>capacity || prefix_state.use_count()>1) {
                 prefix_state.reset();
                 capacity=0;
@@ -496,9 +517,9 @@ struct CudaBackbone::Impl {
         }
         float* cursor=prefix_state.get();
         for(int i=0;i<40;++i) {
-            auto& l=(*layers)[i];
+            auto& l=bank->layers[i];
             size_t size=l.query.get()?size_t(n)*1024:l.state_count;
-            auto state=history[i].state.get();
+            auto state=history[i].state;
             check(cudaMemcpyAsync(save?cursor:state,save?state:cursor,size*sizeof(float),
                                   save?cudaMemcpyDeviceToHost:cudaMemcpyHostToDevice,io.stream));
             cursor+=size;
