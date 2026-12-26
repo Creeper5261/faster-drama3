@@ -74,7 +74,7 @@ enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        /* With 40 CPU layers, slots is the mean across the calibrated pool. */
        FD3_ADAPTIVE_SLOTS=32,
        /* Warm the next dense projection in L2 during host expert work.
-          Requires a calibrated GPU subset with 40 CPU layers. */
+          Requires 40 CPU layers. Also works with a zero-slot pool. */
        FD3_L2_PREFETCH=64,
        /* Extend the short-packet ramp under concurrent load. Requires
           FD3_SHORT_PACKETS. Keep this setting fixed for exact replay. */

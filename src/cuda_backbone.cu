@@ -385,7 +385,7 @@ struct CudaBackbone::Impl {
     };
     struct Profile { Phase prefill[40], decode[40]; } profile;
     Impl(const Model& m,int n,int prefix,int slots,bool adaptive,bool prefetch)
-        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))),
+        : io(prefix==40 && (slots>0 || prefetch)), scratch(chunk*(16448+std::max(n*16,512))),
           layers(std::make_shared<Layers>()), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");

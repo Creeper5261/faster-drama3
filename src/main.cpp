@@ -21,7 +21,7 @@ constexpr char usage[] =
     "  --preload (read all weights into host RAM before the first request)\n"
     "  --auto [--vram-mib N] [--compact-tower] (calibrate a shared CUDA pool)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
-    "         [--adaptive-slots --l2-prefetch  (require 40 CPU layers and --slots N > 0)]\n"
+    "         [--adaptive-slots (requires slots) --l2-prefetch] (require 40 CPU layers)\n"
     "         [--cache-prefix --batch-prefill --pipeline --async-dac --short-packets|--paced-packets]\n"
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"

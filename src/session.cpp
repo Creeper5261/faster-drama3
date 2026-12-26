@@ -251,7 +251,9 @@ struct Hybrid::State {
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
     if ((schedule & FD3_PACED_PACKETS) && !(schedule & FD3_SHORT_PACKETS))
         throw std::invalid_argument("paced delivery requires short packets");
-    if ((schedule & (FD3_ADAPTIVE_SLOTS|FD3_L2_PREFETCH)) && (prefix!=40 || !capacity))
+    if ((schedule & FD3_L2_PREFETCH) && prefix!=40)
+        throw std::invalid_argument("dense prefetch requires 40 CPU layers");
+    if ((schedule & FD3_ADAPTIVE_SLOTS) && (prefix!=40 || !capacity))
         throw std::invalid_argument("hot expert scheduling requires 40 CPU layers and a positive slot budget");
     if (prefix==40 && capacity && (schedule & FD3_CACHE_PREFIX) && !(schedule & FD3_BATCH_PREFILL))
         throw std::invalid_argument("hot expert prefix caching requires batch prefill");
@@ -271,7 +273,8 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
                        Experts::budget(model,40,2)-first);
     if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
-    if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS|FD3_L2_PREFETCH;
+    flags|=FD3_L2_PREFETCH;
+    if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     if (plan.sessions>1) flags|=FD3_PACED_PACKETS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->fixed_context=n;

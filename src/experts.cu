@@ -113,7 +113,7 @@ __global__ void publish(const int* slots,const float4* src,float4* dst) {
 __global__ void lookahead(const int* slots,const Byte* p) {
     int misses=0;
     #pragma unroll
-    for (int i=0;i<8;++i) misses+=slots[i]<0;
+    for (int i=0;i<8;++i) misses+=!slots || slots[i]<0;
     // A short CPU tail cannot pay for another full matrix read.
     if (misses<4) return;
     auto addr=reinterpret_cast<const volatile unsigned*>(p);
@@ -420,6 +420,10 @@ Experts::~Experts() = default;
 void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream,
                       const Byte* next,int bytes) {
     auto& h=*impl_;
+    if (!h.hot) {
+        if (bytes>=8192) lookahead<<<bytes/8192,256,0,stream>>>(nullptr,next);
+        return;
+    }
     int* slots=h.routes.get()+40*256;
     float* mid=h.work.get();
     float* out=mid+8*512;
@@ -463,6 +467,8 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
     auto& b=impl_->banks[layer];
     ++b.calls;
+    if (upstream && !impl_->hot && !FD3_HOST_Q3_PERCENT)
+        return impl_->split(layer,input,ids,probs,residual,upstream,timing);
     if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
         if (impl_->frozen) {
