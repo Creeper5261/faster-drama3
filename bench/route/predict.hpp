@@ -174,7 +174,14 @@ class Predictor {
     }
 public:
     Predictor(const Pool& hot,unsigned k) : resident(hot),budget(k) {
+        resize(k);
+    }
+    void resize(unsigned k) {
         if(!k || k>4) throw std::invalid_argument("predictor budget");
+        for(const auto& layer:resident)
+            if(std::count(layer.begin(),layer.end(),0)<int(k))
+                throw std::invalid_argument("too few nonresident experts");
+        budget=k;
         freeze();
     }
     void reset_history() {

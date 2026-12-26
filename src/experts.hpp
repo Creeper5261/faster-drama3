@@ -32,6 +32,9 @@ public:
                   CUstream_st*, Timing*);
 #endif
     void resize_team(unsigned active);
+#ifdef FD3_PREFETCH_LAB
+    void prefetch(int layer);
+#endif
     void plan(int position, std::ostream* trace, Dispatch&);
     void dac_active(bool active);
     int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);

@@ -1,4 +1,7 @@
 #include "experts.hpp"
+#ifdef FD3_PREFETCH_LAB
+#include "probe.hpp"
+#endif
 #include "dispatch.hpp"
 #include "expert_team.hpp"
 #include "hot_layout.hpp"
@@ -524,6 +527,14 @@ void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
     wire->mask=256;
     wire->read=-1;
 }
+
+#ifdef FD3_PREFETCH_LAB
+void Experts::prefetch(int layer) {
+    auto& b=impl_->banks[layer];
+    routing::prepare(layer,impl_->team,b.weights,b.slot,
+                     impl_->hot && impl_->frozen && !impl_->lease && !impl_->feedback);
+}
+#endif
 
 void Experts::resize_team(unsigned active) {
     // Only the owner resizes its idle team, at prefill or a frame boundary.

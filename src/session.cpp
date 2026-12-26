@@ -2,6 +2,9 @@
 #include "trial.hpp"
 #endif
 #include "numeric_trace.hpp"
+#ifdef FD3_PREFETCH_LAB
+#include "probe.hpp"
+#endif
 #include "session.hpp"
 #include "playback.hpp"
 #include "../include/fd3.h"
@@ -227,6 +230,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         }
 #ifdef FD3_PAIR_LAB
         if (pair_lab::current) pair_lab::current->frames.push_back(*frame);
+#endif
+#ifdef FD3_PREFETCH_LAB
+        routing::record(*frame);
 #endif
         last = *frame;
         pending.push_back(last);

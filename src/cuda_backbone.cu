@@ -3,6 +3,9 @@
 #endif
 #include "numeric_trace.hpp"
 #include "cuda_backbone.hpp"
+#ifdef FD3_PREFETCH_LAB
+#include "probe.hpp"
+#endif
 #include "cuda_common.cuh"
 #include "experts.hpp"
 #include "decision_trace.hpp"
@@ -520,6 +523,9 @@ struct CudaBackbone::Impl {
         if(count==1 && !prompt) {
             experts.plan(position,trace,h.header.plan);
             history[i].graph.launch(io.stream);
+#ifdef FD3_PREFETCH_LAB
+            experts.prefetch(i);
+#endif
         }
         else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
@@ -551,6 +557,9 @@ struct CudaBackbone::Impl {
 #endif
         if(!prompt) experts.add(i,h.input,ids,prob,h.residual,early?io.stream:nullptr,timing);
         else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr,timing);
+#ifdef FD3_PREFETCH_LAB
+        if(!prompt) routing::observe(i,ids);
+#endif
         if (trace) {
             using Ms=std::chrono::duration<double,std::milli>;
             double expert=Ms(Clock::now()-split).count();
