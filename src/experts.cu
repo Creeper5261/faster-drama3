@@ -41,8 +41,10 @@ __device__ float row_dot(const Byte* p, const float* x) {
         // A Q4_K block starts on a 16-byte boundary. Fetch both FP16
         // factors and the twelve packed scale bytes with one vector load.
         const int4 header = *reinterpret_cast<const int4*>(p);
-        const auto* factors = reinterpret_cast<const half2*>(&header);
-        const float2 dm = __half22float2(*factors);
+        half2 factors;
+        static_assert(sizeof(factors)==sizeof(header.x));
+        memcpy(&factors,&header.x,sizeof(factors));
+        const float2 dm = __half22float2(factors);
         float d = dm.x, m = dm.y;
         const Byte* s = reinterpret_cast<const Byte*>(&header) + 4;
         #pragma unroll
