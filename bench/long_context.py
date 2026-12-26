@@ -7,6 +7,7 @@ Use the same input at different reservations, then vary length within one
 reservation. Capture a separate run with --trace to diagnose route costs.
 """
 import argparse
+from array import array
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -14,6 +15,7 @@ from dataclasses import asdict
 from hashlib import sha256
 import json
 import subprocess
+import sys
 from math import ceil
 from pathlib import Path
 from threading import Barrier
@@ -87,6 +89,8 @@ def gpu_samples(index, directory, meta):
                 if proc.poll() is not None:
                     raise RuntimeError("GPU monitor failed to launch")
                 yield
+                if proc.poll() is not None:
+                    raise RuntimeError("GPU monitor stopped before the workload")
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -101,6 +105,25 @@ def gpu_samples(index, directory, meta):
     meta["board"] = dict(index=index, samples=len(samples), baseline_mib=baseline,
                          peak_mib=max(samples), delta_mib=max(samples)-baseline,
                          within_budget=max(samples)-baseline <= meta["budget"])
+
+
+def signal_check(pcm, finish, threshold_db=-50, max_quiet_s=2.):
+    """Flag a suspect quiet tail, without trimming or rescaling synthesis."""
+    samples = array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples or len(samples)%FRAME:
+        raise ValueError("missing or partial frame")
+    threshold = FRAME * 32768**2 * 10**(threshold_db/10)
+    quiet = 0
+    for end in range(len(samples), 0, -FRAME):
+        if sum(x*x for x in samples[end-FRAME:end]) > threshold:
+            break
+        quiet += 1
+    seconds = quiet*MS/1000
+    return dict(quiet_tail_s=seconds, threshold_db=threshold_db, max_quiet_s=max_quiet_s,
+                eligible=finish == "EOS" and seconds <= max_quiet_s and quiet*FRAME < len(samples))
 
 
 def synth(session, text, key, args, start_barrier=None):
@@ -131,10 +154,12 @@ def synth(session, text, key, args, start_barrier=None):
     row = dict(key=key, seed=args.seed, finish=finish.name, limit=limit, prompt=rows, text=text,
                sha256_pcm=sha256(pcm).hexdigest(), start_ms=start*1000, wall_ms=wall, packets=events)
     dump(stem.with_suffix(".json"), row)
+    row["signal"] = signal_check(pcm, finish.name)
     r = summarize(events, wall)
     row["metrics"] = r
     dump(stem.with_suffix(".json"), row)
-    print(key, finish.name, "audio_s", round(r["audio_s"], 2), "first_ms", round(r["first_ms"]),
+    print(key, finish.name, "quiet_s", round(row["signal"]["quiet_tail_s"], 3),
+          "audio_s", round(r["audio_s"], 2), "first_ms", round(r["first_ms"]),
           "ms/frame", round(r.get("span_ms", 0)/max(1, r.get("span_frames", 0)), 3), flush=True)
     return row
 
@@ -171,7 +196,12 @@ def run(args):
                     tasks = [pool.submit(synth, s, texts[i+j], f"u{i+j:03}", args, bar)
                              for j, s in enumerate((session, other))]
                     pair = [f.result() for f in tasks]
-                    pairs.append(dict(rates=overlap(*(absolute(r) for r in pair)),
+                    valid = all(r["signal"]["eligible"] for r in pair)
+                    try:
+                        both = overlap(*(absolute(r) for r in pair))
+                    except ValueError:
+                        both, valid = None, False
+                    pairs.append(dict(overlap=both, eligible=valid,
                                       finishes=[r["finish"] for r in pair]))
             dump(args.out/"pairs.json", pairs)
         else:
@@ -181,15 +211,17 @@ def run(args):
                 events = [(n, t-t0) for row in utterances for n, t in absolute(row)]
                 last = utterances[-1]
                 dump(args.out/"segments.json", dict(
+                    eligible=all(r["signal"]["eligible"] for r in utterances),
                     finishes=[r["finish"] for r in utterances], packets=events,
                     metrics=summarize(events, last["start_ms"]+last["wall_ms"]-t0)))
     try:
         import resource
-        import sys
         scale = 1 if sys.platform == "darwin" else 1024
         meta["max_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*scale
     except ImportError:
         pass
+    meta["signal_ok"] = (all(pair["eligible"] for pair in pairs) if args.mode == "dual"
+                         else all(r["signal"]["eligible"] for r in utterances))
     meta["completed"] = True
     dump(args.out/"manifest.json", meta)
 
