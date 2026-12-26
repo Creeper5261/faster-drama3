@@ -14,6 +14,14 @@ using namespace fd3::expert_quant;
 int project_cuda(const Byte*, const float*, float*, int);
 
 int main() {
+    // The old CPU-only expert path rounded these expf boundary cases
+    // differently from double exp followed by conversion to float.
+    if (fd3::expert_activation(0x1.a0170ep-3f,1.f)!=0x1.ca36aap-4f ||
+        fd3::expert_activation(-0x1.00d2fp+2f,1.f)!=-0x1.23eb8p-4f ||
+        fd3::expert_activation(-0x1.7974aep+2f,1.f)!=-0x1.089464p-6f) {
+        std::fputs("expert activation lost cold-path rounding\n",stderr);
+        return 1;
+    }
     constexpr int n=2048;
     std::mt19937 random(91);
     std::vector<Byte> weights(n*8*144);
