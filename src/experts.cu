@@ -102,6 +102,17 @@ __global__ void publish(const int* slots,const float4* src,float4* dst) {
     dst[j]=src[j];
 }
 
+// Issue one read per L2 sector. These loads affect cache residency only.
+__global__ void lookahead(const int* slots,const Byte* p) {
+    int misses=0;
+    #pragma unroll
+    for (int i=0;i<8;++i) misses+=slots[i]<0;
+    // A short CPU tail cannot pay for another full matrix read.
+    if (misses<4) return;
+    auto addr=reinterpret_cast<const volatile unsigned*>(p);
+    (void)addr[(blockIdx.x*256+threadIdx.x)*8];
+}
+
 struct Pinned {
     Byte* ptr = nullptr;
     Byte* mapped = nullptr;
@@ -398,7 +409,8 @@ Experts::Experts(Experts& source, ShareWeights tag) {
 }
 Experts::~Experts() = default;
 
-void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream) {
+void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream,
+                      const Byte* next,int bytes) {
     auto& h=*impl_;
     int* slots=h.routes.get()+40*256;
     float* mid=h.work.get();
@@ -408,6 +420,7 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
+    if (bytes>=8192) lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
 }
 
 void Experts::freeze_hot() { impl_->freeze(); }

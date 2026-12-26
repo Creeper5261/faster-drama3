@@ -67,7 +67,10 @@ FD3_API int fd3_cuda(fd3_model*, uint32_t cpu_layers, uint32_t slots,
 enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        FD3_SHORT_PACKETS=16,
        /* With 40 CPU layers, slots is the mean across the calibrated pool. */
-       FD3_ADAPTIVE_SLOTS=32 };
+       FD3_ADAPTIVE_SLOTS=32,
+       /* Warm the next dense projection in L2 during host expert work.
+          Requires a calibrated GPU subset with 40 CPU layers. */
+       FD3_L2_PREFETCH=64 };
 FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                        uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
 /* One call per utterance. Use the same handle for consecutive calls.

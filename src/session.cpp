@@ -224,15 +224,17 @@ struct Hybrid::State {
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
-    State(const Model& m,size_t n,int cpu,int slots,bool compact,bool adaptive,size_t bytes)
-        : group(std::make_shared<std::mutex>()), reservation(bytes), capacity(n), backbone(m,n,cpu,slots,adaptive), speech(m,0,{}, {},n,compact), dac(m) {}
+    State(const Model& m,size_t n,int cpu,int slots,bool compact,uint32_t flags,size_t bytes)
+        : group(std::make_shared<std::mutex>()), reservation(bytes), capacity(n),
+          backbone(m,n,cpu,slots,flags & FD3_ADAPTIVE_SLOTS,flags & FD3_L2_PREFETCH),
+          speech(m,0,{}, {},n,compact), dac(m) {}
     State(State& src, ShareWeights tag)
         : group(src.group), reservation(src.reservation), capacity(src.capacity), prefix(src.prefix),
           backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
-    if ((schedule & FD3_ADAPTIVE_SLOTS) && (prefix!=40 || !capacity))
-        throw std::invalid_argument("adaptive slots require 40 CPU layers and a positive slot budget");
+    if ((schedule & (FD3_ADAPTIVE_SLOTS|FD3_L2_PREFETCH)) && (prefix!=40 || !capacity))
+        throw std::invalid_argument("hot expert scheduling requires 40 CPU layers and a positive slot budget");
     if (prefix==40 && capacity && (schedule & FD3_CACHE_PREFIX) && !(schedule & FD3_BATCH_PREFILL))
         throw std::invalid_argument("hot expert prefix caching requires batch prefill");
     if (prefix<0 || prefix>40 || capacity<0 || capacity>256 ||
@@ -275,7 +277,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
-        state=std::make_unique<State>(model,n,cpu,slots,compact,flags & FD3_ADAPTIVE_SLOTS,fixed+bank);
+        state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank);
         if (trace) {
             size_t after;
             if (cudaMemGetInfo(&after,&total)==cudaSuccess)

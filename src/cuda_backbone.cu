@@ -319,11 +319,13 @@ struct Layer {
         down.run(tmp,y,s,count);
         shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,ready?nullptr:host->input);
     }
-    void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready,Experts& experts,int layer) const {
+    void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
+                 int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
         h.state=Device<float>(state_count);
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
         forward(h,s,host,d,scratch,cap,1,ready);
-        if(ready) experts.capture(layer,d->logits,d->input,s);
+        if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes.get() : nullptr,
+                                  next ? std::min(limit,next->cols*next->rows) : 0);
         cudaGraph_t g{};
         check(cudaStreamEndCapture(s,&g));
         auto result=cudaGraphInstantiate(&h.graph,g,0);
@@ -372,7 +374,7 @@ struct CudaBackbone::Impl {
     Experts experts;
     History history[40];
     Vec gain;
-    int cap, position=0;
+    int cap, position=0, lookahead=0;
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
     struct Phase {
@@ -381,25 +383,33 @@ struct CudaBackbone::Impl {
         Experts::Timing times;
     };
     struct Profile { Phase prefill[40], decode[40]; } profile;
-    Impl(const Model& m,int n,int prefix,int slots,bool adaptive)
+    Impl(const Model& m,int n,int prefix,int slots,bool adaptive,bool prefetch)
         : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))),
           layers(std::make_shared<Layers>()), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
-        for(int i=0;i<40;++i) {
-            (*layers)[i].init(m,i,n);
-            capture(i);
+        if (prefetch) {
+            int device=0, l2=0;
+            check(cudaGetDevice(&device));
+            check(cudaDeviceGetAttribute(&l2,cudaDevAttrL2CacheSize,device));
+            // Leave space for current-frame activations and asynchronous audio.
+            lookahead=3*(l2/4);
         }
+        for(int i=0;i<40;++i) (*layers)[i].init(m,i,n);
+        capture();
     }
     Impl(Impl& src, ShareWeights tag)
         : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
           prefix_state(src.prefix_state), saved(src.saved), layers(src.layers),
-          experts(src.experts,tag), gain(src.gain), cap(src.cap), capacity(src.capacity) {
-        for(int i=0;i<40;++i) capture(i);
+          experts(src.experts,tag), gain(src.gain), cap(src.cap), lookahead(src.lookahead), capacity(src.capacity) {
+        capture();
     }
-    void capture(int i) {
-        (*layers)[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
-                             cap,io.ready,experts,i);
+    void capture() {
+        for(int i=0;i<40;++i) {
+            const Matrix* next=i<39 ? &(*layers)[i+1].inputs : nullptr;
+            (*layers)[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
+                                 cap,io.ready,experts,i,next,lookahead);
+        }
     }
     static void route_top8(const float* p,int* selected,float* prob) {
         int ids[256];
@@ -503,8 +513,8 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     // Only the live KV cache is device-resident.
     return (size_t(1680)<<20)+sizeof(float)*(n*10*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
 }
-CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive)
-    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive)) { reset(nullptr); }
+CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch)
+    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch)) { reset(nullptr); }
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
