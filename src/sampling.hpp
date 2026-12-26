@@ -11,6 +11,7 @@ struct Sampling {
     int top_k = 30;
     float top_p = .7f;
     float epsilon = -1; // select the mode's default
+    Sampling resolved() const;
 };
 
 class Sampler {

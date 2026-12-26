@@ -5,14 +5,18 @@
 #include <stdexcept>
 
 namespace fd3 {
-Sampler::Sampler(uint32_t seed, Sampling opt) : rng_(seed), options_(opt) {
-    bool standard = opt.mode == Mode::standard;
-    if (opt.epsilon == -1) options_.epsilon = standard ? 0.f : .001f;
-    if (!std::isfinite(opt.temperature) || !std::isfinite(opt.top_p) ||
-        !(options_.epsilon >= 0 && options_.epsilon < 1) ||
-        (standard && (opt.top_k < 1 || options_.epsilon != 0)))
+Sampling Sampling::resolved() const {
+    auto opt = *this;
+    bool standard = mode == Mode::standard;
+    if (epsilon == -1) opt.epsilon = standard ? 0.f : .001f;
+    if (!std::isfinite(temperature) || !std::isfinite(top_p) ||
+        !(opt.epsilon >= 0 && opt.epsilon < 1) ||
+        (standard && (top_k < 1 || opt.epsilon != 0)))
         throw std::invalid_argument("invalid sampling parameters");
+    return opt;
 }
+
+Sampler::Sampler(uint32_t seed, Sampling opt) : rng_(seed), options_(opt.resolved()) {}
 
 // Match CPU exponential sampling's high-word-first MT stream and 53-bit uniforms.
 // Even masked ranks consume noise, so pruning cannot shift the next head's draws.

@@ -24,6 +24,8 @@
 namespace fd3 {
 namespace {
 void validate(const Request& r) {
+    // Reject malformed requests before mutating a shared decoder.
+    r.sampling.resolved();
     if (r.prompt.empty() || r.prompt.size()>8192 || !r.max_frames || r.max_frames>4096)
         throw std::invalid_argument("expected 1..8192 prompt rows and 1..4096 generated frames");
 }

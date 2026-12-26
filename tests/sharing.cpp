@@ -77,6 +77,9 @@ int main(int argc, char** argv) try {
     fd3_defaults(&oversized,sizeof oversized);
     Buffer unused{b.get()};
     require(fd3_speak(b.get(),"Test",&oversized,&Buffer::sink,&unused)==FD3_ERROR,"capacity");
+    single.epsilon=.1f;
+    require(fd3_speak(b.get(),"Test",&single,&Buffer::sink,&unused)==FD3_ERROR,"sampling");
+    require(unused.data.empty(),"no callback for invalid requests");
     auto other=std::async(std::launch::async,request,b.get(),1,false);
     const auto start=request(a.get(),0,true);
     require(start.size()<x.size() && std::equal(start.begin(),start.end(),x.begin()),"cancel");
