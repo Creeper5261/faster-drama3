@@ -34,6 +34,8 @@ class Pool:
         self._limit = _int("max_queue", max_queue)
         self._condition = Condition()
         self._waiting = []
+        self._registrations = []
+        self._registering = False
         self._order = itertools.count()
         self._voices = Voices()
         self._active = 0
@@ -131,9 +133,31 @@ class Pool:
     def voices(self):
         return self._voices.names()
 
+    @contextmanager
+    def _voice_lane(self, wait_s=0.0, cancelled=None):
+        if self._owner is None:
+            with self.reserve(wait_s, cancelled) as lane:
+                yield lane
+            return
+        # The model owner is a CPU handle. Fork it under the admission lock
+        # (also used by cache_stats), excluding the restore factory. The
+        # independent fork owns the weights even if the pool closes meanwhile.
+        with self._condition:
+            self._wait(self._registrations, wait_s, cancelled,
+                       lambda: not self._registering and self._phase != "restoring")
+            encoder = self._owner.fork()
+            self._registering = True
+        try:
+            with encoder as lane:
+                yield lane
+        finally:
+            with self._condition:
+                self._registering = False
+                self._condition.notify_all()
+
     def register_voice(self, name, wav, transcript, *, wait_s=0.0, cancelled=None):
         """Encode locally and atomically replace one name. A failed update keeps the old value."""
-        with self.reserve(wait_s, cancelled) as lane:
+        with self._voice_lane(wait_s, cancelled) as lane:
             return self._voices.register(lane, name, wav, transcript, cancelled)
 
     def delete_voice(self, name):
@@ -144,7 +168,7 @@ class Pool:
         root = Path(directory)
         if not root.is_dir():
             raise ValueError("Voice directory not found")
-        with self.reserve() as lane:
+        with self._voice_lane() as lane:
             for path in sorted(root.iterdir()):
                 if path.suffix.lower() != ".wav":
                     continue
@@ -201,30 +225,37 @@ class Pool:
         if cancelled and cancelled():
             raise ConnectionAbortedError("Client left before admission")
 
-    def _admit(self, wait_s, cancelled):
+    def _wait(self, queue, wait_s, cancelled, ready):
+        # Called with the condition held. Registration and generation use
+        # separate bounded queues but the same deadline and cancellation rules.
         if not math.isfinite(wait_s) or wait_s < 0 or wait_s > 3600:
             raise ValueError("Expected a queue timeout between 0 and 3600 seconds")
         deadline = monotonic() + wait_s
+        self._check(cancelled)
+        if not queue and ready():
+            return
+        if not wait_s or len(queue) >= self._limit:
+            raise Busy("No free lane or queue position")
+        ticket = (deadline, next(self._order))
+        heapq.heappush(queue, ticket)
+        try:
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise Busy("Queue deadline expired")
+                self._check(cancelled)
+                if queue[0] == ticket and ready():
+                    return
+                self._condition.wait(min(remaining, 0.1) if cancelled else remaining)
+        finally:
+            queue.remove(ticket)
+            heapq.heapify(queue)
+            self._condition.notify_all()
+
+    def _admit(self, wait_s, cancelled):
         with self._condition:
-            self._check(cancelled)
-            if self._waiting or (not self._idle and self._phase != "suspended"):
-                if not wait_s or len(self._waiting) >= self._limit:
-                    raise Busy("No free lane or queue position")
-                ticket = (deadline, next(self._order))
-                heapq.heappush(self._waiting, ticket)
-                try:
-                    while True:
-                        remaining = deadline - monotonic()
-                        if remaining <= 0:
-                            raise Busy("Queue deadline expired")
-                        self._check(cancelled)
-                        if self._waiting[0] == ticket and (self._idle or self._phase == "suspended"):
-                            break
-                        self._condition.wait(min(remaining, 0.1) if cancelled else remaining)
-                finally:
-                    self._waiting.remove(ticket)
-                    heapq.heapify(self._waiting)
-                    self._condition.notify_all()
+            self._wait(self._waiting, wait_s, cancelled,
+                       lambda: self._idle or self._phase == "suspended")
             self._active += 1
             if self._idle:
                 return self._idle.pop()

@@ -1,13 +1,14 @@
 """Model-independent admission, name snapshot and reference lifetime checks."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import sys
 from threading import Event
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from faster_drama3 import Error, Finish, Placement, Pool
+from faster_drama3 import Busy, Error, Finish, Placement, Pool
 
 
 class Lane:
@@ -78,6 +79,67 @@ class Voices(unittest.TestCase):
             self.assertEqual(self.read(voice="x"), (("b", 98),))
             self.assertEqual(lane.prompt, (("a", 97),))
         self.assertEqual(lane.prompt, ())
+
+    def test_register_while_speaking_and_suspended(self):
+        class Host:
+            _lib = None
+
+            def fork(self):
+                return closing(Lane())
+
+        pool = Pool([Lane()], 1)
+        pool._manage(Host(), lambda: [Lane()], 0)
+        self.addCleanup(pool.close)
+        pool.register_voice("x", b"a", "first")
+        with pool.reserve() as lane:
+            pool._voices.condition(lane, "x", (), None)
+            pool.register_voice("x", b"b", "second")
+            self.assertEqual(lane.prompt, (("first", 97),))
+        self.assertEqual(pool.state()["residency"]["phase"], "suspended")
+        pool.register_voice("y", b"a", "third")
+        self.assertEqual(pool.state()["residency"]["restores"], 0)
+        with pool.reserve() as lane:
+            pool._voices.condition(lane, "default", ["x", "y"], None)
+            self.assertEqual(lane.prompt, (("second", 98), ("third", 97)))
+        pool.close()
+        with self.assertRaises(Busy):
+            pool.register_voice("x", b"a", "first")
+
+    def test_cpu_registration_is_bounded_and_owns_its_fork(self):
+        entered, release = Event(), Event()
+        encoder = Lane()
+
+        def encode(data):
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError("Stalled encoder")
+            return Lane().encode_wav_bytes(data)
+
+        class Host:
+            _lib = None
+
+            def fork(self):
+                return closing(encoder)
+
+        encoder.encode_wav_bytes = encode
+        pool = Pool([Lane()], 1)
+        pool._manage(Host(), lambda: [Lane()], None)
+        self.addCleanup(pool.close)
+        with ThreadPoolExecutor(1) as worker:
+            writer = worker.submit(pool.register_voice, "x", b"a", "first")
+            self.assertTrue(entered.wait(2))
+            try:
+                with self.assertRaises(Busy):
+                    pool.register_voice("y", b"b", "second", wait_s=0.01)
+                with self.assertRaises(ConnectionAbortedError):
+                    pool.register_voice("y", b"b", "second", cancelled=lambda: True)
+                self.assertTrue(pool.suspend())
+                pool.close()
+                self.assertTrue(encoder.reusable)
+            finally:
+                release.set()
+            self.assertFalse(writer.result(timeout=2)["cached"])
+        self.assertFalse(encoder.reusable)
 
     def test_single_encoder_and_cancellation(self):
         p = self.pool
