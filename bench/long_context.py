@@ -108,7 +108,7 @@ def gpu_samples(index, directory, meta):
 
 
 def signal_check(pcm, finish, threshold_db=-50, max_quiet_s=2.):
-    """Flag a suspect quiet tail, without trimming or rescaling synthesis."""
+    """Report the longest quiet interval, including gaps before EOS."""
     samples = array("h")
     samples.frombytes(pcm)
     if sys.byteorder != "little":
@@ -116,14 +116,21 @@ def signal_check(pcm, finish, threshold_db=-50, max_quiet_s=2.):
     if not samples or len(samples)%FRAME:
         raise ValueError("missing or partial frame")
     threshold = FRAME * 32768**2 * 10**(threshold_db/10)
-    quiet = 0
-    for end in range(len(samples), 0, -FRAME):
-        if sum(x*x for x in samples[end-FRAME:end]) > threshold:
-            break
-        quiet += 1
-    seconds = quiet*MS/1000
-    return dict(quiet_tail_s=seconds, threshold_db=threshold_db, max_quiet_s=max_quiet_s,
-                eligible=finish == "EOS" and seconds <= max_quiet_s and quiet*FRAME < len(samples))
+    quiet = longest = begin = 0
+    for offset in range(0, len(samples), FRAME):
+        frame = samples[offset:offset+FRAME]
+        quiet = quiet+1 if sum(x*x for x in frame) <= threshold else 0
+        if quiet > longest:
+            longest = quiet
+            begin = offset//FRAME+1-longest
+    seconds = longest*MS/1000
+    return dict(quiet_tail_s=quiet*MS/1000, longest_quiet_s=seconds, quiet_begin_s=begin*MS/1000,
+                threshold_db=threshold_db, max_quiet_s=max_quiet_s,
+                eligible=finish == "EOS" and seconds <= max_quiet_s and longest*FRAME < len(samples))
+
+
+def playable(row):
+    return row["signal"]["eligible"] and row["metrics"].get("stall_ms") == 0
 
 
 def synth(session, text, key, args, start_barrier=None):
@@ -158,7 +165,7 @@ def synth(session, text, key, args, start_barrier=None):
     r = summarize(events, wall)
     row["metrics"] = r
     dump(stem.with_suffix(".json"), row)
-    print(key, finish.name, "quiet_s", round(row["signal"]["quiet_tail_s"], 3),
+    print(key, finish.name, "max_quiet_s", round(row["signal"]["longest_quiet_s"], 3),
           "audio_s", round(r["audio_s"], 2), "first_ms", round(r["first_ms"]),
           "ms/frame", round(r.get("span_ms", 0)/max(1, r.get("span_frames", 0)), 3), flush=True)
     return row
@@ -190,15 +197,18 @@ def run(args):
         if args.mode == "dual":
             other = stack.enter_context(session.fork())
             pairs = []
+            signals_ok = True
             with ThreadPoolExecutor(2) as pool:
                 for i in range(0, len(texts), 2):
                     bar = Barrier(2)
                     tasks = [pool.submit(synth, s, texts[i+j], f"u{i+j:03}", args, bar)
                              for j, s in enumerate((session, other))]
                     pair = [f.result() for f in tasks]
-                    valid = all(r["signal"]["eligible"] for r in pair)
+                    signals_ok &= all(r["signal"]["eligible"] for r in pair)
+                    valid = all(map(playable, pair))
                     try:
                         both = overlap(*(absolute(r) for r in pair))
+                        valid = valid and min(both["rates"]) >= 1
                     except ValueError:
                         both, valid = None, False
                     pairs.append(dict(overlap=both, eligible=valid,
@@ -210,18 +220,27 @@ def run(args):
                 t0 = utterances[0]["start_ms"]
                 events = [(n, t-t0) for row in utterances for n, t in absolute(row)]
                 last = utterances[-1]
+                combined = summarize(events, last["start_ms"]+last["wall_ms"]-t0)
+                continuous = (all(r["signal"]["eligible"] for r in utterances)
+                              and combined.get("stall_ms") == 0)
                 dump(args.out/"segments.json", dict(
-                    eligible=all(r["signal"]["eligible"] for r in utterances),
+                    eligible=continuous,
                     finishes=[r["finish"] for r in utterances], packets=events,
-                    metrics=summarize(events, last["start_ms"]+last["wall_ms"]-t0)))
+                    metrics=combined))
     try:
         import resource
         scale = 1 if sys.platform == "darwin" else 1024
         meta["max_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*scale
     except ImportError:
         pass
-    meta["signal_ok"] = (all(pair["eligible"] for pair in pairs) if args.mode == "dual"
-                         else all(r["signal"]["eligible"] for r in utterances))
+    meta["signal_ok"] = signals_ok if args.mode == "dual" else all(
+        r["signal"]["eligible"] for r in utterances)
+    if args.mode == "dual":
+        meta["playback_ok"] = all(pair["eligible"] for pair in pairs)
+    elif args.mode == "segmented":
+        meta["playback_ok"] = continuous
+    else:
+        meta["playback_ok"] = all(map(playable, utterances))
     meta["completed"] = True
     dump(args.out/"manifest.json", meta)
 

@@ -1,6 +1,6 @@
 import unittest
 
-from long_context import signal_check, summarize
+from long_context import playable, signal_check, summarize
 from stream_metrics import FRAME, MS
 
 
@@ -32,3 +32,16 @@ class Windows(unittest.TestCase):
         self.assertFalse(signal_check(silence, "EOS")["eligible"])
         self.assertFalse(signal_check(voiced+silence*44, "EOS")["eligible"])
         self.assertTrue(signal_check(voiced+silence*3, "EOS")["eligible"])
+
+    def test_interior_silence_and_playback_deadline(self):
+        voiced = b"\xff\x3f"*FRAME
+        silence = b"\x00\x00"*FRAME
+        check = signal_check(voiced+silence*44+voiced, "EOS")
+        self.assertEqual(check["quiet_tail_s"], 0)
+        self.assertAlmostEqual(check["quiet_begin_s"], MS/1000)
+        self.assertAlmostEqual(check["longest_quiet_s"], 44*MS/1000)
+        self.assertFalse(check["eligible"])
+        r = dict(metrics={"stall_ms": .1}, signal=signal_check(voiced, "EOS"))
+        self.assertFalse(playable(r))
+        r["metrics"]["stall_ms"] = 0
+        self.assertTrue(playable(r))
