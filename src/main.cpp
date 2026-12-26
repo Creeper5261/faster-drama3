@@ -1,4 +1,5 @@
 #include "fd3.h"
+#include "new_output.hpp"
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -52,12 +53,8 @@ struct Output {
         return std::chrono::duration<double>(Clock::now() - start).count();
     }
     void open() {
-        wav.open(path(file), std::ios::binary);
-        if (!wav) throw std::runtime_error("cannot open WAV output");
-        if (pcm_requested) {
-            raw.open(path(file+".pcm"), std::ios::binary);
-            if (!raw) throw std::runtime_error("cannot open PCM output");
-        }
+        fd3::create_output(wav,path(file),std::ios::binary);
+        if (pcm_requested) fd3::create_output(raw,path(file+".pcm"),std::ios::binary);
         header();
     }
 

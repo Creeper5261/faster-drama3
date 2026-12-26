@@ -1,4 +1,5 @@
 #include "fd3.h"
+#include "new_output.hpp"
 #ifdef FD3_CUDA
 #include "hybrid.hpp"
 #endif
@@ -124,9 +125,8 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     std::ofstream trace;
     if (opt->trace_path) {
         auto path = std::filesystem::path(reinterpret_cast<const char8_t*>(opt->trace_path));
-        if (std::filesystem::exists(path)) return failed("trace file already exists");
         trace.exceptions(std::ios::failbit | std::ios::badbit);
-        trace.open(path);
+        fd3::create_output(trace,path);
     }
     Threads threads;
     fd3::Sink output = [&](std::span<const int16_t> pcm) {
