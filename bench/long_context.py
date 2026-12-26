@@ -187,7 +187,7 @@ def run(args):
     with gpu_samples(args.gpu, args.out, meta), ExitStack() as stack:
         session = stack.enter_context(Session(args.model, preload=args.preload))
         plan = session.cuda(positions=args.positions, sessions=2 if args.mode == "dual" else 1,
-                            vram_mib=args.budget, compact_tower=True)
+                            vram_mib=args.budget, compact_tower=True, feedback=args.feedback)
         meta.update(plan=asdict(plan))
         dump(args.out/"manifest.json", meta)
         print(plan, flush=True)
@@ -255,6 +255,7 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=17)
     p.add_argument("--warmup", default="那时候考试也该结束了，正好是小长假。")
     p.add_argument("--mode", choices=["single", "dual", "segmented"], default="single")
+    p.add_argument("--feedback", type=int, default=0, help="experimental fd3_cuda_auto_ex mask")
     p.add_argument("--gpu", type=int, help="physical nvidia-smi index to sample at 40 ms")
     p.add_argument("--preload", action="store_true")
     p.add_argument("--trace", action="store_true")

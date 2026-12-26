@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "playback.hpp"
 #include "../include/fd3.h"
 #include "serial_worker.hpp"
 #include <optional>
@@ -99,6 +100,8 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
     std::vector<Codes> pending;
     using Packet=std::pair<std::vector<int16_t>,double>;
     std::future<Packet> decoding;
+    Playback playback;
+    size_t inflight=0;
     auto decode = [&](const std::vector<Codes>& rows) {
         auto before = elapsed();
         auto pcm = dac.decode(rows);
@@ -127,6 +130,10 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         auto& [data,seconds]=packet;
         if (trace) *trace << "dac_s " << seconds << '\n';
         if (trace) *trace << "pcm " << data.size() << ' ' << elapsed() << std::endl;
+        if (flags & FD3_PLAYBACK) {
+            playback.deliver(1000*elapsed(),data.size());
+            inflight=0;
+        }
         return sink(data);
     };
     auto drain = [&]{ return !decoding.valid() || deliver(decoding.get()); };
@@ -134,6 +141,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         if (!drain()) return false;
         if (pending.empty()) return true;
         if (overlap && (flags & FD3_ASYNC_DAC)) {
+            inflight=pending.size();
             decoding=audio->submit([decode,bind,rows=std::move(pending)] {
                 bind();
                 return decode(rows);
@@ -195,7 +203,13 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         // the player's buffer. Keep packet sizes deterministic on replay.
         if (flags & FD3_PACED_PACKETS) chunk=i<=8 ? 1 : i<=32 ? 2 : i<=80 ? 4 : 8;
         else if (flags & FD3_SHORT_PACKETS) chunk=i<=8 ? 1 : i<=16 ? 2 : chunk;
-        if ((i == 0 || pending.size() == chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?5:0))) return Finish::cancelled;
+        if (flags & FD3_PLAYBACK) {
+            double now=1000*elapsed();
+            chunk=playback.target(now,pending.size(),inflight);
+            if (trace) *trace<<"playback "<<i<<" credit_ms="<<playback.credit(now)
+                             <<" pending="<<pending.size()<<" inflight="<<inflight<<" target="<<chunk<<'\n';
+        }
+        if ((i == 0 || pending.size() >= chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?5:0))) return Finish::cancelled;
     }
     return emit(false) ? finish : Finish::cancelled;
 }
@@ -261,7 +275,7 @@ Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) 
         (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
-std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan) {
+std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan,uint32_t feedback) {
     size_t free;
     auto limit=headroom(free);
     if (plan.vram_mib) limit=std::min(limit,size_t(plan.vram_mib)*unit);
@@ -273,7 +287,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
                        Experts::budget(model,40,2)-first);
     if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
-    flags|=FD3_L2_PREFETCH;
+    flags|=FD3_L2_PREFETCH|feedback;
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     if (plan.sessions>1) flags|=FD3_PACED_PACKETS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);

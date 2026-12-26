@@ -105,6 +105,10 @@ typedef struct fd3_cuda_plan {
    changes automatically. Warm up once before forking. An engine with
    a fixed plan rejects requests exceeding its configured context. */
 FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
+/* Opt-in feedback controls. A zero mask selects the original plan.
+   Playback estimates a continuous clock with 200 ms of initial credit. */
+enum { FD3_PLAYBACK=256 };
+FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);
 
 /* One call per utterance. Use the same handle for consecutive calls.
    The caller owns options and context and must keep the handle alive. */

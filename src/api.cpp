@@ -131,14 +131,18 @@ uint32_t fd3_prompt_rows(const fd3_model* model, const char* text) try {
 } catch(const std::exception& e) { failed(e.what()); return 0; }
   catch(...) { failed("tokenization failed"); return 0; }
 
-int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) try {
+int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) {
+    return fd3_cuda_auto_ex(model, plan, 0);
+}
+int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) try {
+    if (feedback & ~uint32_t(FD3_PLAYBACK)) return failed("unknown feedback flag");
     if (!model || !plan || plan->size!=sizeof(*plan) || plan->tower>1 ||
         !plan->positions || plan->positions>12288 || !plan->sessions)
         return failed("invalid automatic CUDA plan");
 #ifdef FD3_CUDA
     Operation use(*model);
     if (model->hybrid) return failed("automatic placement requires a fresh session");
-    model->hybrid=fd3::Hybrid::automatic(model->resources->weights,*plan);
+    model->hybrid=fd3::Hybrid::automatic(model->resources->weights,*plan,feedback);
     error_text[0]=0;
     return FD3_OK;
 #else

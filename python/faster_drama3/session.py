@@ -129,7 +129,7 @@ class Session:
             return n
 
     def cuda(self, *, positions: int, sessions: int = 1, vram_mib: int = 0,
-             compact_tower: bool = False) -> Placement:
+             compact_tower: bool = False, feedback: int = 0) -> Placement:
         """Reserve positions for the prompt and generation combined."""
         if type(compact_tower) is not bool:
             raise ValueError("compact_tower must be boolean")
@@ -137,7 +137,14 @@ class Session:
                            _int("sessions", sessions, 1), _int("vram_mib", vram_mib),
                            int(compact_tower))
         with self._operation() as handle:
-            if self._lib.fd3_cuda_auto(handle, c.byref(plan)):
+            _int("feedback", feedback)
+            if feedback:
+                if not hasattr(self._lib, "fd3_cuda_auto_ex"):
+                    raise native.Error("Library does not support feedback scheduling")
+                ret = self._lib.fd3_cuda_auto_ex(handle, c.byref(plan), feedback)
+            else:
+                ret = self._lib.fd3_cuda_auto(handle, c.byref(plan))
+            if ret:
                 raise native.error(self._lib)
             self.placement = Placement(plan.positions, sessions, vram_mib, compact_tower,
                                        plan.slots, plan.scheduling, plan.free_mib,
