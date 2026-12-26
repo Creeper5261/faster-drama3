@@ -5,10 +5,13 @@ from dataclasses import asdict
 import heapq
 import itertools
 import math
+from pathlib import Path
 from threading import Condition
 from time import monotonic
 
+from ._native import Error
 from .session import Session, _int
+from .voices import Voices, voice_id
 
 
 class Busy(RuntimeError):
@@ -32,12 +35,65 @@ class Pool:
         self._condition = Condition()
         self._waiting = []
         self._order = itertools.count()
+        self._voices = Voices()
 
     def state(self):
         with self._condition:
             return dict(active=self.capacity-len(self._idle)-self._retired,
                         retired=self._retired, closed=self._closed, waiting=len(self._waiting),
-                        max_queue=self._limit, placement=asdict(self.placement))
+                        max_queue=self._limit, placement=asdict(self.placement),
+                        voices=self._voices.stats())
+
+    def voices(self):
+        return self._voices.names()
+
+    def register_voice(self, name, wav, transcript, *, wait_s=0.0, cancelled=None):
+        """Encode locally and atomically replace one name. A failed update keeps the old value."""
+        with self.reserve(wait_s, cancelled) as lane:
+            return self._voices.register(lane, name, wav, transcript, cancelled)
+
+    def delete_voice(self, name):
+        return self._voices.remove(name)
+
+    def load_voices(self, directory):
+        """Load operator-selected WAV files with same-stem UTF-8 transcripts."""
+        root = Path(directory)
+        if not root.is_dir():
+            raise ValueError("Voice directory not found")
+        for path in sorted(root.iterdir()):
+            if path.suffix.lower() != ".wav":
+                continue
+            name = voice_id(path.stem)
+            transcript = path.with_suffix(".txt")
+            if (not transcript.is_file() or transcript.stat().st_size > 32768
+                    or path.stat().st_size > 16 << 20):
+                raise ValueError(f"Invalid, missing or oversized voice files for {name}")
+            self.register_voice(name, path.read_bytes(), transcript.read_text(encoding="utf-8-sig").strip())
+
+    def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
+              cancelled=None, **settings):
+        """Reserve, condition and synthesize with one decoder, then drop the binding."""
+        with self.reserve(wait_s, cancelled) as lane:
+            self._voices.condition(lane, voice, references, cancelled)
+            try:
+                spare = lane.placement.positions - lane.prompt_rows(text)
+            except Error as exc:
+                raise ValueError("Invalid prompt") from exc
+            if spare < 1:
+                raise ValueError("No generation positions left after the prompt")
+            limit = settings.get("max_frames")
+            if limit is None:
+                limit = min(4096, spare)
+            settings["max_frames"] = _int("max_frames", limit, 1, min(4096, spare))
+
+            def receive(data):
+                if cancelled and cancelled():
+                    return False
+                return sink(data)
+
+            if cancelled and cancelled():
+                raise ConnectionAbortedError("Client left before generation")
+            return lane.speak(text, receive, **settings)
 
     def close(self):
         """Stop admitting requests. Borrowers keep their lane until they return it."""
@@ -105,11 +161,13 @@ class Pool:
 
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
-              max_queue=0, library=None, preload=False, warmup="Can we take a short break?"):
+              max_queue=0, library=None, preload=False, cache_mib=512, warmup="Can we take a short break?"):
     """Prepare, calibrate and share the model before accepting requests."""
     _int("max_queue", max_queue)
     with ExitStack() as stack:
         first = stack.enter_context(Session(model, library=library, preload=preload))
+        if hasattr(first._lib, "fd3_prefix_cache_reset") or cache_mib != 512:
+            first.reset_cache(cache_mib)
         rows = first.prompt_rows(warmup)
         plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
                           compact_tower=compact_tower)
