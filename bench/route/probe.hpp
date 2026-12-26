@@ -9,4 +9,5 @@ void prepare(int layer, ExpertTeam& team, const unsigned char* const* weights,
              const int* slots, bool frozen);
 void observe(int layer, const int* ids);
 void record(const Codes& codes);
+void counters(double ready,double top,double moe,double host,double join);
 }

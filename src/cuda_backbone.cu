@@ -569,6 +569,10 @@ struct CudaBackbone::Impl {
             stat.router_ready_ms+=Ms(routed-start).count();
             stat.top8_ms+=Ms(split-routed).count();
             stat.moe_ms+=expert;
+#ifdef FD3_PREFETCH_LAB
+            if(!prompt) routing::counters(stat.router_ready_ms,stat.top8_ms,stat.moe_ms,
+                                         stat.times.host_ms,stat.times.join_ms);
+#endif
         }
         if(trace) for(int k=0;k<count;++k) {
 #ifdef FD3_NUMERIC_TRACE

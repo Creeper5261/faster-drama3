@@ -22,8 +22,16 @@ struct Policy {
     Method method=fixed;
     unsigned budget=0;
     bool read=false;
+    int shift=-1;
     explicit Policy(const std::string& spec) : name(spec) {
         if(name=="off") return;
+        if(name.size()==6 && name.starts_with("cross") && name[5]>='0' && name[5]<='3') {
+            shift=name[5]-'0';
+            method=markov;
+            budget=4;
+            read=true;
+            return;
+        }
         read=!name.starts_with("dry-");
         for(int m=0;m<methods;++m) for(unsigned k:{1u,2u,4u}) {
             if(name==(read?"":"dry-")+std::string(names[m])+std::to_string(k)) {
@@ -40,6 +48,13 @@ struct Sample {
     std::array<uint8_t,4> guesses;
 };
 static_assert(sizeof(Sample)==12);
+// Each set of four runs observes all four treatments on every frame.
+// Triangular offsets cycle 0,1,3,2,2,3,1,0. Across the four shifts,
+// every preceding/current arm pair occurs once per four transitions.
+// This also balances residual thread activity after a read-heavy frame.
+// Only current and past predictions are used. The delayed arm is a
+// same-traffic control and falls back to static during its initial window.
+constexpr int delay=17;
 struct Trial {
     Policy spec;
     const Pool& hot;
@@ -48,6 +63,12 @@ struct Trial {
     std::vector<Codes> frames;
     std::vector<Sample> rows;
     bool mismatch=false;
+    std::array<Pick,delay*40> history{};
+    std::vector<std::array<double,8>> detail;
+    unsigned arm=0;
+    Pick selected{};
+    double read_us=0;
+    Trial(Policy s,const Pool& p) : spec(std::move(s)),hot(p) {}
 };
 thread_local Trial* active=nullptr;
 
@@ -60,8 +81,19 @@ void prepare(int layer,ExpertTeam& team,const unsigned char* const* weights,
         for(int id=0;id<256;++id) t.mismatch|=bool(t.hot[layer][id])!=(slots[id]>=0);
     }
     t.pending=t.learner->predict(layer,t.spec.method);
-    const Pick& p=t.pending.pick[t.spec.method];
-    if(t.spec.read && !t.mismatch) warm(team,weights,p.ids.data(),int(p.count));
+    t.selected=t.pending.pick[t.spec.method];
+    bool read=t.spec.read;
+    if(t.spec.shift>=0) {
+        unsigned frame=unsigned(t.rows.size()/40);
+        t.arm=(frame*(frame+1)/2+t.spec.shift)%4;
+        auto& past=t.history[t.rows.size()%t.history.size()];
+        if(t.arm==0) read=false;
+        if(t.arm==1 || t.arm==2) t.selected=t.arm==2 && past.count ? past:t.pending.pick[fixed];
+        past=t.pending.pick[markov];
+    }
+    auto start=t.spec.shift>=0 ? Clock::now() : Clock::time_point{};
+    if(read && !t.mismatch) warm(team,weights,t.selected.ids.data(),int(t.selected.count));
+    if(t.spec.shift>=0) t.read_us=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
 }
 
 void observe(int layer,const int* ids) {
@@ -70,8 +102,15 @@ void observe(int layer,const int* ids) {
     Sample& s=t.rows.emplace_back();
     std::copy_n(ids,8,s.actual.begin());
     if(!t.learner) return;
-    s.guesses=t.pending.pick[t.spec.method].ids;
+    s.guesses=t.selected.ids;
     t.learner->observe(layer,s.actual,t.pending,t.spec.method);
+}
+
+void counters(double ready,double top,double moe,double host,double join) {
+    if(!active || active->spec.shift<0) return;
+    auto& t=*active;
+    t.detail.push_back({double(t.arm),t.read_us,ready,top,moe,host,join,
+                        double(t.pending.support)});
 }
 
 void record(const Codes& codes) {
@@ -108,7 +147,11 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
          const Pool& hot,const Predictor& snapshot,Policy spec,bool tracing) {
     if(!fs::create_directory(dest)) throw std::runtime_error("duplicate run");
     const auto& request=item.request;
-    Trial trial{spec,hot,{}, {}, {}, {}};
+    Trial trial(spec,hot);
+    if(spec.shift>=0) {
+        if(!tracing) throw std::invalid_argument("crossover requires diagnostic mode");
+        trial.detail.reserve(40*request.max_frames);
+    }
     trial.frames.reserve(request.max_frames);
     trial.rows.reserve(40*request.max_frames);
     std::vector<int16_t> pcm;
@@ -148,6 +191,13 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
     auto rows=output(dest/"rows.bin");
     rows.write(reinterpret_cast<const char*>(trial.rows.data()),std::streamsize(trial.rows.size()*sizeof(Sample)));
     rows.close();
+    if(spec.shift>=0) {
+        if(trial.detail.size()!=trial.rows.size()) throw std::runtime_error("incomplete counters");
+        auto counters=output(dest/"counters.f64");
+        counters.write(reinterpret_cast<const char*>(trial.detail.data()),
+                       std::streamsize(trial.detail.size()*sizeof(trial.detail[0])));
+        counters.close();
+    }
     auto meta=output(dest/"events.tsv");
     meta<<"run\t"<<engine.slots<<"\t-1\t0\t"<<int(finish)<<'\t'<<wall<<'\n';
     for(auto [count,t]:packets) meta<<"pcm\t"<<count<<'\t'<<t<<'\n';

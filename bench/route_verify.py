@@ -1,0 +1,156 @@
+"""Reconcile free-running lab requests with independent before-run artifacts."""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+
+import numpy as np
+
+from pair_score import fixed, inspect
+from route_cost import METHODS
+from stream_metrics import rollup
+
+
+def verify(path, row, data, runs, reference, tracing):
+    spec, budget, enabled, setup = (path/"policy.tsv").read_text().split()
+    k = int(budget)
+    if enabled not in ("0", "1") or bool(int(enabled)) != (spec != "off" and not spec.startswith("dry-")):
+        raise ValueError("incorrect read switch")
+    group, index = row["name"].rsplit("-", 1)
+    original = reference/group/f"r0-q{index}-p-1"
+    timing, result, _ = inspect(path, int(index), -1, 0, tracing)
+    if (fixed(original/"frames.fixed") != result[:4] or result[-1] != (original/"audio.pcm").read_bytes()
+            or timing["end"] != "eos" or row["pcm"] != timing["pcm_sha256"]):
+        raise ValueError(f"request, codes, EOS or PCM changed: {path}")
+    actual = np.fromfile(path/"rows.bin", np.uint8).reshape(-1, 12)
+    golden = np.fromfile(data/(row["name"]+".bin"), np.uint8).reshape(-1, 8)
+    if not np.array_equal(golden, actual[:, :8]) or len(actual) != 40*row["frames"]:
+        raise ValueError("actual router changed")
+    hits, read_count, read_hits = 0, 0, 0
+    if spec.startswith("cross"):
+        if not tracing or k != 4 or spec not in ("cross0", "cross1", "cross2", "cross3"):
+            raise ValueError("invalid crossover")
+        head = runs/f"p{timing['slots']}-k4-0"
+        offline = np.fromfile(head/(row["name"]+".picks"), np.uint8).reshape(-1, 30)
+        expected = offline[:, 16:20].copy()
+        detail = np.fromfile(path/"counters.f64", "<f8").reshape(-1, 8)
+        f = np.arange(len(golden))//40
+        arm = (f*(f+1)//2+int(spec[-1])) % 4
+        if not np.array_equal(arm, detail[:, 0]) or not np.isfinite(detail).all():
+            raise ValueError("wrong frame treatment")
+        static = (arm == 1) | ((arm == 2) & (f < 17))
+        late = (arm == 2) & (f >= 17)
+        expected[static] = offline[static, :4]
+        expected[late] = offline[np.flatnonzero(late)-17*40, 16:20]
+        if not np.array_equal(actual[:, 8:], expected) or not np.array_equal(detail[:, 7], offline[:, 28]):
+            raise ValueError("counterfactual guesses or support changed")
+        correct = (expected[:, :, None] == golden[:, None, :]).any(2)
+        hits = int(correct.sum())
+        read_count = k*int((arm != 0).sum())
+        read_hits = int(correct[arm != 0].sum())
+    elif k:
+        method = spec.removeprefix("dry-")
+        if method[-1] != str(k) or k not in (1, 2, 4):
+            raise ValueError("bad budget")
+        col = METHODS.index(method[:-1])*4
+        head = runs/f"p{timing['slots']}-k{k}-0"
+        expected = np.fromfile(head/(row["name"]+".picks"), np.uint8).reshape(-1, 30)
+        picks = actual[:, 8:8+k]
+        if not np.array_equal(picks, expected[:, col:col+k]):
+            raise ValueError(f"runtime picks changed: {path}")
+        hits = int((picks[:, :, None] == golden[:, None, :]).any(2).sum())
+        if int(enabled):
+            read_count, read_hits = k*len(actual), hits
+    elif spec != "off" or actual[:, 8:].any():
+        raise ValueError("invalid negative control")
+    return dict(**timing, source=row["name"], policy=spec, setup_ms=float(setup),
+                read=bool(int(enabled)), route_hits=hits, predictions=k*len(actual),
+                reads=read_count, read_hits=read_hits)
+
+
+def score(root, data, runs, reference, inputs, policies, rounds):
+    if (root/"done").read_text().strip() != "ok":
+        raise ValueError("missing completion sentinel")
+    records = {x["name"]: x for x in json.loads((data/"manifest.json").read_text())}
+    if rounds < 0 or not inputs or not policies:
+        raise ValueError("invalid experiment")
+    if any(records[i]["split"] == "train" for i in inputs):
+        raise ValueError("training prompt in measured set")
+    if len(set(inputs)) != len(inputs) or len(set(policies)) != len(policies):
+        raise ValueError("duplicate request or policy")
+    warm = verify(root/"warm", records["corpus-0"], data, runs, reference, False)
+    if warm["policy"] != "off":
+        raise ValueError("incorrect warm-up")
+    results = []
+    for r in range(max(1, rounds)):
+        for q, name in enumerate(inputs):
+            for m in policies:
+                trial = root/f"r{r}-q{q}-{m}"
+                v = verify(trial, records[name], data, runs, reference, not rounds)
+                if v["policy"] != m or v["slots"] != warm["slots"]:
+                    raise ValueError("wrong policy or slot count")
+                results.append(dict(**v, repeat=r))
+    if {x["name"] for x in results} != {p.name for p in root.glob("r*-q*-*")}:
+        raise ValueError("unexpected measurements")
+    summary = {}
+    for m in policies:
+        rows = [r for r in results if r["policy"] == m]
+        summary[m] = dict(**rollup(rows), frames=sum(r["frames"] for r in rows),
+                          setup_ms=median(r["setup_ms"] for r in rows),
+                          reads=sum(r["reads"] for r in rows),
+                          read_hits=sum(r["read_hits"] for r in rows),
+                          hits=sum(r["route_hits"] for r in rows),
+                          predictions=sum(r["predictions"] for r in rows))
+    return dict(timed=bool(rounds), warm=warm, requests=results, summary=summary)
+
+
+def crossover(root, source, q):
+    """Compare the same decode position under all four treatments.
+
+    Time counters are cumulative per layer. Difference across frames before
+    grouping. The first 17 frames lack a matched lagged prediction.
+    """
+    # ready includes graph launch, lookup, reads and uncovered event wait.
+    # moe includes host, exposed join, merge and predictor update.
+    shape = (-1, 40)
+    columns = ("precision", "read", "ready", "top8", "moe", "host", "join", "layer")
+    names = ("dry", "static", "lagged", "markov")
+    stack, assigned = [], []
+    for j in range(4):
+        folder = root/f"r0-q{q}-cross{j}"
+        x = np.fromfile(folder/"counters.f64", "<f8").reshape(*shape, 8)
+        p = np.fromfile(folder/"rows.bin", np.uint8).reshape(*shape, 12)
+        matched = (p[:, :, 8:, None] == p[:, :, None, :8]).any(-1).mean(-1)
+        times = np.diff(x[:, :, 2:7], axis=0, prepend=np.zeros((1, 40, 5)))*1000
+        if np.min(times) < -1e-5 or len(times) <= 17:
+            raise ValueError("invalid cumulative layer timing")
+        values = np.concatenate([matched[..., None], x[:, :, 1:2], times,
+                                 times[:, :, :3].sum(-1, keepdims=True)], axis=-1)
+        stack.append(values[17:])
+        assigned.append(x[17:, :, 0])
+    a = np.array(assigned)
+    if not (np.sort(a, axis=0) == np.arange(4)[:, None, None]).all():
+        raise ValueError("missing arm")
+    history = a[:, :, 0].astype(int)
+    transitions = np.bincount((4*history[:, :-1]+history[:, 1:]).ravel(), minlength=16)
+    if np.ptp(transitions) > 1:
+        raise ValueError("unbalanced preceding treatment")
+    ordered = np.take_along_axis(np.array(stack), np.argsort(a, axis=0)[..., None], axis=0)
+    return dict(source=source, frames=len(ordered[0]), transitions=transitions.reshape(4, 4).tolist(), arms={
+        method: {k: float(arr[:, :, j].mean()) for j, k in enumerate(columns)}
+        for method, arr in zip(names, ordered)
+    }, frame_ms={method: list(arr[:, :, -1].sum(1)/1000) for method, arr in zip(names, ordered)})
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for key in ("root", "data", "runs", "reference"):
+        p.add_argument(key, type=Path)
+    p.add_argument("rounds", type=int)
+    p.add_argument("policies", type=lambda v: v.split(","))
+    p.add_argument("inputs", nargs="+")
+    args = p.parse_args()
+    result = score(**vars(args))
+    if any(name.startswith("cross") for name in args.policies):
+        result["crossover"] = [crossover(args.root, source, i) for i, source in enumerate(args.inputs)]
+    print(json.dumps(result, indent=2))
