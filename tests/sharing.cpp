@@ -70,10 +70,13 @@ int main(int argc, char** argv) try {
     require(fd3_speak(a.get(),"We stopped for a moment.",&single,&Buffer::sink,&brief)==FD3_LIMIT &&
             brief.data.size()==2048,"one-frame request");
     require(!fd3_fork(a.get()) && *fd3_error(),"no feedback before second frame");
-    request(a.get(),0);
+    [[maybe_unused]] const auto uncalibrated=request(a.get(),0);
     Model b(fd3_fork(a.get()),fd3_close);
     require(bool(b),"fork");
     const auto x=request(a.get(),0), y=request(a.get(),1);
+#ifdef FD3_TEST_UNIFORM_EXPERTS
+    require(x==uncalibrated,"calibration changed same-seed replay");
+#endif
     require(x!=y,"reference collision");
     fd3_options oversized{};
     fd3_defaults(&oversized,sizeof oversized);
@@ -103,6 +106,9 @@ int main(int argc, char** argv) try {
     request(c.get(),1);
     require(fd3_cuda_ex(c.get(),40,0,0,1,flags&~FD3_ADAPTIVE_SLOTS)==FD3_OK,"no slots");
     auto cold=request(c.get(),0);
+#ifdef FD3_TEST_UNIFORM_EXPERTS
+    require(cold==x,"expert residency changed same-seed replay");
+#endif
     Model d(fd3_fork(c.get()),fd3_close);
     require(d && request(d.get(),0)==cold,"shared model without hot experts");
     c.reset();
