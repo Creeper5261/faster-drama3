@@ -10,6 +10,7 @@ class CudaSpeech {
 public:
     CudaSpeech(const Model&, uint32_t seed, Sampling = {}, std::span<const int> prompt = {},
                size_t positions = 12288, bool compact = false);
+    CudaSpeech(CudaSpeech& source, ShareWeights);
     ~CudaSpeech();
     static size_t budget(const Model&, size_t positions, bool compact = false);
     void reset(uint32_t, Sampling, std::span<const int>);

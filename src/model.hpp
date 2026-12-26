@@ -11,6 +11,8 @@
 #include <vector>
 
 namespace fd3 {
+// Request an independent execution context over the same immutable weights.
+struct ShareWeights {};
 using Vec = std::vector<float>;
 using Codes = std::array<int, 10>;
 struct Tensor {

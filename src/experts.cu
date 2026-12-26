@@ -159,7 +159,7 @@ struct Experts::Impl {
     double freeze_ms=0;
     int uploaded=0;
     Bank banks[40];
-    gpu::Device<Byte> cache;
+    std::shared_ptr<gpu::Device<Byte>> cache;
     gpu::Device<int> routes;
     gpu::Device<float> work;
     Pinned stage;
@@ -167,7 +167,7 @@ struct Experts::Impl {
 
     Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots) :
         cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0), adaptive(dynamic_slots),
-        cache((hot ? 40 : 40-cpu)*capacity*stride),
+        cache(std::make_shared<gpu::Device<Byte>>((hot ? 40 : 40-cpu)*capacity*stride)),
         routes(hot ? 40*256+8 : 0),
         work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0) {
         for (int i=0; i<40; ++i) {
@@ -183,6 +183,25 @@ struct Experts::Impl {
             check(cudaStreamSynchronize(nullptr));
         }
         if (capacity) check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+    }
+    Impl(const Impl& src, ShareWeights)
+        : cpu(src.cpu), capacity(src.capacity), hot(src.hot), adaptive(src.adaptive),
+          frozen(src.frozen), offsets(src.offsets), cache(src.cache),
+          routes(hot ? 40*256+8 : 0), work(hot ? prompt_work : 0),
+          stage(hot ? prompt_work*sizeof(float) : 0) {
+        for (int i=0;i<40;++i) {
+            auto& b=banks[i];
+            const auto& from=src.banks[i];
+            std::copy_n(from.weights,3,b.weights);
+            std::copy_n(from.slot,256,b.slot);
+            std::copy_n(from.resident,256,b.resident);
+        }
+        if (hot) {
+            // The trailing eight rank slots are scratch, private to this stream.
+            check(cudaMemcpy(routes.get(),src.routes.get(),40*256*sizeof(int),cudaMemcpyDeviceToDevice));
+            check(cudaStreamSynchronize(nullptr));
+            check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+        }
     }
     ~Impl() {
         if (stream) {
@@ -211,7 +230,7 @@ struct Experts::Impl {
             for (int k=0; k<count; ++k) {
                 int id=b.resident[k];
                 b.slot[id]=k;
-                Byte* dest=cache.get()+size_t(offsets[layer]+k)*stride;
+                Byte* dest=cache->get()+size_t(offsets[layer]+k)*stride;
                 for (int p=0; p<3; ++p)
                     check(cudaMemcpyAsync(dest+p*projection,b.weights[p]+id*projection,
                                           projection,cudaMemcpyHostToDevice,stream));
@@ -257,7 +276,7 @@ struct Experts::Impl {
         float* mid=reinterpret_cast<float*>(routes+count);
         float* device_out=mid+512*count;
         float* results=reinterpret_cast<float*>(pairs+count);
-        const Byte* bank=cache.get()+size_t(offsets[layer])*stride;
+        const Byte* bank=cache->get()+size_t(offsets[layer])*stride;
         check(cudaMemcpyAsync(routes,pairs,sizeof(Pair)*count,cudaMemcpyHostToDevice,stream));
         gated<<<dim3(128,count),128,0,stream>>>(bank,routes,device_inputs,mid);
         down<<<dim3(512,count),128,0,stream>>>(bank,routes,mid,device_out);
@@ -310,7 +329,7 @@ struct Experts::Impl {
 
     void execute(int layer, const float* input, const int* ids, const float* probs, float* residual) {
         Bank& b = banks[layer];
-        Byte* bank = cache.get() + size_t(layer-cpu)*capacity*stride;
+        Byte* bank = cache->get() + size_t(layer-cpu)*capacity*stride;
         float* x = work.get();
         float* mid = x+2048;
         float* y = mid+8*512;
@@ -369,6 +388,14 @@ Experts::Experts(const Model& model, int cpu_layers, int slots, bool adaptive) {
     if (bytes) require_host_memory(bytes,"CPU expert repack");
     impl_=std::make_unique<Impl>(model,cpu_layers,slots,adaptive);
 }
+Experts::Experts(Experts& source, ShareWeights tag) {
+    auto& src=*source.impl_;
+    if (src.cpu!=40 || FD3_HOST_Q3_PERCENT)
+        throw std::invalid_argument("shared sessions require a static Q4_K bank");
+    src.freeze();
+    if (src.hot && !src.frozen) throw std::logic_error("warm up before sharing experts");
+    impl_=std::make_unique<Impl>(src,tag);
+}
 Experts::~Experts() = default;
 
 void Experts::capture(int layer,const float* logits,const float* input,cudaStream_t stream) {
@@ -377,8 +404,8 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     float* mid=h.work.get();
     float* out=mid+8*512;
     gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
-    gated<<<dim3(128,8),128,0,stream>>>(h.cache.get(),slots,input,mid);
-    down<<<dim3(512,8),128,0,stream>>>(h.cache.get(),slots,mid,out);
+    gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),slots,input,mid);
+    down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
 }

@@ -286,10 +286,17 @@ struct CudaSpeech::Impl {
     size_t limit, pos = 0;
     Stream stream;
     Staging staging;
-    Device<half> weights;
-    Device<char4> packed_weights;
-    Device<float> group_scales;
-    Device<float> semantic{semantic_count}, factors{layers * scales}, work{workspace};
+    struct Parameters {
+        Device<half> weights;
+        Device<char4> packed_weights;
+        Device<float> group_scales;
+        Device<float> semantic{semantic_count}, factors{layers * scales};
+        explicit Parameters(bool compact)
+            : weights(heads_count + (compact ? 0 : inner)), packed_weights(compact ? inner / 4 : 0),
+              group_scales(compact ? inner / 128 : 0) {}
+    };
+    std::shared_ptr<Parameters> params;
+    Device<float> work{workspace};
     Device<float> kv, scores;
     std::array<Layer, layers> layer{};
     Sampler sampler;
@@ -299,8 +306,7 @@ struct CudaSpeech::Impl {
     Impl(const Model& m, size_t positions, bool compact)
         : tokens(tensor(m, "model.language_model.embed_tokens", {252288, width})),
           books(tensor(m, "audio_decoder.codebook_embeddings", {10 * vocab, width})),
-          limit(capacity(positions)), weights(heads_count + (compact ? 0 : inner)),
-          packed_weights(compact ? inner / 4 : 0), group_scales(compact ? inner / 128 : 0),
+          limit(capacity(positions)), params(std::make_shared<Parameters>(compact)),
           kv(layers * kv_stride * limit), scores(heads * score_capacity),
           sampler(0, {}) {
         const auto& lm = tensor(m, "lm_head", {252288, width});
@@ -309,15 +315,15 @@ struct CudaSpeech::Impl {
             Vec r = lm.row(i ? voice + i - 1 : eos);
             std::copy(r.begin(), r.end(), rows.begin() + i * width);
         }
-        check(cudaMemcpy(semantic.get(), rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(params->semantic.get(), rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice));
 
-        half* next = weights.get();
+        half* next = params->weights.get();
         Device<half> scratch(compact ? pack_chunk : 0);
         size_t cursor = 0;
         for (int i = 0; i < layers; ++i) {
             auto& l = layer[i];
             l.cache = kv.get() + i * limit * kv_stride;
-            l.scale = factors.get() + i * scales;
+            l.scale = params->factors.get() + i * scales;
             bool common = i < shared;
             std::string base = common ? "audio_decoder_mtp_shared.layers." : "audio_decoder_mtp.layers.";
             base += std::to_string(common ? i : i - shared) + ".";
@@ -325,8 +331,8 @@ struct CudaSpeech::Impl {
                 const auto& t = tensor(m, key, {n, k});
                 if (t.type != 1) throw std::runtime_error("CUDA tower requires FP16 projection: " + key);
                 if (compact && !head) {
-                    auto* data = packed_weights.get() + cursor / 4;
-                    auto* step = group_scales.get() + cursor / 128;
+                    auto* data = params->packed_weights.get() + cursor / 4;
+                    auto* step = params->group_scales.get() + cursor / 128;
                     cursor += n * k;
                     for (size_t j = 0; j < n * k; j += pack_chunk) {
                         size_t count = std::min(pack_chunk, n * k - j);
@@ -367,6 +373,14 @@ struct CudaSpeech::Impl {
                 l.head = matrix("audio_decoder_mtp.heads." + std::to_string(i - shared), vocab, width, true);
         }
         check(cudaStreamSynchronize(nullptr));
+    }
+
+    Impl(const Impl& src, ShareWeights)
+        : tokens(src.tokens), books(src.books), limit(src.limit), params(src.params),
+          kv(layers * kv_stride * limit), scores(heads * score_capacity), layer(src.layer),
+          sampler(0, {}), prefix(src.prefix) {
+        for (int i = 0; i < layers; ++i)
+            layer[i].cache = kv.get() + i * limit * kv_stride;
     }
 
     void upload(float* dst, const Vec& src) {
@@ -442,7 +456,7 @@ struct CudaSpeech::Impl {
         int book = resume ? 1 : 0;
         Vec host(resume ? vocab : vocab + 1);
         if (!resume) {
-            semantic_head<<<(vocab + 4) / 4, 128, 0, stream>>>(semantic.get(), hidden, logits);
+            semantic_head<<<(vocab + 4) / 4, 128, 0, stream>>>(params->semantic.get(), hidden, logits);
             read(host, logits);
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;
@@ -484,6 +498,8 @@ CudaSpeech::CudaSpeech(const Model& m, uint32_t seed, Sampling s, std::span<cons
     : impl_(std::make_unique<Impl>(m, positions, compact)) {
     reset(seed, s, ids);
 }
+CudaSpeech::CudaSpeech(CudaSpeech& source, ShareWeights tag)
+    : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaSpeech::~CudaSpeech() = default;
 
 void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {

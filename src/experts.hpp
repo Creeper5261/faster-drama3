@@ -8,6 +8,7 @@ namespace fd3 {
 class Experts {
 public:
     Experts(const Model&, int cpu_layers, int slots, bool adaptive);
+    Experts(Experts& source, ShareWeights);
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
     // Wall time visible to the dispatch thread. Device work can overlap

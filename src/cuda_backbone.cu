@@ -245,12 +245,15 @@ struct Exchange {
     float residual[chunk*width], input[chunk*width], logits[chunk*256];
     int position;
 };
+struct History {
+    Device<float> state;
+    cudaGraphExec_t graph{};
+    ~History() { if(graph) cudaGraphExecDestroy(graph); }
+};
 struct Layer {
     Matrix inputs,output,gate_up,down;
-    Device<float> norm1,norm2,query,key,bias,rate,filter_w,gain,state,share;
+    Device<float> norm1,norm2,query,key,bias,rate,filter_w,gain,share;
     Device<half> router;
-    cudaGraphExec_t graph{};
-    ~Layer() { if(graph) cudaGraphExecDestroy(graph); }
     size_t state_count{};
     void init(const Model& model,int i,int cap) {
         std::string p=std::string(root)+"layers."+std::to_string(i)+".";
@@ -289,12 +292,12 @@ struct Layer {
             output.load(model,p,4096,{{"out_proj",width}});
             state_count=4096*128+4*8192;
         }
-        state=Device<float>(state_count);
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
-    void forward(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
-                 cudaEvent_t ready=nullptr) {
+    void forward(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
+                 cudaEvent_t ready=nullptr) const {
+        auto& state=h.state;
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host->residual,&d->position,&host->position);
         inputs.run(u,scratch,s,count);
@@ -316,13 +319,14 @@ struct Layer {
         down.run(tmp,y,s,count);
         shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,ready?nullptr:host->input);
     }
-    void capture(cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready,Experts& experts,int layer) {
+    void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,cudaEvent_t ready,Experts& experts,int layer) const {
+        h.state=Device<float>(state_count);
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
-        forward(s,host,d,scratch,cap,1,ready);
+        forward(h,s,host,d,scratch,cap,1,ready);
         if(ready) experts.capture(layer,d->logits,d->input,s);
         cudaGraph_t g{};
         check(cudaStreamEndCapture(s,&g));
-        auto result=cudaGraphInstantiate(&graph,g,0);
+        auto result=cudaGraphInstantiate(&h.graph,g,0);
         cudaGraphDestroy(g);
         check(result);
     }
@@ -361,10 +365,12 @@ struct CudaBackbone::Impl {
     Device<float> scratch;
     // A prefix is transferred once per request, never during decode.
     struct FreeHost { void operator()(float* p) const { cudaFreeHost(p); } };
-    std::unique_ptr<float,FreeHost> prefix_state;
+    std::shared_ptr<float> prefix_state;
     int saved=-1;
-    Layer layers[40];
+    using Layers=std::array<Layer,40>;
+    std::shared_ptr<Layers> layers;
     Experts experts;
+    History history[40];
     Vec gain;
     int cap, position=0;
     std::ostream* trace=nullptr;
@@ -376,13 +382,24 @@ struct CudaBackbone::Impl {
     };
     struct Profile { Phase prefill[40], decode[40]; } profile;
     Impl(const Model& m,int n,int prefix,int slots,bool adaptive)
-        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots,adaptive),
+        : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))),
+          layers(std::make_shared<Layers>()), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         for(int i=0;i<40;++i) {
-            layers[i].init(m,i,n);
-            layers[i].capture(io.stream,io.mapped,buffer.get(),scratch.get(),n,io.ready,experts,i);
+            (*layers)[i].init(m,i,n);
+            capture(i);
         }
+    }
+    Impl(Impl& src, ShareWeights tag)
+        : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
+          prefix_state(src.prefix_state), saved(src.saved), layers(src.layers),
+          experts(src.experts,tag), gain(src.gain), cap(src.cap), capacity(src.capacity) {
+        for(int i=0;i<40;++i) capture(i);
+    }
+    void capture(int i) {
+        (*layers)[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
+                             cap,io.ready,experts,i);
     }
     static void route_top8(const float* p,int* selected,float* prob) {
         int ids[256];
@@ -397,13 +414,13 @@ struct CudaBackbone::Impl {
     void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
         // Restored prefixes overwrite the recurrent state. At position zero
         // only the delta history needs clearing; attention reads up to t.
-        if (!position && !layers[i].query.get())
-            check(cudaMemsetAsync(layers[i].state.get(),0,layers[i].state_count*sizeof(float),io.stream));
+        if (!position && !(*layers)[i].query.get())
+            check(cudaMemsetAsync(history[i].state.get(),0,(*layers)[i].state_count*sizeof(float),io.stream));
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
-        if(count==1 && !prompt) check(cudaGraphLaunch(layers[i].graph,io.stream));
-        else layers[i].forward(io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
+        if(count==1 && !prompt) check(cudaGraphLaunch(history[i].graph,io.stream));
+        else (*layers)[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
         bool early=count==1 && !prompt && io.ready;
@@ -456,20 +473,21 @@ struct CudaBackbone::Impl {
         if(save) {
             saved=-1;
             size_t size=0;
-            for(auto& l:layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
-            if(size>capacity) {
+            for(auto& l:*layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
+            if(size>capacity || prefix_state.use_count()>1) {
                 prefix_state.reset();
                 capacity=0;
                 float* host=nullptr;
                 check(cudaMallocHost(&host,size*sizeof(float)));
-                prefix_state.reset(host);
+                prefix_state.reset(host,FreeHost{});
                 capacity=size;
             }
         }
         float* cursor=prefix_state.get();
-        for(auto& l:layers) {
+        for(int i=0;i<40;++i) {
+            auto& l=(*layers)[i];
             size_t size=l.query.get()?size_t(n)*1024:l.state_count;
-            auto state=l.state.get();
+            auto state=history[i].state.get();
             check(cudaMemcpyAsync(save?cursor:state,save?state:cursor,size*sizeof(float),
                                   save?cudaMemcpyDeviceToHost:cudaMemcpyHostToDevice,io.stream));
             cursor+=size;
@@ -487,6 +505,8 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive)
     : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive)) { reset(nullptr); }
+CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
+    : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
 void CudaBackbone::reset(std::ostream* trace) {
     auto& b=*impl_;

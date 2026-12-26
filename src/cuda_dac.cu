@@ -173,7 +173,9 @@ struct CudaDac::Impl {
     Handle handle;
     Device<float> a{capacity}, b{capacity}, c{capacity}, kv{8*ring*2*width};
     Device<half> packed{7*capacity};
-    std::unordered_map<string, Device<half>> weights;
+    using Parameters = std::unordered_map<string, Device<half>>;
+    std::shared_ptr<Parameters> weights;
+    bool sealed = false;
     struct Tail {
         int cursor;
         int size;
@@ -182,11 +184,13 @@ struct CudaDac::Impl {
     std::unordered_map<string, Tail> tails;
     int pos = 0;
 
-    explicit Impl(const Model& m) : model(m), rvq(m) {
+    explicit Impl(const Model& m, std::shared_ptr<Parameters> shared = {})
+        : model(m), rvq(m), weights(shared ? shared : std::make_shared<Parameters>()), sealed(bool(shared)) {
         blas(cublasSetStream(handle.value,stream));
         // Materialize and validate all decoder projections before serving
         // any audio. Reset clears convolution history; position masks old KV.
         decode({Codes{}});
+        sealed = true;
         reset();
     }
 
@@ -199,7 +203,9 @@ struct CudaDac::Impl {
     }
 
     const half* weight(const string& name, int elements, int phases=1, int outputs=0, int taps=0) {
-        if (auto it = weights.find(name); it != weights.end()) return it->second.get();
+        const auto& bank = *weights;
+        if (auto it = bank.find(name); it != bank.end()) return it->second.get();
+        if (sealed) throw std::logic_error("unexpected decoder projection: " + name);
         auto& t = model["codec_weights/"+name];
         if (t.type != 1 || t.bytes != elements*sizeof(half))
             throw std::runtime_error("Expected FP16 DAC tensor " + name);
@@ -217,7 +223,7 @@ struct CudaDac::Impl {
             check(cudaMemcpyAsync(dst.get(), tmp.data(), t.bytes, cudaMemcpyHostToDevice,stream));
             check(cudaStreamSynchronize(stream));
         }
-        return weights.emplace(name,std::move(dst)).first->second.get();
+        return weights->emplace(name,std::move(dst)).first->second.get();
     }
 
     void project(const half* w, float* y, int n, int in, int out) {
@@ -339,6 +345,8 @@ struct CudaDac::Impl {
 };
 
 CudaDac::CudaDac(const Model& model) : impl_(std::make_unique<Impl>(model)) {}
+CudaDac::CudaDac(CudaDac& source, ShareWeights)
+    : impl_(std::make_unique<Impl>(source.impl_->model,source.impl_->weights)) {}
 CudaDac::~CudaDac() = default;
 void CudaDac::reset() { impl_->reset(); }
 Vec CudaDac::decode(const std::vector<Codes>& frames) { return impl_->decode(frames); }
