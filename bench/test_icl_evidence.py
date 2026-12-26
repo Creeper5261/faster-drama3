@@ -6,11 +6,11 @@ import unittest
 import wave
 
 if __package__:
-    from .icl_evidence import check_run, cohort, read_reference, reference_diff
+    from .icl_evidence import check_capacity, check_run, cohort, read_reference, reference_diff
     from .icl_matrix import schedule
     from .stream_metrics import FRAME
 else:
-    from icl_evidence import check_run, cohort, read_reference, reference_diff
+    from icl_evidence import check_capacity, check_run, cohort, read_reference, reference_diff
     from icl_matrix import schedule
     from stream_metrics import FRAME
 
@@ -28,6 +28,18 @@ class EvidenceTests(unittest.TestCase):
                                  ("wav", values[:-1]), ("wav", [-1] * 20)]:
                 with self.assertRaises(ValueError):
                     reference_diff(source, used, values)
+
+    def test_capacity_before_first_reference(self):
+        row = dict(phase="warmup", frames=65)
+        check_capacity(row, "0 0 30 EOS 482".split(), 512, 256)
+        for bad in ("0 0 30 EOS", "0 0 30 EOS 256", "0 0 30 LIMIT 482"):
+            with self.assertRaises(ValueError):
+                check_capacity(row, bad.split(), 512, 256)
+        row = dict(phase="wav", frames=87)
+        check_capacity(row, "780 5 139 EOS 256".split(), 512, 256)
+        for bad in ("780 5 257 EOS 256", "780 5 139 EOS 255"):
+            with self.assertRaises(ValueError):
+                check_capacity(row, bad.split(), 512, 256)
 
     def test_replay_and_cohort(self):
         with tempfile.TemporaryDirectory() as d:

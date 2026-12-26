@@ -59,6 +59,25 @@ def read_pcm(path, frames):
     return data
 
 
+def check_capacity(row, meta, context, limit):
+    """Validate REF count ms prompt_rows finish max_frames for a manual FD3 plan.
+
+    The first request reserves the prompt plus the requested frame limit.
+    A short warmup can otherwise charge CUDA reallocation to the first WAV.
+    """
+    if len(meta) != 5:
+        raise ValueError("missing FD3 capacity evidence")
+    rows, frames = int(meta[2]), int(meta[4])
+    if rows < 1 or frames < row["frames"] or rows + frames > context:
+        raise ValueError("request exceeds context or frame budget")
+    if row["phase"] == "warmup":
+        if rows + frames != context or meta[3] != "EOS":
+            raise ValueError("incomplete warmup reservation")
+    elif frames != limit:
+        raise ValueError("inconsistent scored frame limit")
+    row.update(prompt_rows=rows, max_frames=frames, finish=meta[3])
+
+
 def check_run(folder, workload, reference):
     spec = json.loads((folder / "spec.json").read_text(encoding="utf-8"))
     if json.loads((folder / "exit.json").read_text())["returncode"] != 0:
@@ -90,6 +109,8 @@ def check_run(folder, workload, reference):
         if (len(actual) != int(meta[0]) or not math.isfinite(ms) or
                 not 0 <= ms < row["first_ms"] or (ms > 0) != (row["source"] == "wav")):
             raise ValueError("invalid reference timing or count")
+        if spec["engine"] == "fd":
+            check_capacity(row, meta, workload["context"], workload["frames_limit"])
         diff = reference_diff(row["source"], actual, reference)
         pcm = read_pcm(folder / f"audio{i}.wav", row["frames"])
         row.update(index=i, seed=seed, encode_ms=ms, differences=diff,
