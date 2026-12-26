@@ -50,16 +50,23 @@ namespace fd3 {
 #ifdef __CUDACC__
 __host__ __device__
 #endif
-inline float expert_activation(float gate, float up) {
-    if (gate > 18.f) return gate * up;
-    if (gate < -89.f) return -0.f * up;
-    double t = -double(gate) * 0x1.71547652b82fep+5;
+inline float rounded_exp(float x) {
+    if (!(x >= -104.f && x <= 89.f)) return ::expf(x);
+    double t = double(x) * 0x1.71547652b82fep+5;
     int k = int(::nearbyint(t));
     double r = t - k;
     double hi = ::fma(0x1.c6af84b912394p-20, r, 0x1.ebfce50fac4f3p-13);
     double lo = ::fma(0x1.62e42ff0c52d6p-6, r, 1.);
     double base = ::ldexp(gate_detail::powers[k & 31], k >> 5);
-    float e = static_cast<float>(base * ::fma(hi, r*r, lo));
-    return (gate / (1.f + e)) * up;
+    return static_cast<float>(base * ::fma(hi, r*r, lo));
+}
+
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline float expert_activation(float gate, float up) {
+    if (gate > 18.f) return gate * up;
+    if (gate < -89.f) return -0.f * up;
+    return (gate / (1.f + rounded_exp(-gate))) * up;
 }
 } // namespace fd3

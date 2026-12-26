@@ -22,6 +22,14 @@ int main() {
         std::fputs("expert activation lost cold-path rounding\n",stderr);
         return 1;
     }
+    // Negative router deltas can straddle an FP32 rounding boundary.
+    // Keep one result even when the system math libraries disagree.
+    if (fd3::rounded_exp(0.f)!=1.f || fd3::rounded_exp(-128.f)!=0.f ||
+        fd3::rounded_exp(-0x1.fcf7fcp+1f)!=0x1.33465ep-6f ||
+        fd3::rounded_exp(-0x1.fab2ep+1f)!=0x1.38c5dp-6f) {
+        std::fputs("router probability rounding changed\n",stderr);
+        return 1;
+    }
     constexpr int n=2048;
     std::mt19937 random(91);
     std::vector<Byte> weights(n*8*144);

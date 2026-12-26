@@ -8,6 +8,7 @@
 #endif
 #include "cuda_common.cuh"
 #include "experts.hpp"
+#include "expert_math.hpp"
 #include "decision_trace.hpp"
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -306,7 +307,7 @@ struct Layer {
         auto load=[&](std::string key,size_t n,bool exponent=false) {
             auto values=model[p+key].values();
             if(values.size()!=n) throw std::runtime_error("invalid "+key);
-            if(exponent) for(auto& v:values) v=std::exp(v);
+            if(exponent) for(auto& v:values) v=rounded_exp(v);
             Device<float> data(n);
             check(cudaMemcpy(data.get(),values.data(),n*sizeof(float),cudaMemcpyHostToDevice));
             return data;
@@ -502,7 +503,8 @@ struct CudaBackbone::Impl {
         std::partial_sort(ids,ids+8,ids+256,[&](int a,int b){return p[a]==p[b]?a>b:p[a]>p[b];});
         std::copy_n(ids,8,selected);
         float total=0;
-        for(int j=0;j<8;++j) total+=(prob[j]=std::exp(p[ids[j]]-p[ids[0]]));
+        // A host libm ULP here propagates into the next recurrent update.
+        for(int j=0;j<8;++j) total+=(prob[j]=rounded_exp(p[ids[j]]-p[ids[0]]));
         for(int j=0;j<8;++j) prob[j]/=total;
     }
     void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
