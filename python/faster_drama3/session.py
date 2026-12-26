@@ -39,7 +39,8 @@ def _int(name, n, low=0, high=2**32-1):
 
 
 def _code_index(value):
-    if isinstance(value, bool) or str(getattr(value, "dtype", "")) in ("bool", "torch.bool"):
+    if (getattr(value, "ndim", 0) != 0 or isinstance(value, bool)
+            or str(getattr(value, "dtype", "")) in ("bool", "torch.bool")):
         raise ValueError("Expected integer reference codes")
     try:
         return operator.index(value)
@@ -130,6 +131,18 @@ class Session:
             self._release()
         finally:
             self._lock.release()
+
+    def encode_wav(self, path):
+        """Encode once. Reuse the returned [10, frames] codes with set_references."""
+        if not hasattr(self._lib, "fd3_encode_wav"):
+            raise native.Error("Library does not support WAV references")
+        capacity = 4096
+        data = (c.c_int32 * (capacity * 10))()
+        with self._operation() as handle:
+            n = self._lib.fd3_encode_wav(handle, _encode(os.fspath(path)), data, capacity)
+            if not n:
+                raise native.error(self._lib)
+        return tuple(tuple(data[i:10*n:10]) for i in range(10))
 
     def set_references(self, references=()):
         """Replace conditioning with (transcript, [10, frames] codes) pairs. No arguments clears it."""

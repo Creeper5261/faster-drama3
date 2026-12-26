@@ -662,7 +662,7 @@ std::array<float*,13> CudaSpeech::kv_pages() const {
 
 void CudaSpeech::save_prefix() {
     auto& t = *impl_;
-    if (t.previous || t.pending || !t.pos) throw std::logic_error("Expected a nonempty text prefix");
+    if (t.previous || t.pending || !t.pos) throw std::logic_error("Expected a nonempty prompt prefix");
     Vec snapshot(layers * t.pos * kv_stride);
     const size_t pitch = t.pos * kv_stride * sizeof(float);
     check(cudaMemcpy2DAsync(snapshot.data(), pitch, t.kv.get(), t.limit * kv_stride * sizeof(float),

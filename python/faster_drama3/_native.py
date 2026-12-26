@@ -50,6 +50,8 @@ def load(path=None):
     declare("open_preloaded", P, c.c_char_p)
     declare("fork", P, P)
     declare("reusable", c.c_int, P)
+    if hasattr(lib, "fd3_encode_wav"):
+        declare("encode_wav", U32, P, c.c_char_p, c.POINTER(c.c_int32), U32)
     if hasattr(lib, "fd3_set_references"):
         declare("set_references", c.c_int, P, c.POINTER(Reference), U32)
     declare("prompt_rows", U32, P, c.c_char_p)

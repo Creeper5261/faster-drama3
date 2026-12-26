@@ -1,5 +1,7 @@
 #include "fd3.h"
 #include "new_output.hpp"
+#include "dac.hpp"
+#include "reference_wav.hpp"
 #ifdef FD3_CUDA
 #include "hybrid.hpp"
 #endif
@@ -122,6 +124,21 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
 #endif
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("CUDA configuration failed"); }
+
+uint32_t fd3_encode_wav(const fd3_model* model, const char* path, int32_t* codes,
+                        uint32_t capacity) try {
+    if (!model || !path || !codes || !capacity) throw std::invalid_argument("invalid WAV request");
+    Operation use(*model);
+    Threads threads;
+    auto samples=fd3::read_reference_wav(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),
+                                        std::min<uint32_t>(capacity,FD3_MAX_REFERENCE_FRAMES));
+    auto frames=fd3::Dac::encode(model->resources->weights,samples);
+    if (frames.empty() || frames.size()>capacity) throw std::runtime_error("invalid WAV frame count");
+    for (const auto& row : frames) codes=std::copy(row.begin(),row.end(),codes);
+    error_text[0]=0;
+    return uint32_t(frames.size());
+} catch(const std::exception& e) { failed(e.what()); return 0; }
+  catch(...) { failed("reference encoding failed"); return 0; }
 
 int fd3_set_references(fd3_model* model, const fd3_reference* refs, uint32_t count) try {
     if (!model || (count && !refs) || count>8192) return failed("invalid reference list");

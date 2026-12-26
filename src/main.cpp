@@ -19,6 +19,8 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
+    "faster-drama3 -m MODEL.gguf --encode-ref INPUT.wav -o OUTPUT.codes\n"
+    "  --ref-wav FILE --ref-text TRANSCRIPT  (repeatable, encoded once for all texts)\n"
     "  --ref-codes FILE --ref-text TRANSCRIPT  (repeatable, 10 integers per frame per line)\n"
     "  --preload (read all weights into host RAM before the first request)\n"
     "  --auto [--vram-mib N] [--compact-tower] (calibrate a shared CUDA pool)\n"
@@ -62,6 +64,17 @@ std::vector<int32_t> read_codes(const std::string& file) {
     }
     if (!input.eof() || codes.empty()) throw std::runtime_error("empty or unreadable reference");
     return codes;
+}
+
+std::vector<int32_t> encode_wav(fd3_model* m, const std::string& file, bool trace) {
+    auto start=Clock::now();
+    std::vector<int32_t> result(10*FD3_MAX_REFERENCE_FRAMES);
+    auto n=fd3_encode_wav(m,file.c_str(),result.data(),FD3_MAX_REFERENCE_FRAMES);
+    if (!n) throw std::runtime_error(fd3_error());
+    result.resize(10*n);
+    if (trace) std::cout<<"ref_frames="<<n<<" encode_s="
+                        <<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
+    return result;
 }
 
 struct Output {
@@ -125,8 +138,10 @@ int run(const std::vector<std::string>& args) {
     fd3_options options{};
     if (fd3_version() != FD3_ABI_VERSION || fd3_defaults(&options,sizeof options) != FD3_OK)
         throw std::runtime_error("incompatible fd3 library");
-    std::string model, out;
-    std::vector<std::string> texts, ref_files, transcripts;
+    struct ReferenceFile { std::string path; bool wav; };
+    std::string model, out, encode_only;
+    std::vector<ReferenceFile> ref_files;
+    std::vector<std::string> texts, transcripts;
     bool trace = false, pcm = false, cuda = false, plan = false;
     uint32_t cpu=40, slots=0, mib=0, flags=0;
     bool explicit_slots=false, compact=false, preload=false, automatic=false, explicit_cpu=false;
@@ -152,7 +167,12 @@ int run(const std::vector<std::string>& args) {
         if (key == "-m" || key == "--model") model = value;
         else if (key == "-t" || key == "--text") texts.push_back(value);
         else if (key == "-o" || key == "--output") out = value;
-        else if (key == "--ref-codes") ref_files.push_back(value);
+        else if (key == "--ref-codes" || key == "--ref-wav")
+            ref_files.push_back({value,key=="--ref-wav"});
+        else if (key == "--encode-ref") {
+            if (value.empty() || !encode_only.empty()) throw std::invalid_argument("expected one input WAV");
+            encode_only=value;
+        }
         else if (key == "--ref-text") transcripts.push_back(value);
         else if (key == "--cpu-layers") { cpu=number<uint32_t>(value); explicit_cpu=plan=true; }
         else if (key == "--slots") { slots=number<uint32_t>(value); explicit_slots=plan=true; }
@@ -171,7 +191,10 @@ int run(const std::vector<std::string>& args) {
         } else throw std::invalid_argument("unknown option: " + key);
     }
     if (ref_files.size()!=transcripts.size()) throw std::invalid_argument("each reference needs --ref-text");
-    if (texts.empty() || model.empty() || out.empty()) throw std::invalid_argument(usage);
+    if (model.empty() || out.empty() || (texts.empty() == encode_only.empty()))
+        throw std::invalid_argument(usage);
+    if (!encode_only.empty() && (!ref_files.empty() || plan || cuda || automatic || pcm))
+        throw std::invalid_argument("encode-only mode does not synthesize speech");
     if (automatic && (cuda || explicit_cpu || explicit_slots || flags))
         throw std::invalid_argument("--auto cannot be combined with a manual CUDA schedule");
     if (!automatic && !cuda && plan) throw std::invalid_argument("placement requires --cuda or --auto");
@@ -192,11 +215,23 @@ int run(const std::vector<std::string>& args) {
     std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(open_model(model.c_str()),fd3_close);
     if (!handle) throw std::runtime_error(fd3_error());
     if (trace) std::cout<<"model_open_s="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
+    if (!encode_only.empty()) {
+        if (fs::exists(path(out))) throw std::runtime_error("output already exists");
+        auto codes=encode_wav(handle.get(),encode_only,trace);
+        std::ofstream file;
+        fd3::create_output(file,path(out));
+        for (size_t i=0; i<codes.size(); ++i) file<<codes[i]<<(i%10==9?'\n':' ');
+        file.close();
+        if (!file) throw std::runtime_error("cannot write reference codes");
+        return 0;
+    }
     if (!ref_files.empty()) {
         std::vector<std::vector<int32_t>> data;
         std::vector<fd3_reference> refs;
         for (size_t i=0;i<ref_files.size();++i) {
-            const auto& codes=data.emplace_back(read_codes(ref_files[i]));
+            const auto& input=ref_files[i];
+            const auto& codes=data.emplace_back(input.wav ? encode_wav(handle.get(),input.path,trace)
+                                                          : read_codes(input.path));
             refs.push_back({transcripts[i].c_str(),codes.data(),uint32_t(codes.size()/10)});
         }
         if (fd3_set_references(handle.get(),refs.data(),uint32_t(refs.size()))!=FD3_OK)

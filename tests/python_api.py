@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import sys
 import threading
+import tempfile
 import unittest
+import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Error, Finish, Session, _native
@@ -72,6 +74,47 @@ class Speech(unittest.TestCase):
             self.assertEqual(s.prompt_rows(TEXT), n)
             s.set_references()
             self.assertEqual(s.prompt_rows(TEXT), base)
+
+    def test_reference_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, Session(MODEL, library=LIBRARY) as session:
+            path = Path(tmp) / "ref.wav"
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((1, 2, 44100, 0, "NONE", ""))
+                wav.writeframes(b"\x01\x00" * 2049)
+            codes = session.encode_wav(path)
+            self.assertEqual([len(book) for book in codes], [2] * 10)
+            session.set_references([("A", codes)])
+            rows = session.prompt_rows(TEXT)
+            with self.assertRaises(Error):
+                session.encode_wav(Path(tmp) / "missing.wav")
+            self.assertEqual(rows, session.prompt_rows(TEXT))
+            session.cuda(positions=256, sessions=2, vram_mib=4096, compact_tower=True)
+
+            def render(handle, name, text):
+                output = []
+                log = Path(tmp) / (name + ".trace")
+                handle.speak(text, output.append, seed=17, max_frames=5, trace_path=log)
+                lines = log.read_text().splitlines()
+                reused = next(int(r.split()[3]) for r in lines if r.startswith("schedule "))
+                frames = [r.split()[2:12] for r in lines if r.startswith("frame ")]
+                self.assertTrue(frames)
+                return reused, frames, b"".join(output)
+
+            first = render(session, "first", TEXT)
+            self.assertEqual(first[0], 0)
+            with session.fork() as sibling:
+                self.assertEqual(sibling.prompt_rows(TEXT), rows)
+                self.assertGreater(render(sibling, "new", "Another line.")[0], 16)
+                changed = [list(book) for book in codes]
+                changed[9][-1] ^= 1
+                sibling.set_references([("A", changed)])
+                self.assertEqual(render(sibling, "changed", TEXT)[0], 0)
+                sibling.set_references()
+                self.assertLess(sibling.prompt_rows(TEXT), rows)
+                self.assertEqual(render(sibling, "clear", TEXT)[0], 0)
+            hit = render(session, "hit", TEXT)
+            self.assertGreater(hit[0], 16)
+            self.assertEqual(hit[1:], first[1:])
 
     def test_roundtrip(self):
         with Session(MODEL, library=LIBRARY) as session:
