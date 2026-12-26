@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "expert_team.hpp"
 #include "hot_layout.hpp"
 #include "resident_slots.cuh"
 #include "cuda_common.cuh"
@@ -169,6 +170,7 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
 struct Experts::Impl {
     int cpu, capacity;
     bool hot, adaptive, frozen=false;
+    ExpertTeam team{cpu ? std::min(8u, std::thread::hardware_concurrency()) : 1};
     HotOffsets offsets{};
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
@@ -330,7 +332,7 @@ struct Experts::Impl {
             timing->hits+=count;
             timing->enqueue_ms+=lap(t);
         }
-        if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
+        if (count<8) Experts::host_split(team,b.weights,input,ids,mask,outputs);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
         if (timing) timing->join_ms+=lap(t);
@@ -466,7 +468,7 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     }
     if (layer<impl_->cpu) {
         auto t=timing ? Clock::now() : Clock::time_point{};
-        host(b.weights,b.packed.get(),input,ids,probs,residual);
+        host(impl_->team,b.weights,b.packed.get(),input,ids,probs,residual);
         if (timing) timing->host_ms+=lap(t);
     }
     else impl_->execute(layer,input,ids,probs,residual);

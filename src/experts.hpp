@@ -3,6 +3,7 @@
 
 struct CUstream_st;
 namespace fd3 {
+class ExpertTeam;
 // Single-stream executor. The mapped model must outlive this object.
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
@@ -35,9 +36,9 @@ private:
                            const int* ids, const float* probs, float* residuals,
                            float* partial=nullptr, const int* slots=nullptr);
     static void merge_misses(const float* outputs,const float* probs,float* residual);
-    static void host_split(const unsigned char* const* weights, const float* input, const int* ids,
+    static void host_split(ExpertTeam&, const unsigned char* const* weights, const float* input, const int* ids,
                            unsigned mask, float* outputs);
-    static void host(const unsigned char* const* weights, const unsigned char* bank, const float* input,
+    static void host(ExpertTeam&, const unsigned char* const* weights, const unsigned char* bank, const float* input,
                      const int* ids, const float* probs, float* residual);
 };
 } // namespace fd3

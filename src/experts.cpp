@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "expert_team.hpp"
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -66,7 +67,7 @@ inline void merge_host(const float* outputs,const float* probs,float* residual) 
 }
 
 template<bool use_vnni>
-void run(const Byte* const* weights, const Byte* bank, const float* input, const int* ids,
+void run(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input, const int* ids,
          const float* probs, float* residual, unsigned mask=0, float* split=nullptr) {
     Block<use_int8> x[8], packed[8][2];
     for (int i=0; i<8; ++i) pack(x[i], input+i*256);
@@ -76,33 +77,27 @@ void run(const Byte* const* weights, const Byte* bank, const float* input, const
     for (int i=0;i<8;++i) if (!(mask & (1u<<i))) active[count++]=i;
     // Constant tile sizes keep rank lookup out of integer division.
     constexpr int tile=32, chunks=512/tile;
-    #pragma omp parallel num_threads(8)
-    {
-        #pragma omp for schedule(dynamic,1)
-        for (int k=0; k<count*chunks; ++k) {
-            int e=active[k/chunks], start=(k%chunks)*tile;
-            dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
-                for (int j=start; j<start+tile; ++j) {
-                    size_t pos=j*8*(q ? 112 : 144);
-                    float g=dot<use_vnni,8,q>(gate+pos,x);
-                    mid[e][j]=(g/(1.f+std::exp(-g))) * dot<use_vnni,8,q>(up+pos,x);
-                }
-            });
-        }
-        #pragma omp for schedule(static)
-        for (int k=0; k<count*2; ++k) {
-            int e=active[k/2];
-            pack(packed[e][k%2],mid[e]+(k%2)*256);
-        }
-        #pragma omp for schedule(dynamic,1)
-        for (int k=0; k<count*16; ++k) {
-            int e=active[k/16], start=k%16*128;
-            dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
-                for (int j=start; j<start+128; ++j)
-                    out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
-            });
-        }
-    }
+    team.run(count*chunks,[&](int k) noexcept {
+        int e=active[k/chunks], start=(k%chunks)*tile;
+        dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
+            for (int j=start; j<start+tile; ++j) {
+                size_t pos=j*8*(q ? 112 : 144);
+                float g=dot<use_vnni,8,q>(gate+pos,x);
+                mid[e][j]=(g/(1.f+std::exp(-g))) * dot<use_vnni,8,q>(up+pos,x);
+            }
+        });
+    });
+    team.run(count*2,[&](int k) noexcept {
+        int e=active[k/2];
+        pack(packed[e][k%2],mid[e]+(k%2)*256);
+    });
+    team.run(count*16,[&](int k) noexcept {
+        int e=active[k/16], start=k%16*128;
+        dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
+            for (int j=start; j<start+128; ++j)
+                out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
+        });
+    });
     if (split) return;
     merge_host(outputs,probs,residual);
 }
@@ -120,23 +115,23 @@ std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
     return data;
 }
 
-void Experts::host(const Byte* const* weights, const Byte* bank, const float* input,
+void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input,
                    const int* ids, const float* probs, float* residual) {
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
-        return run<true>(weights,bank,input,ids,probs,residual);
+        return run<true>(team,weights,bank,input,ids,probs,residual);
 #endif
-    run<false>(weights,bank,input,ids,probs,residual);
+    run<false>(team,weights,bank,input,ids,probs,residual);
 }
 void Experts::merge_misses(const float* outputs,const float* probs,float* residual) {
     merge_host(outputs,probs,residual);
 }
-void Experts::host_split(const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
+void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
-        return run<true>(w,nullptr,x,ids,nullptr,nullptr,mask,out);
+        return run<true>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
 #endif
-    run<false>(w,nullptr,x,ids,nullptr,nullptr,mask,out);
+    run<false>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
 }
 
 // Group token/rank pairs by expert. Each weight tile stays hot across all

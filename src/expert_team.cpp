@@ -1,0 +1,55 @@
+#include "expert_team.hpp"
+#include <immintrin.h>
+
+namespace fd3 {
+bool ExpertTeam::assist() noexcept {
+    int n = available.load(std::memory_order_relaxed);
+    while (n > 0) {
+        // A successful claim pins this job until unfinished is
+        // decremented. A stale observation cannot pin an old context.
+        if (!available.compare_exchange_weak(n, n-1, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) continue;
+        invoke(context, n-1);
+        unfinished.fetch_sub(1, std::memory_order_release);
+        n = available.load(std::memory_order_relaxed);
+    }
+    return n >= 0;
+}
+
+void ExpertTeam::worker() noexcept {
+    while (assist()) {
+        // Bridge short gaps between adjacent CUDA layers, then park
+        // while a session is idle, waiting for input or in prefill.
+        for (int i=0; i<14000 && !available.load(std::memory_order_relaxed); ++i)
+            _mm_pause();
+        available.wait(0, std::memory_order_relaxed);
+    }
+}
+
+void ExpertTeam::stop() noexcept {
+    available.store(-1, std::memory_order_release);
+    available.notify_all();
+    for (auto& worker : workers) worker.join();
+}
+
+ExpertTeam::ExpertTeam(unsigned participants) {
+    if (participants < 2) return;
+    workers.reserve(participants-1);
+    try {
+        for (unsigned i=1; i<participants; ++i)
+            workers.emplace_back([this] { worker(); });
+    } catch (...) {
+        stop();
+        throw;
+    }
+}
+ExpertTeam::~ExpertTeam() { stop(); }
+
+void ExpertTeam::execute(int count) noexcept {
+    unfinished.store(count, std::memory_order_relaxed);
+    available.store(count, std::memory_order_release);
+    available.notify_all();
+    assist();
+    while (unfinished.load(std::memory_order_acquire)) _mm_pause();
+}
+} // namespace fd3
