@@ -56,6 +56,8 @@ int main(int argc, char** argv) try {
     if (!path || !*path) return 77;
     Model a(fd3_open(path),fd3_close);
     require(bool(a),"open");
+    fd3_cuda_plan bound{sizeof(fd3_cuda_plan),128,1,4096,FD3_COMPACT_TOWER};
+    require(fd3_cuda_auto(a.get(),&bound)==FD3_OK && bound.slots>0,"size one lane");
     auto flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_ASYNC_DAC|FD3_PIPELINE|
                FD3_SHORT_PACKETS|FD3_PACED_PACKETS|FD3_ADAPTIVE_SLOTS;
     require(fd3_cuda_ex(a.get(),40,2,0,1,flags)==FD3_OK,"configure");
@@ -92,7 +94,9 @@ int main(int argc, char** argv) try {
     require(bool(c),"fork from sibling");
     b.reset();
     require(request(c.get(),0)==x,"second generation of handles");
-    require(fd3_cuda_ex(c.get(),40,7,4096,1,flags)==FD3_OK,"set bounded plan");
+    // Use the manual path with exactly one lane's estimate: no automatic
+    // session count guard can mask a missing incremental memory check.
+    require(fd3_cuda_ex(c.get(),40,bound.slots,bound.estimated_mib,1,flags)==FD3_OK,"set bounded plan");
     request(c.get(),0);
     Model rejected(fd3_fork(c.get()),fd3_close);
     require(!rejected && *fd3_error(),"session beyond budget");

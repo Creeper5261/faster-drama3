@@ -353,6 +353,6 @@ Vec CudaDac::decode(const std::vector<Codes>& frames) { return impl_->decode(fra
 size_t CudaDac::budget(const Model&, size_t) {
     // Fixed decoder: 384 MiB FP16, 48 MiB activations and history,
     // with additional headroom for cuBLAS workspace and allocator rounding.
-    return 560ull << 20;
+    return 464ull << 20;
 }
 } // namespace fd3

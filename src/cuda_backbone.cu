@@ -533,7 +533,11 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     // 30 delta and 10 full attention layers, Q8 projections, FP16 router,
     // FP32 recurrence and scales, plus graph and scratch headroom.
     // Only the live KV cache is device-resident.
-    return (size_t(1680)<<20)+sizeof(float)*(n*10*1024+chunk*(16448+std::max<size_t>(n*16,512)))+sizeof(Exchange);
+    constexpr size_t router = 40*256*width*sizeof(half);
+    constexpr size_t recurrent = 30*(4096*128+4*8192);
+    const size_t scratch = chunk*(16448+std::max<size_t>(n*16,512));
+    return LayerBank::q8_bytes + router + (24u<<20) + sizeof(Exchange)
+           + sizeof(float)*(recurrent+n*10*1024+scratch);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch)
     : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch)) {}

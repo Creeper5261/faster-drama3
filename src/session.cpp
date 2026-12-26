@@ -221,7 +221,7 @@ size_t fixed_bytes(const Model& model,size_t n,bool compact) {
 size_t session_bytes(size_t n) {
     // 30 recurrent matrices, DAC history and workspace, graph headroom,
     // 10 Backbone and 13 Tower attention caches with 1024 floats per row.
-    return 224*unit+n*23*1024*sizeof(float);
+    return 160*unit+n*23*1024*sizeof(float);
 }
 size_t headroom(size_t& available) {
     size_t total;
