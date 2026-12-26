@@ -7,9 +7,10 @@ import os
 import re
 import select
 import socket
+import stat
 import sys
 from threading import BoundedSemaphore, Lock, Thread
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -227,6 +228,26 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = _handle
 
 
+def _wait_for_parent(fd):
+    if os.name == "nt" and stat.S_ISFIFO(os.fstat(fd).st_mode):
+        import _winapi
+        import msvcrt
+
+        # On a synchronous Windows pipe a pending ReadFile can block DLL
+        # initialization on other threads, including the first MP3 request.
+        # The owner pipe has exactly one reader. Only drain bytes already there.
+        handle = msvcrt.get_osfhandle(fd)
+        while True:
+            available, _ = _winapi.PeekNamedPipe(handle, 0)
+            if not available:
+                sleep(0.1)
+            elif not _winapi.ReadFile(handle, min(available, 4096))[0]:
+                return
+    else:
+        while os.read(fd, 4096):
+            pass
+
+
 class Server(ThreadingHTTPServer):
     """Bound network handlers independently of the model admission queue."""
 
@@ -245,8 +266,7 @@ class Server(ThreadingHTTPServer):
         """An owning process can close its private input pipe to request shutdown."""
         def wait_for_eof():
             try:
-                while os.read(fd, 4096):
-                    pass
+                _wait_for_parent(fd)
             except OSError:
                 pass
             self.shutdown()

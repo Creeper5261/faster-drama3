@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import subprocess
 import sys
 from threading import Event, Thread
 import time
@@ -158,12 +159,42 @@ class Protocol(unittest.TestCase):
         self.assertEqual(pool.state()["active"], 0)
         self.assertEqual(server.disconnects, 1)
 
+    @unittest.skipUnless(os.name == "nt" and MP3, "Windows managed server with audio extra")
+    def test_first_mp3_with_live_parent(self):
+        # A fresh interpreter matters. Importing NumPy before starting the
+        # watcher hides the Windows pipe/DLL initialization deadlock.
+        child = """
+import os, sys
+sys.path.insert(0, os.getcwd())
+from http_service import Engine, Server, BASE, request, Thread, time
+with Server(Engine()) as server:
+    server.watch_stdin(0)
+    worker = Thread(target=server.serve_forever, args=(0.01,))
+    worker.start()
+    try:
+        time.sleep(0.1)
+        status, headers, audio = request(server.server_port, body=BASE)
+        assert status == 200 and headers['Content-Type'] == 'audio/mpeg' and audio
+        assert request(server.server_port, 'GET', '/health')[0] == 200
+    finally:
+        server.shutdown()
+        worker.join(2)
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", child], stdin=subprocess.PIPE,
+                              cwd=Path(__file__).resolve().parent) as proc:
+            try:
+                self.assertEqual(proc.wait(timeout=15), 0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                self.fail("First MP3 request blocked while parent pipe was open")
+
     def test_parent_pipe_close(self):
         with Server(self.engine) as server:
             read_fd, write_fd = os.pipe()
             try:
-                with os.fdopen(write_fd, "wb"):
+                with os.fdopen(write_fd, "wb", buffering=0) as writer:
                     server.watch_stdin(read_fd)
+                    writer.write(b"parent still running")
                     worker = Thread(target=server.serve_forever, args=(0.01,))
                     worker.start()
                     self.assertEqual(request(server.server_port, "GET", "/health")[0], 200)
