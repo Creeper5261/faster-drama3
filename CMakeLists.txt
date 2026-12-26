@@ -91,6 +91,9 @@ install(FILES include/fd3.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 
 set(FD3_WINDOWS_PYTHON "" CACHE FILEPATH "Optional python-3.14.11-embed-amd64.zip for the Windows server")
 if(FD3_WINDOWS_PYTHON)
+    # The embedded launcher looks for fd3_api.dll beside its executable.
+    # Only opt-in server installations override MinGW's default lib prefix.
+    set_target_properties(fd3_api PROPERTIES PREFIX "")
     include(cmake/windows-server.cmake)
 endif()
 
