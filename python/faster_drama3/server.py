@@ -16,8 +16,8 @@ from uuid import uuid4
 
 from . import Finish
 from ._audio import Audio, CodecUnavailable
-from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, parse_json, registration,
-                        speech, voice_name)
+from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, legacy_speech,
+                        parse_json, registration, speech, voice_name)
 from .pool import Busy, cpu_pool, cuda_pool
 
 
@@ -62,6 +62,8 @@ class Handler(BaseHTTPRequestHandler):
         # Once audio starts, a missing chunk terminator signals truncation.
         if not self.started:
             self.connection.settimeout(self.timeout)
+            if self.legacy:
+                return self._json(status, {"error": message})
             kind = "invalid_request_error" if status < 500 else "server_error"
             self._json(status, {"error": dict(message=message, type=kind, param=param, code=code)})
 
@@ -108,7 +110,9 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(min(self.timeout, self._remaining()))
 
     def _speak(self):
-        req = speech(self._body())
+        body = self._body()
+        self.legacy = legacy_speech(body)
+        req = speech(body)
         self.deadline = self.start + req.timeout_s
         self._remaining()
         mime = "application/octet-stream" if req.legacy else _MIME[req.fmt]
@@ -217,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self):
         self.close_connection = True
         self.started = False
+        self.legacy = False
         self.start = monotonic()
         self.deadline = self.start + self.timeout
         try:

@@ -305,6 +305,22 @@ with Server(Engine()) as server:
         self.assertEqual(self.call(body=dict(RAW, voice="角色.1"))[2]["error"]["code"],
                          "voice_not_found")
 
+    def test_legacy_long_stream_and_error_shape(self):
+        legacy = dict(input="Long speech.")
+        self.assertIsInstance(self.call(body=dict(legacy, seed=-1))[2]["error"], str)
+        self.engine.failure = Busy("No free lane")
+        self.assertEqual(self.call(body=legacy)[2], {"error": "No free lane"})
+        self.engine.failure = None
+        original = self.engine.speak
+        with patch("faster_drama3.server.monotonic", return_value=0) as clock:
+            def long_speech(*args, **kwargs):
+                clock.return_value += 121
+                return original(*args, **kwargs)
+
+            self.engine.speak = long_speech
+            self.assertEqual(self.call(body=legacy)[2], PCM)
+            self.assertEqual(self.call(body=RAW)[0], 504)
+
     def test_rejected_before_admission(self):
         for bad in ([], {}, {"input": " "}, {"input": "\ud800"}, {"input": "a", "seed": True},
                     {"input": "text", "speed": 1}, b'{"input":"a","input":"b"}',

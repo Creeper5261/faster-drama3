@@ -108,8 +108,12 @@ class Speech:
     settings: dict
 
 
+def legacy_speech(body):
+    return "input" in body and body.keys() <= _LEGACY
+
+
 def speech(body):
-    legacy = body.keys() <= _LEGACY
+    legacy = legacy_speech(body)
     if "params" in body:
         # ComfyUI-TTS-Webui always sends params, including an empty object.
         body = body.copy()
@@ -126,7 +130,9 @@ def speech(body):
     if "max_frames" in body:
         settings["max_frames"] = _integer("max_frames", body["max_frames"], 1, 4096)
     if legacy:
-        return Speech(text, True, "pcm", SAMPLE_RATE, wait, total, settings)
+        # Legacy callers can bound queueing, but have no total timeout knob.
+        # Keep transport deadlines without truncating a long, healthy stream.
+        return Speech(text, True, "pcm", SAMPLE_RATE, wait, float("inf"), settings)
 
     if body.get("model") not in (MODEL, "faster-drama3", "tts-1"):
         raise Problem(f"Expected model '{MODEL}'", "model", code="invalid_model")
