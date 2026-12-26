@@ -7,8 +7,23 @@
 // policies is whether each production A15 pack is inserted and reconstructed.
 namespace fd3::lab {
 using expert_quant::Byte;
-enum class Math { native, both, input, middle, fp, tree, fold };
+enum class Math { native, both, input, middle, fp, tree, fold, both_tree, both_fold, native_fold };
 inline Math math=Math::native;
+
+inline bool native_dot() { return math==Math::native || math==Math::native_fold; }
+
+// Keep the eight FMA terms in the same order. Only the shared contribution
+// moves. This deliberately tests roundoff, independently of projection type.
+template<class Lookup>
+inline void shared_last(Lookup row,const float* probs,float* residual) {
+    alignas(64) float sum[2048]{};
+    for(int k=0;k<8;++k) {
+        const float* values=row(k);
+        for(int j=0;j<2048;++j)
+            sum[j]=std::fma(probs[k],values[j],sum[j]);
+    }
+    for(int j=0;j<2048;++j) residual[j]+=sum[j];
+}
 
 inline void round_trip(const float* src,float* dst) {
     expert_quant::Block<false> q;
@@ -53,7 +68,8 @@ template<bool tree>
 void floating(ExpertTeam& team,const Byte* const* w,const float* input,const int* ids,
               const float* probs,float* residual) {
     alignas(64) float x[2048], mid[8][512], out[8][2048];
-    if(math==Math::both || math==Math::input) {
+    bool both=math==Math::both || math==Math::both_tree || math==Math::both_fold;
+    if(both || math==Math::input) {
         for(int j=0;j<2048;j+=256) round_trip(input+j,x+j);
         input=x;
     }
@@ -66,7 +82,7 @@ void floating(ExpertTeam& team,const Byte* const* w,const float* input,const int
             mid[k][j]=expert_activation(gate,project<8,tree>(w[1]+offset,input));
         }
     });
-    if(math==Math::both || math==Math::middle) {
+    if(both || math==Math::middle) {
         team.run(16,[&](int tile) noexcept {
             auto a=mid[tile/2]+tile%2*256;
             round_trip(a,a);
@@ -77,13 +93,8 @@ void floating(ExpertTeam& team,const Byte* const* w,const float* input,const int
         for(int j=start;j<start+128;++j)
             out[k][j]=project<2,tree>(w[2]+bytes*ids[k]+j*2*144,mid[k]);
     });
-    // The alternate fold starts the exact same FMA chain at zero and adds
-    // the shared residual last. This is not a claim about PyTorch's SIMD tree.
-    if(math==Math::fold) {
-        alignas(64) float sum[2048]{};
-        for(int k=0;k<8;++k) for(int j=0;j<2048;++j)
-            sum[j]=std::fma(probs[k],out[k][j],sum[j]);
-        for(int j=0;j<2048;++j) residual[j]+=sum[j];
+    if(math==Math::fold || math==Math::both_fold) {
+        shared_last([&](int k){ return out[k]; },probs,residual);
     } else {
         for(int k=0;k<8;++k) for(int j=0;j<2048;++j)
             residual[j]=std::fma(probs[k],out[k][j],residual[j]);
@@ -92,7 +103,7 @@ void floating(ExpertTeam& team,const Byte* const* w,const float* input,const int
 
 inline void expert(ExpertTeam& team,const Byte* const* w,const float* input,const int* ids,
                    const float* probs,float* residual) {
-    auto execute=math==Math::tree ? floating<true> : floating<false>;
+    auto execute=(math==Math::tree || math==Math::both_tree) ? floating<true> : floating<false>;
     execute(team,w,input,ids,probs,residual);
 }
 }

@@ -68,6 +68,9 @@ inline void prompt_pairs(const int* begin,const int* end,Input input,Apply apply
 // per contribution. This applies even when every rank misses the cache.
 template<class Lookup>
 inline void fold(Lookup row, const float* probs, float* residual) {
+#ifdef FD3_ROUTE_LAB
+    if (lab::math==lab::Math::native_fold) return lab::shared_last(row,probs,residual);
+#endif
     for (int k=0; k<8; ++k) {
         const float* values=row(k);
         for (int j=0; j<2048; ++j)
@@ -116,6 +119,9 @@ const char* Experts::activation_report() {
 #ifdef FD3_ROUTE_LAB
     switch(lab::math) {
         case lab::Math::native: break;
+        case lab::Math::native_fold: return "15 reduction=fold";
+        case lab::Math::both_fold: return "15 projection=float reduction=fold";
+        case lab::Math::both_tree: return "15 projection=float reduction=tree";
         case lab::Math::both: return "15 projection=float";
         case lab::Math::input: return "15,32 projection=float";
         case lab::Math::middle: return "32,15 projection=float";
@@ -142,7 +148,7 @@ std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
 void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input,
                    const int* ids, const float* probs, float* residual) {
 #ifdef FD3_ROUTE_LAB
-    if (lab::math!=lab::Math::native) return lab::expert(team,weights,input,ids,probs,residual);
+    if (!lab::native_dot()) return lab::expert(team,weights,input,ids,probs,residual);
 #endif
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
@@ -166,7 +172,7 @@ void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,c
 void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float* input,const int* ids,
                          const float* probs,float* residual,float* partial,const int* slots) {
 #ifdef FD3_ROUTE_LAB
-    if (lab::math!=lab::Math::native) {
+    if (!lab::native_dot()) {
         if (partial || slots) throw std::logic_error("FP32 diagnostics require no GPU experts");
         for(int i=0;i<n;++i)
             lab::expert(team,w,input+i*2048,ids+i*8,probs+i*8,residual+i*2048);

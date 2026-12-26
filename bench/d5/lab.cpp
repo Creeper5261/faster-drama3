@@ -168,7 +168,7 @@ int main(int argc,char** argv) try {
     using namespace fd3;
     using namespace fd3::lab;
     if (argc<8) throw std::invalid_argument(
-        "model output free|locked|point|ids|full slots rounds native|both|input|middle|fp|tree|fold case... (0 rounds for tracing)");
+        "model output free|locked|point|ids|full slots rounds native|both|input|middle|fp|tree|fold|both-tree|both-fold|native-fold case... (0 rounds for tracing)");
     std::vector<std::string> names={"free","locked","point","ids","full"};
     auto it=std::find(names.begin(),names.end(),argv[3]);
     int slots=std::stoi(argv[4]), rounds=std::stoi(argv[5]);
@@ -176,11 +176,11 @@ int main(int argc,char** argv) try {
     auto mode=Intervention(it-names.begin());
     if (mode>Intervention::locked && slots)
         throw std::invalid_argument("forced host routes require zero resident experts");
-    std::vector<std::string> arithmetic={"native","both","input","middle","fp","tree","fold"};
+    std::vector<std::string> arithmetic={"native","both","input","middle","fp","tree","fold","both-tree","both-fold","native-fold"};
     auto policy=std::find(arithmetic.begin(),arithmetic.end(),argv[6]);
     if (policy==arithmetic.end()) throw std::invalid_argument("unknown expert arithmetic");
     math=Math(policy-arithmetic.begin());
-    if (math!=Math::native && slots) throw std::invalid_argument("float controls require zero slots");
+    if (math!=Math::native && slots) throw std::invalid_argument("precision controls require zero slots");
     std::vector<Trial> cases;
     for (int i=7;i<argc;++i) cases.emplace_back(mode,argv[i]);
     std::filesystem::path out(argv[2]);
