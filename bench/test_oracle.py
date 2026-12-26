@@ -117,3 +117,25 @@ class SchedulerTests(unittest.TestCase):
                     for q in (0, .25))
             self.assertLess(b["gpu_slack_ms_frame"], a["gpu_slack_ms_frame"])
             self.assertGreaterEqual(b["ms"], a["ms"])
+
+    def test_fixed_placement_bound_and_caps(self):
+        import numpy as np
+        from dispatch_bound import bound
+        from oracle_schedule import replay
+        empty = np.zeros((3, 40), dtype=int)
+        a = bound(self.cost, empty, 4., True)
+        self.assertEqual(a["shifted_per_frame"], 0.)
+        hits = empty+7
+        b = bound(self.cost, hits, 4., False)
+        c = bound(self.cost, hits, 4., True)
+        self.assertLessEqual(c["ms"], b["ms"]+1e-8)
+        self.assertTrue(all(g <= h for layer, h, g, read, n in c["choices"]))
+        with TemporaryDirectory() as d:
+            path = Path(d) / "t.trace"
+            path.write_text(example())
+            t = load(path)
+            cold = replay(t, self.cost, [(0, t.resident)], gpu_cap=np.zeros(5, dtype=int))
+            self.assertEqual(cold["hit_rate"], 0.)
+            self.assertEqual(cold["transfers"], 0)
+            with self.assertRaises(ValueError):
+                replay(t, self.cost, [(0, t.resident)], gpu_cap=np.array([9]*5))

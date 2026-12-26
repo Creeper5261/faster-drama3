@@ -152,7 +152,7 @@ def transfers(routes, layouts, capacity, opportunities):
 
 
 def replay(r, cost, layouts, *, policy="runtime", prefetch=False, spread=False,
-           tail_ratio=1., dac_ratio=1., details=False, price=0., quantum_ms=0.):
+           tail_ratio=1., dac_ratio=1., details=False, price=0., quantum_ms=0., gpu_cap=None):
     """Replay single-lane generation, with no knowledge of future activations.
 
     Each backbone row has 40 serial barriers. CPU gaps supply fractional
@@ -165,6 +165,12 @@ def replay(r, cost, layouts, *, policy="runtime", prefetch=False, spread=False,
         raise ValueError("bad work fractions")
     opportunities = int(cost.c01/cost.upload_ms) if prefetch else 0
     hits, copies = transfers(r.routes, layouts, int(r.resident.sum()), opportunities)
+    if gpu_cap is not None:
+        caps = np.asarray(gpu_cap)
+        if (caps.shape != (r.rows,) or not np.issubdtype(caps.dtype, np.integer)
+                or np.any((caps < 0) | (caps > K))):
+            raise ValueError("invalid per-frame GPU cap")
+        hits = np.minimum(hits, caps[:, None])
     _, masks = cost.table(policy, price)
     levels = masks[np.arange(LAYERS), hits]
     gpu = cost.gpu[hits] + levels*READ
