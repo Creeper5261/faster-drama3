@@ -36,6 +36,7 @@ public:
     void report(std::ostream&) const;
 
 private:
+    static const char* activation_report();
     struct Impl;
     std::unique_ptr<Impl> impl_;
     static std::unique_ptr<unsigned char[]> prepare(const unsigned char* const*);

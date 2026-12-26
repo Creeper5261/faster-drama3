@@ -1,3 +1,6 @@
+#ifdef FD3_ROUTE_LAB
+#include "precision.hpp"
+#endif
 #include "experts.hpp"
 #include "expert_team.hpp"
 #include <cmath>
@@ -109,6 +112,21 @@ void run(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const f
 }
 } // namespace
 
+const char* Experts::activation_report() {
+#ifdef FD3_ROUTE_LAB
+    switch(lab::math) {
+        case lab::Math::native: break;
+        case lab::Math::both: return "15 projection=float";
+        case lab::Math::input: return "15,32 projection=float";
+        case lab::Math::middle: return "32,15 projection=float";
+        case lab::Math::fp: return "32 projection=float";
+        case lab::Math::tree: return "32 projection=float reduction=tree";
+        case lab::Math::fold: return "32 projection=float reduction=fold";
+    }
+#endif
+    return use_int8 ? "8" : "15";
+}
+
 std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
     if constexpr (fraction == 0) return {};
     constexpr int count = fraction*256/100;
@@ -123,6 +141,9 @@ std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
 
 void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input,
                    const int* ids, const float* probs, float* residual) {
+#ifdef FD3_ROUTE_LAB
+    if (lab::math!=lab::Math::native) return lab::expert(team,weights,input,ids,probs,residual);
+#endif
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
         return run<true>(team,weights,bank,input,ids,probs,residual);
@@ -144,6 +165,14 @@ void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,c
 // its tokens. Scatter into rank order before doing the original reduction.
 void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float* input,const int* ids,
                          const float* probs,float* residual,float* partial,const int* slots) {
+#ifdef FD3_ROUTE_LAB
+    if (lab::math!=lab::Math::native) {
+        if (partial || slots) throw std::logic_error("FP32 diagnostics require no GPU experts");
+        for(int i=0;i<n;++i)
+            lab::expert(team,w,input+i*2048,ids+i*8,probs+i*8,residual+i*2048);
+        return;
+    }
+#endif
     const int pairs=n*8;
     std::vector<int> order(pairs), boundaries{0};
     std::iota(order.begin(),order.end(),0);

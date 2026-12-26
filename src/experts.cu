@@ -621,12 +621,7 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
 }
 
 void Experts::report(std::ostream& out) const {
-    out<<"host_q3_percent="<<FD3_HOST_Q3_PERCENT
-#ifdef FD3_HOST_A8
-       <<" activation_bits=8\n";
-#else
-       <<" activation_bits=15\n";
-#endif
+    out<<"host_q3_percent="<<FD3_HOST_Q3_PERCENT<<" activation_bits="<<activation_report()<<'\n';
     if (impl_->hot)
         out<<"expert_hot frozen="<<impl_->frozen<<" uploaded="<<impl_->uploaded<<" freeze_ms="<<impl_->freeze_ms<<'\n';
     for (int i=0;i<40;++i) {

@@ -1,6 +1,7 @@
 // Serial diagnostic driver. The public API never consumes oracle inputs.
 #include "lab.hpp"
 #include "hybrid.hpp"
+#include "precision.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -116,6 +117,8 @@ void run(Hybrid& engine,const Model& model,Trial& t,const std::filesystem::path&
     if(trace) {
         log.exceptions(std::ios::badbit | std::ios::failbit);
         log.open(path.string()+".trace");
+        log<<"lab feedback="<<(t.target.empty() ? "free" : "forced")
+           <<" route="<<(t.routes.empty() ? "native" : "oracle")<<'\n';
     }
     t.decisions.clear();
     t.changed=0;
@@ -150,6 +153,12 @@ void run(Hybrid& engine,const Model& model,Trial& t,const std::filesystem::path&
     for(size_t i=0;i<t.decisions.size();++i)
         output<<t.decisions[i]<<(i%10==9 ? '\n' : ' ');
     output.close();
+    output.open(path.string()+".mode");
+    output<<(t.target.empty() ? "free" : "forced")<<' '<<int(t.mode)<<' '
+          <<int(math)<<' '<<engine.slots<<' '<<t.request.seed<<' '<<t.request.max_frames;
+    for (int id:t.request.prompt) output<<' '<<id;
+    output<<'\n';
+    output.close();
     std::cout<<path.filename().string()<<' '<<frames<<' '<<t.changed<<' '
              <<std::setprecision(10)<<first<<' '<<last<<' '<<wall<<std::endl;
 }
@@ -158,8 +167,8 @@ void run(Hybrid& engine,const Model& model,Trial& t,const std::filesystem::path&
 int main(int argc,char** argv) try {
     using namespace fd3;
     using namespace fd3::lab;
-    if (argc<7) throw std::invalid_argument(
-        "model output free|locked|point|ids|full slots rounds case... (0 rounds for tracing)");
+    if (argc<8) throw std::invalid_argument(
+        "model output free|locked|point|ids|full slots rounds native|both|input|middle|fp|tree|fold case... (0 rounds for tracing)");
     std::vector<std::string> names={"free","locked","point","ids","full"};
     auto it=std::find(names.begin(),names.end(),argv[3]);
     int slots=std::stoi(argv[4]), rounds=std::stoi(argv[5]);
@@ -167,8 +176,13 @@ int main(int argc,char** argv) try {
     auto mode=Intervention(it-names.begin());
     if (mode>Intervention::locked && slots)
         throw std::invalid_argument("forced host routes require zero resident experts");
+    std::vector<std::string> arithmetic={"native","both","input","middle","fp","tree","fold"};
+    auto policy=std::find(arithmetic.begin(),arithmetic.end(),argv[6]);
+    if (policy==arithmetic.end()) throw std::invalid_argument("unknown expert arithmetic");
+    math=Math(policy-arithmetic.begin());
+    if (math!=Math::native && slots) throw std::invalid_argument("float controls require zero slots");
     std::vector<Trial> cases;
-    for (int i=6;i<argc;++i) cases.emplace_back(mode,argv[i]);
+    for (int i=7;i<argc;++i) cases.emplace_back(mode,argv[i]);
     std::filesystem::path out(argv[2]);
     if (!std::filesystem::create_directory(out)) throw std::runtime_error("need new output directory");
     Model model{argv[1]};
