@@ -29,7 +29,8 @@ static int schedule_test(fd3_model* m, fd3_options opt) {
     opt.seed=17;
     interrupted.stop=9*2048;
     unsigned policy=FD3_BATCH_PREFILL|FD3_CACHE_PREFIX|FD3_PIPELINE|FD3_ASYNC_DAC;
-    if (fd3_cuda_ex(m,40,1,0,1,128)!=FD3_ERROR ||
+    if (fd3_cuda_ex(m,40,1,0,1,256)!=FD3_ERROR ||
+        fd3_cuda_ex(m,40,1,0,1,FD3_PACED_PACKETS)!=FD3_ERROR ||
         fd3_cuda_ex(m,40,0,0,1,FD3_L2_PREFETCH)!=FD3_ERROR ||
         fd3_cuda_ex(m,39,8,0,1,FD3_ADAPTIVE_SLOTS)!=FD3_ERROR ||
         fd3_cuda_ex(m,40,0,0,1,FD3_ADAPTIVE_SLOTS)!=FD3_ERROR ||

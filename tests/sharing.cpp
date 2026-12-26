@@ -57,7 +57,7 @@ int main(int argc, char** argv) try {
     Model a(fd3_open(path),fd3_close);
     require(bool(a),"open");
     auto flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_ASYNC_DAC|FD3_PIPELINE|
-               FD3_SHORT_PACKETS|FD3_ADAPTIVE_SLOTS;
+               FD3_SHORT_PACKETS|FD3_PACED_PACKETS|FD3_ADAPTIVE_SLOTS;
     require(fd3_cuda_ex(a.get(),40,2,0,1,flags)==FD3_OK,"configure");
     require(!fd3_fork(a.get()),"fork before warmup");
     request(a.get(),0);

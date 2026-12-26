@@ -102,7 +102,7 @@ int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t 
 int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t compact,
                 uint32_t flags) try {
 #ifdef FD3_CUDA
-    if (!model || cpu>40 || slots>256 || compact>1 || flags>127) return failed("invalid CUDA plan");
+    if (!model || cpu>40 || slots>256 || compact>1 || flags>255) return failed("invalid CUDA plan");
     Operation use(*model);
     model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib,compact!=0,flags);
     error_text[0]=0;

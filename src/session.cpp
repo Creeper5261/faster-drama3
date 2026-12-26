@@ -189,7 +189,10 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         pending.push_back(last);
         // Build playback credit gradually before switching to full DAC blocks.
         size_t chunk = early_chunks && i<=32 ? 4 : 8;
-        if (flags & FD3_SHORT_PACKETS) chunk=i<=8 ? 1 : i<=16 ? 2 : chunk;
+        // At near-realtime speed a 4 -> 8 step on frame 33 can exhaust
+        // the player's buffer. Keep packet sizes deterministic on replay.
+        if (flags & FD3_PACED_PACKETS) chunk=i<=8 ? 1 : i<=32 ? 2 : i<=80 ? 4 : 8;
+        else if (flags & FD3_SHORT_PACKETS) chunk=i<=8 ? 1 : i<=16 ? 2 : chunk;
         if ((i == 0 || pending.size() == chunk) && !emit(i>((flags & FD3_SHORT_PACKETS)?5:0))) return Finish::cancelled;
     }
     return emit(false) ? finish : Finish::cancelled;
@@ -233,6 +236,8 @@ struct Hybrid::State {
           backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
+    if ((schedule & FD3_PACED_PACKETS) && !(schedule & FD3_SHORT_PACKETS))
+        throw std::invalid_argument("paced delivery requires short packets");
     if ((schedule & (FD3_ADAPTIVE_SLOTS|FD3_L2_PREFETCH)) && (prefix!=40 || !capacity))
         throw std::invalid_argument("hot expert scheduling requires 40 CPU layers and a positive slot budget");
     if (prefix==40 && capacity && (schedule & FD3_CACHE_PREFIX) && !(schedule & FD3_BATCH_PREFILL))

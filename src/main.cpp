@@ -20,7 +20,7 @@ constexpr char usage[] =
     "  --preload (read all weights into host RAM before the first request)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
     "         [--adaptive-slots --l2-prefetch  (require 40 CPU layers and --slots N > 0)]\n"
-    "         [--cache-prefix --batch-prefill --pipeline --async-dac --short-packets]\n"
+    "         [--cache-prefix --batch-prefill --pipeline --async-dac --short-packets|--paced-packets]\n"
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
     "Additional texts reuse one model and produce OUTPUT-2.wav, OUTPUT-3.wav, ...\n"
@@ -114,6 +114,7 @@ int run(const std::vector<std::string>& args) {
         if (key == "--adaptive-slots") { flags |= FD3_ADAPTIVE_SLOTS; plan=true; continue; }
         if (key == "--l2-prefetch") { flags |= FD3_L2_PREFETCH; plan=true; continue; }
         if (key == "--pipeline") { flags |= FD3_PIPELINE; plan=true; continue; }
+        if (key == "--paced-packets") { flags |= FD3_SHORT_PACKETS|FD3_PACED_PACKETS; plan=true; continue; }
         if (key == "--short-packets") { flags |= FD3_SHORT_PACKETS; plan=true; continue; }
         if (key == "--async-dac") { flags |= FD3_ASYNC_DAC; plan=true; continue; }
         if (key == "--compact-tower") { compact = plan = true; continue; }

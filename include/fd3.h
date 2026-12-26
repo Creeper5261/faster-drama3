@@ -70,7 +70,10 @@ enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        FD3_ADAPTIVE_SLOTS=32,
        /* Warm the next dense projection in L2 during host expert work.
           Requires a calibrated GPU subset with 40 CPU layers. */
-       FD3_L2_PREFETCH=64 };
+       FD3_L2_PREFETCH=64,
+       /* Extend the short-packet ramp under concurrent load. Requires
+          FD3_SHORT_PACKETS. Keep this setting fixed for exact replay. */
+       FD3_PACED_PACKETS=128 };
 FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                        uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
 /* One call per utterance. Use the same handle for consecutive calls.
