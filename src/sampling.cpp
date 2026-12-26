@@ -1,4 +1,6 @@
 #include "sampling.hpp"
+#include "decision_trace.hpp"
+#include <ostream>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -46,12 +48,15 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
     for (int id : rank) total += std::exp(scaled[id] - peak);
     double cumulative = 0;
     float best = -1, legal_peak = 0;
+    Signature order, eligible;
+    int kept = 0;
     int winner = -1;
     for (size_t i = 0; i < keep; ++i) {
         const uint64_t hi = rng_();
         const uint64_t bits = (hi << 32) | rng_();
         double u = (bits & ((1ull << 53) - 1)) * 0x1p-53;
         int id = rank[i];
+        if (tracing_) order.append(id);
         float prob = static_cast<float>(std::exp(scaled[id] - peak) / total);
         cumulative += prob;
         if (static_cast<size_t>(id) >= legal) continue;
@@ -59,6 +64,7 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
         if (winner < 0) legal_peak = scaled[id];
         else if ((k > 0 && i >= static_cast<size_t>(k)) ||
                  (p < 1.f && static_cast<float>(cumulative) > p) || prob < epsilon) continue;
+        if (tracing_) { eligible.append(id); ++kept; }
         float noise = static_cast<float>(-std::log1p(-u));
         float score = std::exp(scaled[id] - legal_peak) / noise;
         if (winner < 0 || score > best) {
@@ -67,7 +73,18 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
         }
     }
     rng_.discard(2*(rank.size()-keep));
+    if (tracing_) decisions_.push_back({signature(logits), order.bits, eligible.bits, kept, winner});
     return winner;
+}
+
+// Called on the request thread after the pipelined Tower tail has joined.
+// Draws start with C0 and (except for argmax fallback) its repetition retry.
+void Sampler::flush(std::ostream& out, size_t frame) {
+    int draw = 0;
+    for (auto d : decisions_)
+        out << "draw " << frame << ' ' << draw++ << ' ' << d.logits << ' ' << d.order
+            << ' ' << d.eligible << ' ' << d.kept << ' ' << d.winner << '\n';
+    decisions_.clear();
 }
 
 void Sampler::observe(int id) {

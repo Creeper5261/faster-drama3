@@ -1,6 +1,7 @@
 #include "cuda_backbone.hpp"
 #include "cuda_common.cuh"
 #include "experts.hpp"
+#include "decision_trace.hpp"
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cmath>
@@ -493,6 +494,9 @@ struct CudaBackbone::Impl {
             stat.moe_ms+=expert;
         }
         if(trace) for(int k=0;k<count;++k) {
+            *trace<<"layer_bits "<<position+k<<' '<<i<<' '
+                  <<signature({h.input+k*width,width})<<' '
+                  <<signature({h.residual+k*width,width})<<'\n';
             *trace<<"route "<<position+k<<' '<<i;
             for(int j=0;j<8;++j) *trace<<' '<<ids[k*8+j]<<' '<<prob[k*8+j];
             *trace<<'\n';

@@ -571,6 +571,8 @@ void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
     impl_->pos = 0;
 }
 
+Sampler& CudaSpeech::sampler() { return impl_->sampler; }
+
 void CudaSpeech::prefill(const Vec& hidden) {
     impl_->text(std::span<const Vec>(&hidden, 1));
 }

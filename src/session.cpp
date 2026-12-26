@@ -191,6 +191,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                                      <<" tail_wait_s="<<elapsed()-t-overlap<<'\n';
                 }
             } else frame=speech.sample(hidden);
+            if (trace) speech.sampler().flush(*trace,i);
         } else
 #endif
         frame=speech.sample(hidden);
@@ -365,6 +366,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
     try {
         auto activity=s.backbone.begin(trace);
         s.speech.reset(r.seed,r.sampling,r.prompt);
+        s.speech.sampler().trace(trace!=nullptr);
         s.dac.reset();
         auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true,flags,&s.prefix);
         if(trace) s.backbone.report(*trace);

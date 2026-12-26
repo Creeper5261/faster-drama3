@@ -18,6 +18,8 @@ class Sampler {
 public:
     Sampler(uint32_t seed, Sampling options);
     void observe(int id);
+    void trace(bool enable) { tracing_ = enable; }
+    void flush(std::ostream&, size_t frame);
     int semantic(const Vec& logits); // column zero is EOS
     int residual(const Vec& logits);
 private:
@@ -25,5 +27,11 @@ private:
     std::mt19937 rng_;
     std::deque<int> recent_;
     Sampling options_;
+    struct Decision {
+        uint64_t logits, order, eligible;
+        int kept, winner;
+    };
+    bool tracing_ = false;
+    std::vector<Decision> decisions_;
 };
 }
