@@ -105,9 +105,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         // The next row after the saved user header is always text. No
         // target code or sampling history enters the checkpoint. Use the
         // same batch boundary on a cache miss and with caching disabled.
-        const size_t envelope=conditioning.empty()?16:request.prefix_rows;
+        const size_t envelope=request.prefix_rows;
         bool hit=false;
-        if (ids.size()>envelope) {
+        if (envelope && ids.size()>envelope) {
             PrefixKey key{format,std::span<const int>(ids).first(envelope),
                           conditioning.empty()?conditioning:conditioning.first(envelope)};
             const size_t split=backbone.prefix_floats(envelope);

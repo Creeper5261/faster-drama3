@@ -76,6 +76,7 @@ class Speech(unittest.TestCase):
             self.assertEqual(s.prompt_rows(TEXT), base)
 
     def test_reference_cache(self):
+        alternate = "<|speaker:2|>Different opening."
         with tempfile.TemporaryDirectory() as tmp, Session(MODEL, library=LIBRARY) as session:
             path = Path(tmp) / "ref.wav"
             with wave.open(str(path), "wb") as wav:
@@ -117,15 +118,20 @@ class Speech(unittest.TestCase):
                 sibling.set_references()
                 self.assertLess(sibling.prompt_rows(TEXT), rows)
                 self.assertEqual(render(sibling, "clear", TEXT)[0], 0)
+                # No speaker tag or first word may enter the plain user header.
+                plain = render(sibling, "plain", alternate)
+                self.assertGreater(plain[0], 0)
             hit = render(session, "hit", TEXT)
             self.assertGreater(hit[0], 16)
             self.assertEqual(hit[1:], first[1:])
             stats = session.cache_stats()
-            self.assertEqual((stats["entries"], stats["hits"], stats["misses"]), (3, 2, 3))
+            self.assertEqual((stats["entries"], stats["hits"], stats["misses"]), (3, 3, 3))
             self.assertLessEqual(stats["peak_bytes"], 256 << 20)
             session.reset_cache(0)
             disabled = render(session, "disabled", TEXT)
             self.assertEqual(disabled, first)
+            session.set_references()
+            self.assertEqual(render(session, "plain_disabled", alternate)[1:], plain[1:])
             self.assertEqual(session.cache_stats()["bytes"], 0)
 
     def test_roundtrip(self):

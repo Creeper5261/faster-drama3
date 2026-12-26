@@ -11,7 +11,7 @@ struct Request {
     size_t max_frames;
     Sampling sampling{};
     std::vector<Codes> audio{};
-    size_t prefix_rows=16;
+    size_t prefix_rows=0; // Only the tokenizer can identify a reusable user header.
 };
 Finish generate(const Model&, const Request&, const Sink&, std::ostream* trace = nullptr);
 }
