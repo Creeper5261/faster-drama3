@@ -158,6 +158,12 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
     Finish finish = Finish::limit;
     for (size_t i = 0; i < request.max_frames; ++i) {
         double before=elapsed();
+#ifdef FD3_CUDA
+        if constexpr (std::is_same_v<B,CudaBackbone>) {
+            if (flags & (FD3_BALANCE|FD3_OBSERVE|FD3_GUARD_L2))
+                backbone.audio_pending(decoding.valid());
+        }
+#endif
         if (i && !advanced) hidden = backbone.step(speech.feedback(last));
         double middle=elapsed();
         double overlap=0;
@@ -256,7 +262,7 @@ struct Hybrid::State {
     CudaDac dac;
     State(const Model& m,size_t n,int cpu,int slots,bool compact,uint32_t flags,size_t bytes)
         : group(std::make_shared<std::mutex>()), reservation(bytes), capacity(n),
-          backbone(m,n,cpu,slots,flags & FD3_ADAPTIVE_SLOTS,flags & FD3_L2_PREFETCH),
+          backbone(m,n,cpu,slots,flags & FD3_ADAPTIVE_SLOTS,flags & FD3_L2_PREFETCH,flags),
           speech(m,0,{}, {},n,compact), dac(m) {}
     State(State& src, ShareWeights tag)
         : group(src.group), reservation(src.reservation), capacity(src.capacity), prefix(src.prefix),
@@ -288,6 +294,8 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
     uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
     flags|=FD3_L2_PREFETCH|feedback;
+    if (!pool->slots && (feedback & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)))
+        throw std::invalid_argument("expert feedback requires a resident bank");
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     if (plan.sessions>1) flags|=FD3_PACED_PACKETS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);

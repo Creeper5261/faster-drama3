@@ -107,7 +107,7 @@ typedef struct fd3_cuda_plan {
 FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
 /* Opt-in feedback controls. A zero mask selects the original plan.
    Playback estimates a continuous clock with 200 ms of initial credit. */
-enum { FD3_PLAYBACK=256 };
+enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048 };
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);
 
 /* One call per utterance. Use the same handle for consecutive calls.

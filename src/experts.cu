@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "dispatch.hpp"
 #include "expert_team.hpp"
 #include "hot_layout.hpp"
 #include "resident_slots.cuh"
@@ -110,12 +111,16 @@ __global__ void publish(const int* slots,const float4* src,float4* dst) {
 }
 
 // Issue one read per L2 sector. These loads affect cache residency only.
+template<bool feedback=false>
 __global__ void lookahead(const int* slots,const Byte* p) {
-    int misses=0;
-    #pragma unroll
-    for (int i=0;i<8;++i) misses+=!slots || slots[i]<0;
-    // A short CPU tail cannot pay for another full matrix read.
-    if (misses<4) return;
+    if constexpr (feedback) {
+        if (!*slots) return;
+    } else {
+        int misses=0;
+        #pragma unroll
+        for (int i=0;i<8;++i) misses+=!slots || slots[i]<0;
+        if (misses<4) return;
+    }
     auto addr=reinterpret_cast<const volatile unsigned*>(p);
     (void)addr[(blockIdx.x*256+threadIdx.x)*8];
 }
@@ -184,11 +189,24 @@ struct Experts::Impl {
     Pinned stage;
     cudaStream_t stream = nullptr;
 
-    Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots) :
+    uint32_t feedback;
+    DispatchPolicy policy;
+    bool audio=false;
+    int position=0;
+    std::ostream* trace=nullptr;
+    // Reuse the idle prompt scratch after the eight published expert rows.
+    // Both host and GPU addresses are lane-local and fixed across capture.
+    static DispatchWire* wire(Byte* ptr) {
+        constexpr size_t offset=8*2048*sizeof(float);
+        static_assert(offset+sizeof(DispatchWire)<=prompt_work*sizeof(float));
+        return reinterpret_cast<DispatchWire*>(ptr+offset);
+    }
+    Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots, uint32_t flags) :
         cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0), adaptive(dynamic_slots),
         cache(std::make_shared<gpu::Device<Byte>>((hot ? 40 : 40-cpu)*capacity*stride)),
         routes(hot ? 40*256+8 : 0),
-        work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0) {
+        work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0),
+          feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)) {
         for (int i=0; i<40; ++i) {
             int k=0;
             for (auto part : {"gate","up","down"})
@@ -207,7 +225,7 @@ struct Experts::Impl {
         : cpu(src.cpu), capacity(src.capacity), hot(src.hot), adaptive(src.adaptive),
           frozen(src.frozen), offsets(src.offsets), cache(src.cache),
           routes(hot ? 40*256+8 : 0), work(hot ? prompt_work : 0),
-          stage(hot ? prompt_work*sizeof(float) : 0) {
+          stage(hot ? prompt_work*sizeof(float) : 0), feedback(src.feedback) {
         for (int i=0;i<40;++i) {
             auto& b=banks[i];
             const auto& from=src.banks[i];
@@ -323,21 +341,38 @@ struct Experts::Impl {
         auto t=timing ? Clock::now() : Clock::time_point{};
         Bank& b=banks[layer];
         int count=0;
-        unsigned mask=0;
-        for (int j=0; j<8; ++j)
-            if (b.slot[ids[j]]>=0) { ++count; mask|=1u<<j; }
+        unsigned mask=0, resident=0;
+        auto control=feedback ? wire(stage.ptr) : nullptr;
+        int limit=feedback ? control->plan.cap : 8;
+        for (int j=0; j<8; ++j) {
+            if (b.slot[ids[j]]<0) continue;
+            resident|=1u<<j;
+            if (count<limit) { ++count; mask|=1u<<j; }
+        }
         b.hits+=count;
         if (count) ++b.split_calls;
         float* pinned=reinterpret_cast<float*>(stage.ptr);
         alignas(64) float outputs[8*2048];
+        double host_before=0, join_before=0;
         if (timing) {
             timing->hits+=count;
             timing->enqueue_ms+=lap(t);
+            host_before=timing->host_ms;
+            join_before=timing->join_ms;
         }
         if (count<8) Experts::host_split(team,b.weights,input,ids,mask,outputs);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
         if (timing) timing->join_ms+=lap(t);
+        if (feedback) {
+            if (mask!=control->mask) throw std::logic_error("CPU and GPU rank masks disagree");
+            double host=timing->host_ms-host_before, join=timing->join_ms-join_before;
+            if (trace) *trace<<"dispatch "<<position<<' '<<layer
+                <<" resident="<<resident<<" gpu="<<control->mask<<" cpu="<<(255u^mask)
+                <<" cap="<<limit<<" threshold="<<control->plan.min_misses<<" l2="<<control->read
+                <<" audio="<<audio<<" host_ms="<<host<<" join_ms="<<join<<'\n';
+            policy.observe(8-count,host,join);
+        }
         // Preserve the CPU compilation unit and its FMA policy on all misses.
         if (!count) return Experts::merge_misses(outputs,probs,residual);
         for (int j=0; j<8; ++j) {
@@ -399,13 +434,13 @@ struct Experts::Impl {
     }
 };
 
-Experts::Experts(const Model& model, int cpu_layers, int slots, bool adaptive) {
+Experts::Experts(const Model& model, int cpu_layers, int slots, bool adaptive, uint32_t flags) {
     budget(model,cpu_layers,slots);
     // The immutable GGUF remains live. Budget the additional CPU bank
     // against memory available *after* any model preload.
     const size_t bytes = size_t(cpu_layers)*256*FD3_HOST_Q3_PERCENT/100*3*4096*112;
     if (bytes) require_host_memory(bytes,"CPU expert repack");
-    impl_=std::make_unique<Impl>(model,cpu_layers,slots,adaptive);
+    impl_=std::make_unique<Impl>(model,cpu_layers,slots,adaptive,flags);
 }
 Experts::Experts(Experts& source, ShareWeights tag) {
     auto& src=*source.impl_;
@@ -427,12 +462,31 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     int* slots=h.routes.get()+40*256;
     float* mid=h.work.get();
     float* out=mid+8*512;
-    gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
+    int* read=reinterpret_cast<int*>(out+8*2048);
+    if (h.feedback)
+        gpu::resident_slots<true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
+                                                    Impl::wire(h.stage.mapped),bytes>=8192 ? read : nullptr);
+    else gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
     gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),slots,input,mid);
     down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
-    if (bytes>=8192) lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
+    if (bytes>=8192) {
+        if (h.feedback) lookahead<true><<<bytes/8192,256,0,stream>>>(read,next);
+        else lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
+    }
+}
+
+void Experts::audio_pending(bool active) { impl_->audio=active; }
+void Experts::plan(int position, std::ostream* trace) {
+    auto& h=*impl_;
+    if (!h.feedback) return;
+    h.position=position;
+    h.trace=trace;
+    auto* wire=Impl::wire(h.stage.ptr);
+    wire->plan=h.policy.plan(h.feedback,h.audio);
+    wire->mask=256;
+    wire->read=-1;
 }
 
 void Experts::resize_team(unsigned active) {
@@ -473,7 +527,9 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     if (impl_->hot) {
         if (impl_->frozen) {
             if (!upstream) throw std::logic_error("resident decode requires a captured stream");
-            return impl_->split(layer,input,ids,probs,residual,upstream,timing);
+            Timing local;
+            return impl_->split(layer,input,ids,probs,residual,upstream,
+                                impl_->feedback && !timing ? &local : timing);
         }
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];

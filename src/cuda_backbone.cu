@@ -400,9 +400,9 @@ struct CudaBackbone::Impl {
         Experts::Timing times;
     };
     struct Profile { Phase prefill[40], decode[40]; } profile;
-    Impl(const Model& m,int n,int prefix,int slots,bool adaptive,bool prefetch)
+    Impl(const Model& m,int n,int prefix,int slots,bool adaptive,bool prefetch,uint32_t flags)
         : io(prefix==40 && (slots>0 || prefetch)), scratch(chunk*(16448+std::max(n*16,512))),
-          bank(std::make_shared<LayerBank>(m,n)), experts(m,prefix,slots,adaptive),
+          bank(std::make_shared<LayerBank>(m,n)), experts(m,prefix,slots,adaptive,flags),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
         if(gain.size()!=width) throw std::runtime_error("invalid final norm");
         if (prefetch) {
@@ -451,7 +451,10 @@ struct CudaBackbone::Impl {
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
-        if(count==1 && !prompt) history[i].graph.launch(io.stream);
+        if(count==1 && !prompt) {
+            experts.plan(position,trace);
+            history[i].graph.launch(io.stream);
+        }
         else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
@@ -539,8 +542,9 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     return LayerBank::q8_bytes + router + (24u<<20) + sizeof(Exchange)
            + sizeof(float)*(recurrent+n*10*1024+scratch);
 }
-CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch)
-    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch)) {}
+CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch,uint32_t flags)
+    : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch,flags)) {}
+void CudaBackbone::audio_pending(bool active) { impl_->experts.audio_pending(active); }
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;

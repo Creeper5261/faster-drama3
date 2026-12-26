@@ -8,7 +8,7 @@ class ExpertTeam;
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
 public:
-    Experts(const Model&, int cpu_layers, int slots, bool adaptive);
+    Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
@@ -24,6 +24,8 @@ public:
     void capture(int layer, const float* logits, const float* input, CUstream_st* stream,
                  const unsigned char* next, int bytes);
     void resize_team(unsigned active);
+    void plan(int position, std::ostream* trace);
+    void audio_pending(bool active);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
