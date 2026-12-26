@@ -1,0 +1,181 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import sys
+from threading import Thread
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+from faster_drama3 import Busy, Finish, Placement, Pool, cuda_pool
+from faster_drama3.server import Server
+
+LIBRARY = sys.argv[1]
+MODEL = os.environ.get("FD3_TEST_MODEL") if "--cuda" in sys.argv else None
+
+
+class Source:
+    reusable = True
+
+    def close(self):
+        self.reusable = False
+
+    placement = Placement(128, 1, 0, False, 0, 0, 0, 0)
+
+    def prompt_rows(self, text):
+        return 32
+
+    def speak(self, text, sink, **opts):
+        sink(b"1234")
+        sink(b"abcd")
+        return Finish.EOS
+
+
+@contextmanager
+def serving(pool):
+    with Server(pool) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def call(port, request=None, **headers):
+    client = HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        if request is None:
+            client.request("GET", "/health", headers=headers)
+        else:
+            client.request("POST", "/v1/audio/speech", json.dumps(request),
+                           {"Content-Type": "application/json", **headers})
+        response = client.getresponse()
+        body = response.read()
+        if response.getheader("Content-Type") == "application/json":
+            body = json.loads(body)
+        return response.status, body
+    finally:
+        client.close()
+
+
+def wait_count(pool, n):
+    until = time.monotonic() + 2
+    while pool.state()["waiting"] != n:
+        if time.monotonic() > until:
+            raise AssertionError("Unexpected queue length")
+        time.sleep(0.001)
+
+
+class Admission(unittest.TestCase):
+    def test_order_and_deadlines(self):
+        pool = Pool([Source()], 2)
+        order = []
+
+        def take(seconds):
+            with pool.reserve(seconds):
+                order.append(seconds)
+
+        with ThreadPoolExecutor(2) as threads:
+            with pool.reserve():
+                with self.assertRaises(Busy):
+                    take(0)
+                with self.assertRaises(Busy):
+                    take(0.01)
+                with self.assertRaises(ConnectionAbortedError), pool.reserve(5, lambda: True):
+                    self.fail()
+                first = threads.submit(take, 10)
+                wait_count(pool, 1)
+                second = threads.submit(take, 5)
+                wait_count(pool, 2)
+                with self.assertRaises(Busy):
+                    take(1)
+            for future in (first, second):
+                future.result(timeout=3)
+        self.assertEqual(order, [5, 10])
+        self.assertEqual(pool.state()["active"], 0)
+
+    def test_shutdown_and_retirement(self):
+        source = Source()
+        pool = Pool([source], 1)
+        with self.assertRaises(ConnectionAbortedError), pool.reserve(1, lambda: True):
+            self.fail()
+        with ThreadPoolExecutor(1) as workers, pool.reserve():
+            waiting = workers.submit(self.assert_waiter_stops, pool)
+            wait_count(pool, 1)
+            pool.close()
+            waiting.result(timeout=1)
+            self.assertTrue(source.reusable)
+        self.assertFalse(source.reusable)
+        self.assert_waiter_stops(pool)
+        self.assertEqual(pool.state()["active"], 0)
+        pool = Pool([Source()], 1)
+        with pool.reserve() as lane:
+            lane.reusable = False
+        self.assertEqual(pool.state()["retired"], 1)
+        self.assert_waiter_stops(pool)
+
+    def assert_waiter_stops(self, pool):
+        with self.assertRaises(Busy), pool.reserve(10):
+            self.fail()
+
+    def test_api(self):
+        pool = Pool([Source()], 0)
+        with serving(pool) as port:
+            self.assertEqual(call(port)[1]["active"], 0)
+            self.assertEqual(call(port, Host="other.invalid")[0], 403)
+            self.assertEqual(call(port, Origin="null")[0], 403)
+            for bad in ([], {}, {"input": " "}, {"input": "a", "seed": True},
+                        {"input": "a", "trace_path": "unavailable"},
+                        {"input": "a", "max_frames": 97}):
+                self.assertEqual(call(port, bad)[0], 400)
+            with pool.reserve():
+                self.assertEqual(call(port, {"input": "hello"})[0], 503)
+            self.assertEqual(call(port, {"input": "hello"}), (200, b"1234abcd"))
+
+
+@unittest.skipUnless(MODEL, "Set FD3_TEST_MODEL in a CUDA build for live streaming")
+class Live(unittest.TestCase):
+    def test_live(self):
+        with cuda_pool(MODEL, library=LIBRARY, positions=384, sessions=2,
+                       compact_tower=True, vram_mib=4096, max_queue=1) as pool:
+            request = {"input": "The wind has picked up again.", "max_frames": 20}
+            with serving(pool) as port:
+                expected = call(port, request)
+                self.assertEqual(expected[0], 200)
+                self.assertEqual(len(expected[1]), 20 * 2048 * 2)
+                other = {**request, "input": "What did the letter say?", "seed": 901}
+                second = call(port, other)
+                self.assertEqual(second[0], 200)
+                self.assertNotEqual(second, expected)
+                with ThreadPoolExecutor(2) as threads:
+                    for pair in (((request, expected), (other, second)),
+                                 ((other, second), (request, expected))):
+                        runs = [(threads.submit(call, port, body), ref) for body, ref in pair]
+                        for future, ref in runs:
+                            self.assertEqual(future.result(timeout=15), ref)
+                with pool.reserve(), pool.reserve():
+                    self.assertEqual(call(port, {**request, "wait_ms": 10})[0], 503)
+                client = HTTPConnection("127.0.0.1", port, timeout=10)
+                client.request("POST", "/v1/audio/speech", json.dumps(request),
+                               {"Content-Type": "application/json"})
+                with client.getresponse() as response:
+                    self.assertEqual(response.read(4096), expected[1][:4096])
+                client.close()
+                until = time.monotonic() + 5
+                while pool.state()["active"] and time.monotonic() < until:
+                    time.sleep(0.01)
+                self.assertEqual(pool.state()["active"], 0)
+                self.assertEqual(call(port)[1]["disconnects"], 1)
+                self.assertEqual(call(port, request), expected)
+        self.assertTrue(pool.state()["closed"])
+        with self.assertRaises(Busy), pool.reserve():
+            self.fail()
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]])

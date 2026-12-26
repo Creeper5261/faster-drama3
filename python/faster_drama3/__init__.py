@@ -2,7 +2,8 @@
 
 from ._native import Error
 from .session import Finish, Placement, Session
+from .pool import Busy, Pool, cuda_pool
 
 SAMPLE_RATE = 44100
 
-__all__ = ["Error", "Finish", "Placement", "Session", "SAMPLE_RATE"]
+__all__ = ["Error", "Finish", "Placement", "Session", "SAMPLE_RATE", "Busy", "Pool", "cuda_pool"]
