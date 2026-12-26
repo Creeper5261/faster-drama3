@@ -1,5 +1,6 @@
 #include "fd3.h"
 #include "new_output.hpp"
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -18,6 +19,7 @@ using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
     "  --preload (read all weights into host RAM before the first request)\n"
+    "  --auto [--vram-mib N] [--compact-tower] (calibrate a shared CUDA pool)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
     "         [--adaptive-slots --l2-prefetch  (require 40 CPU layers and --slots N > 0)]\n"
     "         [--cache-prefix --batch-prefill --pipeline --async-dac --short-packets|--paced-packets]\n"
@@ -105,7 +107,7 @@ int run(const std::vector<std::string>& args) {
     std::vector<std::string> texts;
     bool trace = false, pcm = false, cuda = false, plan = false;
     uint32_t cpu=40, slots=0, mib=0, flags=0;
-    bool explicit_slots=false, compact=false, preload=false;
+    bool explicit_slots=false, compact=false, preload=false, automatic=false, explicit_cpu=false;
     for (size_t i = 1; i < args.size(); ++i) {
         auto& key = args[i];
         if (key == "--help" || key == "-h") { std::cout << usage; return 0; }
@@ -120,6 +122,7 @@ int run(const std::vector<std::string>& args) {
         if (key == "--compact-tower") { compact = plan = true; continue; }
         if (key == "--preload") { preload=true; continue; }
         if (key == "--cuda") { cuda = true; continue; }
+        if (key == "--auto") { automatic = true; continue; }
         if (key == "--trace") { trace = true; continue; }
         if (key == "--pcm") { pcm = true; continue; }
         if (++i == args.size()) throw std::invalid_argument("missing value for " + key);
@@ -127,7 +130,7 @@ int run(const std::vector<std::string>& args) {
         if (key == "-m" || key == "--model") model = value;
         else if (key == "-t" || key == "--text") texts.push_back(value);
         else if (key == "-o" || key == "--output") out = value;
-        else if (key == "--cpu-layers") { cpu=number<uint32_t>(value); plan=true; }
+        else if (key == "--cpu-layers") { cpu=number<uint32_t>(value); explicit_cpu=plan=true; }
         else if (key == "--slots") { slots=number<uint32_t>(value); explicit_slots=plan=true; }
         else if (key == "--vram-mib") { mib=number<uint32_t>(value); plan=true; }
         else if (key == "--seed") options.seed = number<uint32_t>(value);
@@ -144,6 +147,11 @@ int run(const std::vector<std::string>& args) {
         } else throw std::invalid_argument("unknown option: " + key);
     }
     if (texts.empty() || model.empty() || out.empty()) throw std::invalid_argument(usage);
+    if (automatic && (cuda || explicit_cpu || explicit_slots || flags))
+        throw std::invalid_argument("--auto cannot be combined with a manual CUDA schedule");
+    if (!automatic && !cuda && plan) throw std::invalid_argument("placement requires --cuda or --auto");
+    if (!options.max_frames || options.max_frames>4096)
+        throw std::invalid_argument("expected 1..4096 generated frames");
     std::vector<std::string> names;
     auto extension = path(out).extension().u8string().size();
     for (size_t i = 0; i < texts.size(); ++i) {
@@ -159,7 +167,22 @@ int run(const std::vector<std::string>& args) {
     std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(open_model(model.c_str()),fd3_close);
     if (!handle) throw std::runtime_error(fd3_error());
     if (trace) std::cout<<"model_open_s="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
-    if (!cuda && plan) throw std::invalid_argument("placement requires --cuda");
+    if (automatic) {
+        fd3_cuda_plan selected{};
+        selected.size=sizeof(selected);
+        selected.sessions=1;
+        selected.tower=compact ? FD3_COMPACT_TOWER : FD3_FP16_TOWER;
+        selected.vram_mib=mib;
+        for (const auto& text : texts) {
+            auto rows=fd3_prompt_rows(handle.get(),text.c_str());
+            if (!rows) throw std::runtime_error(fd3_error());
+            selected.positions=std::max(selected.positions,rows+options.max_frames);
+        }
+        if (fd3_cuda_auto(handle.get(),&selected)!=FD3_OK) throw std::runtime_error(fd3_error());
+        std::cout<<"cuda_auto positions="<<selected.positions<<" slots="<<selected.slots
+                 <<" flags="<<selected.scheduling<<" tower="<<(compact?"compact":"fp16")
+                 <<" estimated_mib="<<selected.estimated_mib<<" free_mib="<<selected.free_mib<<std::endl;
+    }
     if (!explicit_slots && cpu<40) slots=24;
     if (cuda && fd3_cuda_ex(handle.get(),cpu,slots,mib,compact,flags)!=FD3_OK)
         throw std::runtime_error(fd3_error());
