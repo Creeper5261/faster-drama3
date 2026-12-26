@@ -78,7 +78,7 @@ int Sampler::draw(const Vec& logits, float temperature, int k, float p, float ep
 }
 
 // Called on the request thread after the pipelined Tower tail has joined.
-// Draws start with C0 and (except for argmax fallback) its repetition retry.
+// Entries 0 and 1 are C0 and its retry. Entries 2..10 are C1..C9.
 void Sampler::flush(std::ostream& out, size_t frame) {
     int draw = 0;
     for (auto d : decisions_)
@@ -98,6 +98,12 @@ int Sampler::semantic(const Vec& logits) {
     int retry = s.mode == Mode::argmax
         ? static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin())
         : draw(logits, 1.f, 30, .95f, 0.f, logits.size());
+    if (tracing_ && s.mode == Mode::argmax) {
+        // A deterministic retry has one candidate and consumes no RNG.
+        Signature only;
+        only.append(retry);
+        decisions_.push_back({decisions_.back().logits, only.bits, only.bits, 1, retry});
+    }
     bool repeated = (first != 0 || s.mode != Mode::standard) &&
         std::find(recent_.begin(), recent_.end(), first) != recent_.end();
     int chosen = repeated ? retry : first;

@@ -5,6 +5,7 @@ not part of the codebook. Natural termination is required by default.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 
 
@@ -42,6 +43,13 @@ def read(lines, allow_limit=False):
                             "draw": (draws, 8)}[kind]
             if key in table or len(row) != width:
                 raise ValueError(f"duplicate or malformed {kind}")
+            if kind == "route":
+                ids = set(map(int, row[3::2]))
+                weights = list(map(float, row[4::2]))
+                if (len(ids) != 8 or min(ids) < 0 or max(ids) >= 256
+                        or any(not 0 <= w <= 1 for w in weights)
+                        or not math.isclose(sum(weights), 1, abs_tol=1e-6)):
+                    raise ValueError("invalid top-8 route")
             table[key] = tuple(row[3:])
 
     if set(meta) != {"cuda", "request", "prompt", "schedule", "host_q3_percent=0", "finish"}:
@@ -71,21 +79,29 @@ def read(lines, allow_limit=False):
     if (len(routes) != 40*len(positions) or layers.keys() != routes.keys()
             or any(p not in positions or not 0 <= i < 40 for p, i in routes)):
         raise ValueError("incomplete layer coverage")
-    semantic = 1 if int(request[2]) == 1 else 2
+    mode = int(request[2])
+    if mode not in (0, 1, 2):
+        raise ValueError("unsupported sampler")
+    semantic = 2
     if (len(draws) != n*9+count*semantic or any(
             not 0 <= f < count or not 0 <= i < semantic+(9 if f < n else 0) for f, i in draws)):
         raise ValueError("incomplete sampling coverage")
-    # Standard and RAS store the retry draw. The argmax fallback is
-    # selected directly from logits, so it has no second draw record.
-    if semantic == 2:
-        recent = [0 if token == "248046" else -1 for token in meta["prompt"][-16:]]
-        for i in range(count):
-            picked = int(draws[i, 0][-1])
-            if picked in recent and (picked != 0 or int(request[2]) != 0):
-                picked = int(draws[i, 1][-1])
-            if picked != (frames[i][0]+1 if i < n else 0):
-                raise ValueError("semantic decision disagrees with frame or EOS")
-            recent = (recent + [picked])[-16:]
+    for (_, j), entry in draws.items():
+        vocabulary = 4097 if j < semantic else (4096 if mode == 0 else 1024)
+        if not (0 < int(entry[-2]) <= vocabulary and 0 <= int(entry[-1]) < vocabulary):
+            raise ValueError("invalid sampler decision")
+    # C0 retry entries are present even for deterministic argmax fallback.
+    recent = [0 if token == "248046" else -1 for token in meta["prompt"][-16:]]
+    for i in range(count):
+        first, retry = draws[i, 0], draws[i, 1]
+        if first[0] != retry[0] or (mode == 1 and (retry[1] != retry[2] or retry[3] != "1")):
+            raise ValueError("invalid semantic retry")
+        picked = int(first[-1])
+        if picked in recent and (picked != 0 or mode != 0):
+            picked = int(retry[-1])
+        if picked != (frames[i][0]+1 if i < n else 0):
+            raise ValueError("semantic decision disagrees with frame or EOS")
+        recent = (recent + [picked])[-16:]
     for i, codes in enumerate(frames):
         if any(int(draws[i, semantic+j][-1]) != c for j, c in enumerate(codes[1:])):
             raise ValueError("residual decision disagrees with frame")
@@ -104,11 +120,11 @@ def compare(a, b):
     result = dict(equal=left == right and a["finish"] == b["finish"],
                   frames=[len(left), len(right)], first_code=first,
                   finish=[a["finish"], b["finish"]], reused=[a["reused"], b["reused"]])
-    # A restored prefix has no layer records. Only compare shared coordinates.
+    # Prefill can be layer-major. Report the first shared mismatch in the
+    # left trace's execution order, ignoring restored prefix coordinates.
     for name in ("layers", "routes", "draws"):
         x, y = a[name], b[name]
-        result["first_"+name] = min((key for key in x.keys() & y.keys() if x[key] != y[key]),
-                                    default=None)
+        result["first_"+name] = next((key for key in x if key in y and x[key] != y[key]), None)
     return result
 
 

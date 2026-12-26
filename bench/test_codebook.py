@@ -34,6 +34,26 @@ class CodebookTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read(example()[:-1] + ["finish length"], allow_limit=True)
 
+    def test_invalid_route(self):
+        for value in ("999 0.125", "2 0.125", "0 nan", "0 0.25"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                read([r.replace("0 0.125", value) for r in example()])
+
+    def test_invalid_decision(self):
+        for value in ("0 2", "4 4097", "4 -1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                read([r.replace("draw 0 1 1 2 3 4 2", "draw 0 1 1 2 3 " + value) for r in example()])
+
+    def test_argmax_retry(self):
+        rows = [r.replace("4 0 0.7", "4 1 0.7").replace("prompt 100", "prompt 248046")
+                .replace("draw 0 0 1 2 3 4 1", "draw 0 0 1 2 3 4 0")
+                .replace("draw 0 1 1 2 3 4 2", "draw 0 1 1 2 2 1 1")
+                .replace("draw 1 1 1 2 3 4 0", "draw 1 1 1 2 2 1 0")
+                for r in example()]
+        self.assertEqual(read(rows)["finish"], "eos")
+        with self.assertRaises(ValueError):
+            read([r.replace("draw 1 1 1 2 2 1 0", "draw 1 1 1 2 2 1 1") for r in rows])
+
     def test_physical_vs_logical(self):
         a = read(example())
         b = read([row.replace("slots=0", "slots=10") for row in example()])

@@ -1,4 +1,5 @@
 #include "sampling.hpp"
+#include <sstream>
 #include <stdexcept>
 
 int main() {
@@ -19,9 +20,18 @@ int main() {
     if (masked.residual(x)!=0) throw std::runtime_error("all top-k columns illegal");
     for (int i=1024; i<4096; ++i) x[i]=-.02f*i;
     fd3::Sampler repeat(17, {fd3::Mode::argmax});
+    repeat.trace(true);
     repeat.observe(8);
     x[3000] = -60;
     if (repeat.semantic(x) != 0) throw std::runtime_error("repeat fallback");
+    std::ostringstream trace;
+    repeat.flush(trace, 7);
+    if (trace.str().find("draw 7 1 ") == std::string::npos || !trace.str().ends_with(" 1 0\n"))
+        throw std::runtime_error("missing argmax retry");
+    fd3::Sampler plain(17, {fd3::Mode::argmax});
+    plain.observe(8);
+    plain.semantic(x);
+    if (repeat.residual(x) != plain.residual(x)) throw std::runtime_error("trace RNG drift");
     try {
         fd3::Sampler invalid(17, {fd3::Mode::standard, .7f, 30, .7f, .1f});
         return 1;
