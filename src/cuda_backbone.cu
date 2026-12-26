@@ -523,16 +523,18 @@ struct CudaBackbone::Impl {
         if(count==1 && !prompt) {
             experts.plan(position,trace,h.header.plan);
             history[i].graph.launch(io.stream);
-#ifdef FD3_PREFETCH_LAB
-            experts.prefetch(i);
-#endif
         }
         else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
         bool early=!prompt && io.ready;
-        if(early) check(cudaEventSynchronize(io.ready));
-        else check(cudaStreamSynchronize(io.stream));
+        if(early) {
+#ifdef FD3_PREFETCH_LAB
+            experts.await_route(i,io.ready);
+#else
+            check(cudaEventSynchronize(io.ready));
+#endif
+        } else check(cudaStreamSynchronize(io.stream));
         auto routed=trace ? Clock::now() : Clock::time_point{};
         int ids[chunk*8];
         float prob[chunk*8];

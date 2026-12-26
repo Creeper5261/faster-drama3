@@ -4,6 +4,7 @@
 #include "dispatch.hpp"
 
 struct CUstream_st;
+struct CUevent_st;
 namespace fd3 {
 class ExpertTeam;
 // Single-stream executor. The mapped model must outlive this object.
@@ -33,7 +34,7 @@ public:
 #endif
     void resize_team(unsigned active);
 #ifdef FD3_PREFETCH_LAB
-    void prefetch(int layer);
+    void await_route(int layer, CUevent_st* ready);
 #endif
     void plan(int position, std::ostream* trace, Dispatch&);
     void dac_active(bool active);

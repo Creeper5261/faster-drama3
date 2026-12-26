@@ -1,6 +1,9 @@
 // fd3-prefetch-lab MODEL DATA NEW_DIR SLOTS ROUNDS POLICIES WARM INPUT...
 // Policies are comma-separated: off, fixed2, markov4, mix1, dry-markov4 ...
+// clipN, staticN and emptyN use N interruptible worker lanes (1/2/4/8).
 // Zero rounds records a single diagnostic pass with per-layer signatures.
+// scanS varies lanes within a request, raceNS rotates four read controls
+// with S in [0,3]. All arms evaluate the same Markov predictor.
 #include "hybrid.hpp"
 #include "../trace_io.hpp"
 #include "predict.hpp"
@@ -23,8 +26,36 @@ struct Policy {
     unsigned budget=0;
     bool read=false;
     int shift=-1;
+    enum Mode { normal, clipped, baseline, empty, scan, race } mode=normal;
+    int lanes=0;
+    bool interruptible() const { return mode!=normal; }
     explicit Policy(const std::string& spec) : name(spec) {
         if(name=="off") return;
+        if(name.starts_with("clip") || name.starts_with("static") || name.starts_with("empty") ||
+           name.starts_with("race") || name.starts_with("scan")) {
+            auto key=name;
+            if(name.starts_with("race") || name.starts_with("scan")) {
+                if(key.back()<'0' || key.back()>'3') throw std::invalid_argument("invalid phase");
+                shift=key.back()-'0';
+                key.pop_back();
+            }
+            if(key=="scan") mode=scan;
+            else {
+                lanes=key.back()-'0';
+                key.pop_back();
+                if(lanes!=1 && lanes!=2 && lanes!=4 && lanes!=8)
+                    throw std::invalid_argument("invalid worker count");
+                if(key=="clip") mode=clipped;
+                else if(key=="static") mode=baseline;
+                else if(key=="empty") mode=empty;
+                else if(key=="race") mode=race;
+                else throw std::invalid_argument("invalid policy");
+            }
+            method=markov;
+            budget=4;
+            read=mode!=empty;
+            return;
+        }
         if(name.size()==6 && name.starts_with("cross") && name[5]>='0' && name[5]<='3') {
             shift=name[5]-'0';
             method=markov;
@@ -68,13 +99,16 @@ struct Trial {
     unsigned arm=0;
     Pick selected{};
     double read_us=0;
+    bool diagnostics=false;
+    std::vector<Traffic> traffic;
+    std::vector<std::array<double,2>> windows;
     Trial(Policy s,const Pool& p) : spec(std::move(s)),hot(p) {}
 };
 thread_local Trial* active=nullptr;
 
-void prepare(int layer,ExpertTeam& team,const unsigned char* const* weights,
-             const int* slots,bool frozen) {
-    if(!active || !active->learner) return;
+cudaError_t await_route(int layer,ExpertTeam& team,const unsigned char* const* weights,
+                        const int* slots,bool frozen,cudaEvent_t ready) {
+    if(!active || !active->learner) return cudaEventSynchronize(ready);
     auto& t=*active;
     if(t.rows.size()<40) {
         t.mismatch|=!frozen;
@@ -86,6 +120,41 @@ void prepare(int layer,ExpertTeam& team,const unsigned char* const* weights,
     if(t.spec.shift>=0) {
         unsigned frame=unsigned(t.rows.size()/40);
         t.arm=(frame*(frame+1)/2+t.spec.shift)%4;
+    }
+    if(t.spec.interruptible()) {
+        int lanes=t.spec.lanes;
+        if(t.spec.mode==Policy::scan) lanes=1<<t.arm;
+        const bool race=t.spec.mode==Policy::race;
+        if(t.spec.mode==Policy::baseline || (race && t.arm==2))
+            t.selected=t.pending.pick[fixed];
+        const bool dry=race && t.arm==0;
+        const bool full=race && t.arm==1;
+        auto start=t.diagnostics ? Clock::now():Clock::time_point{};
+        auto signaled=start;
+        cudaError_t status=cudaSuccess;
+        auto wait=[&]() noexcept {
+            status=cudaEventSynchronize(ready);
+            if(t.diagnostics) signaled=Clock::now();
+        };
+        Traffic tx;
+        if(t.mismatch || dry) {
+            wait();
+        } else if(full) {
+            warm(team,weights,t.selected.ids.data(),4);
+            std::fill_n(tx.touched,4,stripes);
+            wait();
+        } else {
+            tx=opportunistic(team,weights,t.selected.ids.data(),read ? 4:0,lanes,wait);
+        }
+        if(t.diagnostics) {
+            using Us=std::chrono::duration<double,std::micro>;
+            t.read_us=Us(Clock::now()-signaled).count();
+            t.windows.push_back({Us(signaled-start).count(),t.read_us});
+        }
+        t.traffic.push_back(tx);
+        return status;
+    }
+    if(t.spec.shift>=0) {
         auto& past=t.history[t.rows.size()%t.history.size()];
         if(t.arm==0) read=false;
         if(t.arm==1 || t.arm==2) t.selected=t.arm==2 && past.count ? past:t.pending.pick[fixed];
@@ -94,6 +163,7 @@ void prepare(int layer,ExpertTeam& team,const unsigned char* const* weights,
     auto start=t.spec.shift>=0 ? Clock::now() : Clock::time_point{};
     if(read && !t.mismatch) warm(team,weights,t.selected.ids.data(),int(t.selected.count));
     if(t.spec.shift>=0) t.read_us=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+    return cudaEventSynchronize(ready);
 }
 
 void observe(int layer,const int* ids) {
@@ -148,6 +218,11 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
     if(!fs::create_directory(dest)) throw std::runtime_error("duplicate run");
     const auto& request=item.request;
     Trial trial(spec,hot);
+    trial.diagnostics=tracing;
+    if(spec.interruptible()) {
+        trial.traffic.reserve(40*request.max_frames);
+        if(tracing) trial.windows.reserve(40*request.max_frames);
+    }
     if(spec.shift>=0) {
         if(!tracing) throw std::invalid_argument("crossover requires diagnostic mode");
         trial.detail.reserve(40*request.max_frames);
@@ -197,6 +272,20 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
         counters.write(reinterpret_cast<const char*>(trial.detail.data()),
                        std::streamsize(trial.detail.size()*sizeof(trial.detail[0])));
         counters.close();
+    }
+    if(spec.interruptible()) {
+        if(trial.traffic.size()!=trial.rows.size()) throw std::runtime_error("incomplete traffic");
+        auto tx=output(dest/"traffic.u16");
+        tx.write(reinterpret_cast<const char*>(trial.traffic.data()),
+                 std::streamsize(trial.traffic.size()*sizeof(Traffic)));
+        tx.close();
+        if(tracing) {
+            if(trial.windows.size()!=trial.rows.size()) throw std::runtime_error("incomplete timing");
+            auto timing=output(dest/"windows.f64");
+            timing.write(reinterpret_cast<const char*>(trial.windows.data()),
+                         std::streamsize(trial.windows.size()*sizeof(trial.windows[0])));
+            timing.close();
+        }
     }
     auto meta=output(dest/"events.tsv");
     meta<<"run\t"<<engine.slots<<"\t-1\t0\t"<<int(finish)<<'\t'<<wall<<'\n';

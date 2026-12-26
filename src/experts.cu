@@ -529,10 +529,10 @@ void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
 }
 
 #ifdef FD3_PREFETCH_LAB
-void Experts::prefetch(int layer) {
+void Experts::await_route(int layer, cudaEvent_t ready) {
     auto& b=impl_->banks[layer];
-    routing::prepare(layer,impl_->team,b.weights,b.slot,
-                     impl_->hot && impl_->frozen && !impl_->lease && !impl_->feedback);
+    check(routing::await_route(layer,impl_->team,b.weights,b.slot,
+          impl_->hot && impl_->frozen && !impl_->lease && !impl_->feedback,ready));
 }
 #endif
 
