@@ -61,6 +61,8 @@ def load(path=None):
         declare("prefix_cache_reset", c.c_int, P, U32)
     if hasattr(lib, "fd3_encode_wav"):
         declare("encode_wav", U32, P, c.c_char_p, c.POINTER(c.c_int32), U32)
+    if hasattr(lib, "fd3_encode_wav_memory"):
+        declare("encode_wav_memory", U32, P, c.c_char_p, U32, c.POINTER(c.c_int32), U32)
     if hasattr(lib, "fd3_set_references"):
         declare("set_references", c.c_int, P, c.POINTER(Reference), U32)
     declare("prompt_rows", U32, P, c.c_char_p)

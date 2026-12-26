@@ -82,6 +82,9 @@ class Speech(unittest.TestCase):
                 wav.setparams((1, 2, 44100, 0, "NONE", ""))
                 wav.writeframes(b"\x01\x00" * 2049)
             codes = session.encode_wav(path)
+            self.assertEqual(session.encode_wav_bytes(path.read_bytes()), codes)
+            with self.assertRaises(Error):
+                session.encode_wav_bytes(path.read_bytes()[:-1])
             self.assertEqual([len(book) for book in codes], [2] * 10)
             session.set_references([("A", codes)])
             rows = session.prompt_rows(TEXT)

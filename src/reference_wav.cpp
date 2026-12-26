@@ -58,22 +58,14 @@ Vec resample(const Vec& x, uint32_t input_rate, size_t count) {
     }
     return y;
 }
-}
 
-Vec read_reference_wav(const std::filesystem::path& path, size_t max_frames) {
-    std::ifstream file(path,std::ios::binary|std::ios::ate);
-    if (!file) throw std::runtime_error("cannot open reference WAV");
-    const auto file_size=file.tellg();
-    auto read=[&](uint64_t pos, Byte* dst, size_t n) {
-        file.seekg(std::streamoff(pos));
-        if (!file.read(reinterpret_cast<char*>(dst),std::streamsize(n)))
-            throw std::runtime_error("truncated reference WAV");
-    };
+template<class Read>
+Vec parse_wav(uint64_t file_size, Read read, size_t max_frames) {
     Byte buf[40]{};
     read(0,buf,12);
     const uint64_t end=uint64_t(u32(buf+4))+8;
     if (std::memcmp(buf,"RIFF",4) || std::memcmp(buf+8,"WAVE",4) ||
-        file_size < std::streamoff(end)) throw std::invalid_argument("expected RIFF WAVE");
+        file_size < end) throw std::invalid_argument("expected RIFF WAVE");
     uint32_t format=0, channels=0, hz=0, bytes=0, stride=0;
     uint64_t offset=0, size=0;
     for (uint64_t pos=12; pos+8<=end;) {
@@ -125,5 +117,26 @@ Vec read_reference_wav(const std::filesystem::path& path, size_t max_frames) {
     }
     if (hz==rate) return x;
     return resample(x,hz,count);
+}
+} // namespace
+
+Vec read_reference_wav(const std::filesystem::path& path, size_t max_frames) {
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
+    if (!file) throw std::runtime_error("cannot open reference WAV");
+    const auto file_size=file.tellg();
+    auto read=[&](uint64_t pos, Byte* dst, size_t n) {
+        file.seekg(std::streamoff(pos));
+        if (!file.read(reinterpret_cast<char*>(dst),std::streamsize(n)))
+            throw std::runtime_error("truncated reference WAV");
+    };
+    if (file_size<0) throw std::runtime_error("invalid reference WAV size");
+    return parse_wav(uint64_t(file_size),read,max_frames);
+}
+
+Vec read_reference_wav(std::span<const unsigned char> wav, size_t max_frames) {
+    return parse_wav(wav.size(),[&](uint64_t pos, Byte* dst, size_t n) {
+        if (pos>wav.size() || n>wav.size()-pos) throw std::invalid_argument("truncated reference WAV");
+        std::memcpy(dst,wav.data()+pos,n);
+    },max_frames);
 }
 } // namespace fd3

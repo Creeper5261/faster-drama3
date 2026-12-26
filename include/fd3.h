@@ -103,6 +103,10 @@ FD3_API int fd3_prefix_cache_stats(const fd3_model*, fd3_cache_stats*);
 FD3_API uint32_t fd3_encode_wav(const fd3_model*, const char* path, int32_t* codes,
                                 uint32_t capacity_frames);
 
+/* As above, with a borrowed RIFF/WAVE buffer instead of a file path. */
+FD3_API uint32_t fd3_encode_wav_memory(const fd3_model*, const uint8_t* wav, uint32_t bytes,
+                                       int32_t* codes, uint32_t capacity_frames);
+
 /* Install a complete reference list for subsequent requests. Frames are
    row-major [frames,10], C0 through C9. Strings and codes are copied.
    Pass NULL, 0 to clear. An invalid replacement leaves the old list intact.

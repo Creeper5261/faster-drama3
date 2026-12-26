@@ -154,10 +154,21 @@ class Session:
         """Encode once. Reuse the returned [10, frames] codes with set_references."""
         if not hasattr(self._lib, "fd3_encode_wav"):
             raise native.Error("Library does not support WAV references")
+        return self._encode_audio(self._lib.fd3_encode_wav, _encode(os.fspath(path)))
+
+    def encode_wav_bytes(self, wav: bytes):
+        """Use the same native codec on a RIFF/WAVE buffer, without a temporary file."""
+        if not isinstance(wav, bytes) or not 0 < len(wav) < 2**32:
+            raise ValueError("Expected a nonempty WAV byte string")
+        if not hasattr(self._lib, "fd3_encode_wav_memory"):
+            raise native.Error("Library does not support in-memory WAV references")
+        return self._encode_audio(self._lib.fd3_encode_wav_memory, wav, len(wav))
+
+    def _encode_audio(self, encode, *args):
         capacity = 4096
         data = (c.c_int32 * (capacity * 10))()
         with self._operation() as handle:
-            n = self._lib.fd3_encode_wav(handle, _encode(os.fspath(path)), data, capacity)
+            n = encode(handle, *args, data, capacity)
             if not n:
                 raise native.error(self._lib)
         return tuple(tuple(data[i:10*n:10]) for i in range(10))

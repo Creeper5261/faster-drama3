@@ -64,7 +64,12 @@ bool rejects(const std::string& bytes, size_t capacity=1) {
 int main() {
     for (bool extended : {false,true}) {
         auto s=pcm(44100,extended);
-        if (parse(s)!=fd3::Vec{-.25f,.5f}) return 1;
+        auto b=std::span(reinterpret_cast<const unsigned char*>(s.data()),s.size());
+        if (parse(s)!=fd3::Vec{-.25f,.5f} || fd3::read_reference_wav(b,1)!=parse(s)) return 1;
+        for (size_t n=0;n<b.size();++n) {
+            try { fd3::read_reference_wav(b.first(n),1); return 7; }
+            catch (const std::invalid_argument&) {}
+        }
         if (!rejects(s,0) || !rejects(s.substr(0,s.size()-1))) return 2;
         put(s,28,5,4);
         if (!rejects(s)) return 3;

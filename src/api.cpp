@@ -63,6 +63,20 @@ struct Threads {
     }
     ~Threads() { omp_set_num_threads(previous); }
 };
+
+template<class Input>
+uint32_t encode_wav(const fd3_model* model, const Input& input, int32_t* codes, uint32_t capacity) try {
+    if (!model || !codes || !capacity) throw std::invalid_argument("invalid WAV request");
+    Operation use(*model);
+    Threads threads;
+    auto samples=fd3::read_reference_wav(input,std::min<uint32_t>(capacity,FD3_MAX_REFERENCE_FRAMES));
+    auto frames=fd3::Dac::encode(model->resources->weights,samples);
+    if (frames.empty() || frames.size()>capacity) throw std::runtime_error("invalid WAV frame count");
+    for (const auto& row : frames) codes=std::copy(row.begin(),row.end(),codes);
+    error_text[0]=0;
+    return uint32_t(frames.size());
+} catch(const std::exception& e) { failed(e.what()); return 0; }
+  catch(...) { failed("reference encoding failed"); return 0; }
 }
 
 extern "C" {
@@ -150,18 +164,16 @@ int fd3_prefix_cache_stats(const fd3_model* model, fd3_cache_stats* out) try {
 
 uint32_t fd3_encode_wav(const fd3_model* model, const char* path, int32_t* codes,
                         uint32_t capacity) try {
-    if (!model || !path || !codes || !capacity) throw std::invalid_argument("invalid WAV request");
-    Operation use(*model);
-    Threads threads;
-    auto samples=fd3::read_reference_wav(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),
-                                        std::min<uint32_t>(capacity,FD3_MAX_REFERENCE_FRAMES));
-    auto frames=fd3::Dac::encode(model->resources->weights,samples);
-    if (frames.empty() || frames.size()>capacity) throw std::runtime_error("invalid WAV frame count");
-    for (const auto& row : frames) codes=std::copy(row.begin(),row.end(),codes);
-    error_text[0]=0;
-    return uint32_t(frames.size());
+    if (!path) throw std::invalid_argument("invalid WAV path");
+    return encode_wav(model,std::filesystem::path(reinterpret_cast<const char8_t*>(path)),codes,capacity);
 } catch(const std::exception& e) { failed(e.what()); return 0; }
-  catch(...) { failed("reference encoding failed"); return 0; }
+  catch(...) { failed("invalid WAV path"); return 0; }
+
+uint32_t fd3_encode_wav_memory(const fd3_model* model, const uint8_t* wav, uint32_t bytes,
+                               int32_t* codes, uint32_t capacity) {
+    if (!wav || !bytes) { failed("missing WAV data"); return 0; }
+    return encode_wav(model,std::span<const uint8_t>(wav,bytes),codes,capacity);
+}
 
 int fd3_set_references(fd3_model* model, const fd3_reference* refs, uint32_t count) try {
     if (!model || (count && !refs) || count>8192) return failed("invalid reference list");
