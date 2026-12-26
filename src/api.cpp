@@ -5,6 +5,7 @@
 #include "session.hpp"
 #include "tokenizer.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -12,16 +13,35 @@
 #include <stdexcept>
 
 struct fd3_model {
-    fd3::Model weights;
-    fd3::Tokenizer tokenizer;
+    struct Resources {
+        fd3::Model weights;
+        fd3::Tokenizer tokenizer;
+        Resources(const char* path, bool preload)
+            : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),preload),
+              tokenizer(weights) {}
+    };
+    std::shared_ptr<const Resources> resources;
+    mutable std::atomic_flag busy{};
 #ifdef FD3_CUDA
     std::unique_ptr<fd3::Hybrid> hybrid;
 #endif
-    fd3_model(const char* path,bool preload)
-        : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),preload), tokenizer(weights) {}
+    fd3_model(const char* path,bool preload) : resources(std::make_shared<Resources>(path,preload)) {}
+    explicit fd3_model(fd3_model& src) : resources(src.resources) {
+#ifdef FD3_CUDA
+        if (src.hybrid) hybrid=std::make_unique<fd3::Hybrid>(*src.hybrid,fd3::ShareWeights{});
+#endif
+    }
 };
 
 namespace {
+struct Operation {
+    const fd3_model& model;
+    explicit Operation(const fd3_model& m) : model(m) {
+        if (model.busy.test_and_set()) throw std::logic_error("session already in use");
+    }
+    ~Operation() { model.busy.clear(); }
+};
+
 thread_local char error_text[1024]{};
 
 int failed(const char* message) noexcept {
@@ -66,6 +86,14 @@ static fd3_model* open_model(const char* path,bool preload) try {
 fd3_model* fd3_open(const char* path) { return open_model(path,false); }
 fd3_model* fd3_open_preloaded(const char* path) { return open_model(path,true); }
 
+fd3_model* fd3_fork(fd3_model* source) try {
+    error_text[0]=0;
+    if (!source) throw std::invalid_argument("missing source session");
+    Operation use(*source);
+    return new fd3_model(*source);
+} catch(const std::exception& e) { failed(e.what()); return nullptr; }
+  catch(...) { failed("session initialization failed"); return nullptr; }
+
 int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t compact) {
     return fd3_cuda_ex(model,cpu,slots,mib,compact,0);
 }
@@ -74,6 +102,7 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
                 uint32_t flags) try {
 #ifdef FD3_CUDA
     if (!model || cpu>40 || slots>256 || compact>1 || flags>63) return failed("invalid CUDA plan");
+    Operation use(*model);
     model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib,compact!=0,flags);
     error_text[0]=0;
     return FD3_OK;
@@ -88,7 +117,9 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     error_text[0] = 0;
     if (!model || !sink || !opt || opt->size != sizeof(*opt)) return failed("invalid fd3_speak arguments");
     if (opt->sampling < FD3_STANDARD || opt->sampling > FD3_RAS) return failed("invalid sampling mode");
-    fd3::Request request{model->tokenizer.prompt(text), opt->seed, opt->max_frames,
+    Operation use(*model);
+    auto& resources=*model->resources;
+    fd3::Request request{resources.tokenizer.prompt(text), opt->seed, opt->max_frames,
         {static_cast<fd3::Mode>(opt->sampling), opt->temperature, opt->top_k, opt->top_p, opt->epsilon}};
     std::ofstream trace;
     if (opt->trace_path) {
@@ -104,14 +135,15 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     auto log = opt->trace_path ? &trace : nullptr;
     auto reason =
 #ifdef FD3_CUDA
-        model->hybrid ? model->hybrid->run(model->weights, request, output, log) :
+        model->hybrid ? model->hybrid->run(resources.weights, request, output, log) :
 #endif
-        fd3::generate(model->weights, request, output, log);
+        fd3::generate(resources.weights, request, output, log);
     if (opt->trace_path) {
         trace << "finish " << (reason == fd3::Finish::eos ? "eos" :
                  reason == fd3::Finish::limit ? "length" : "cancelled") << '\n';
         trace.close();
     }
+    error_text[0] = 0;
     return reason == fd3::Finish::eos ? FD3_OK :
            reason == fd3::Finish::limit ? FD3_LIMIT : FD3_CANCELLED;
 } catch (const std::exception& e) {

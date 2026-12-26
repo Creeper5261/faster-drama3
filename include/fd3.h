@@ -48,6 +48,13 @@ FD3_API int fd3_defaults(fd3_options* options, uint32_t size);
 FD3_API fd3_model* fd3_open(const char* path);
 /* Eager host memory load, requires a known available RAM budget. */
 FD3_API fd3_model* fd3_open_preloaded(const char* path);
+/* Create a sibling with independent stream state over the same model.
+   For CUDA, first complete a warm-up request with 40 CPU layers. While
+   shared, prompt rows + max_frames cannot exceed that context capacity.
+   Siblings may run concurrently and may be closed in either order. Each
+   handle admits one operation at a time. Close only an idle handle.
+   Keep the same CUDA device current on all participating threads. */
+FD3_API fd3_model* fd3_fork(fd3_model* source);
 enum { FD3_FP16_TOWER=0, FD3_COMPACT_TOWER=1 };
 /* Configure CUDA before speaking, with no concurrent calls. Zero MiB uses
    available memory less a safety reserve. CPU layers apply to routed experts only. */

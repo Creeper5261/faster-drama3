@@ -205,14 +205,30 @@ Finish generate(const Model& m, const Request& r, const Sink& sink, std::ostream
 }
 
 #ifdef FD3_CUDA
+namespace {
+constexpr size_t unit=1u<<20, margin=384*unit;
+size_t headroom(size_t& available) {
+    size_t total;
+    auto status=cudaMemGetInfo(&available,&total);
+    if(status!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    return available>margin?available-margin:0;
+}
+} // namespace
 struct Hybrid::State {
+    // One reservation for immutable parameters. The counter includes the
+    // owner and is released only after all of a lane's buffers are freed.
+    std::shared_ptr<std::mutex> group;
+    size_t reservation;
     size_t capacity;
     std::vector<int> prefix;
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
-    State(const Model& m,size_t n,int cpu,int slots,bool compact,bool adaptive)
-        : capacity(n), backbone(m,n,cpu,slots,adaptive), speech(m,0,{}, {},n,compact), dac(m) {}
+    State(const Model& m,size_t n,int cpu,int slots,bool compact,bool adaptive,size_t bytes)
+        : group(std::make_shared<std::mutex>()), reservation(bytes), capacity(n), backbone(m,n,cpu,slots,adaptive), speech(m,0,{}, {},n,compact), dac(m) {}
+    State(State& src, ShareWeights tag)
+        : group(src.group), reservation(src.reservation), capacity(src.capacity), prefix(src.prefix),
+          backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
     if ((schedule & FD3_ADAPTIVE_SLOTS) && (prefix!=40 || !capacity))
@@ -223,20 +239,32 @@ Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) 
         (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
+Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
+    : cpu(source.cpu), slots(source.slots), mib(source.mib), compact(source.compact), flags(source.flags) {
+    if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
+    if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
+    auto& src=*source.state;
+    std::lock_guard guard(*src.group);
+    // 30 recurrent matrices, DAC history, workspace, graph headroom and
+    // 10 Backbone + 13 Tower attention caches with 1,024 floats per position.
+    const size_t extra=192*unit+src.capacity*23*1024*sizeof(float);
+    size_t available;
+    if (extra>headroom(available) || (mib && src.reservation+src.group.use_count()*extra>mib*unit))
+        throw std::runtime_error("insufficient CUDA budget for another session");
+    state=std::make_unique<State>(src,tag);
+}
 Hybrid::~Hybrid()=default;
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
     validate(r);
-    std::unique_lock guard(lock,std::try_to_lock);
-    if (!guard) throw std::runtime_error("CUDA handle already in use");
+    if (invalid) throw std::runtime_error("recreate the failed shared CUDA session");
     size_t n=r.prompt.size()+r.max_frames;
     if (!state || state->capacity<n) {
+        if (state && state->group.use_count()>1)
+            throw std::length_error("request exceeds shared CUDA context, increase warmup capacity");
         state.reset();
         n=(n+127)/128*128;
         size_t available,total;
-        auto status=cudaMemGetInfo(&available,&total);
-        if(status!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
-        constexpr size_t unit=1u<<20, margin=384*unit;
-        size_t limit=available>margin?available-margin:0;
+        size_t limit=headroom(available);
         if(mib) limit=std::min(limit,mib*unit);
         size_t fixed=CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+CudaDac::budget(model,n);
         size_t bank=Experts::budget(model,cpu,slots);
@@ -244,7 +272,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
-        state=std::make_unique<State>(model,n,cpu,slots,compact,flags & FD3_ADAPTIVE_SLOTS);
+        state=std::make_unique<State>(model,n,cpu,slots,compact,flags & FD3_ADAPTIVE_SLOTS,fixed+bank);
         if (trace) {
             size_t after;
             if (cudaMemGetInfo(&after,&total)==cudaSuccess)
@@ -261,6 +289,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         if(trace) s.backbone.report(*trace);
         return result;
     } catch(...) {
+        invalid=state->group.use_count()>1;
         state.reset();
         throw;
     }
