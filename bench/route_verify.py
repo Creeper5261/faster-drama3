@@ -1,6 +1,7 @@
 """Reconcile free-running lab requests with independent before-run artifacts."""
 import argparse
 import json
+import re
 from pathlib import Path
 from statistics import median
 
@@ -11,10 +12,70 @@ from route_cost import METHODS
 from stream_metrics import rollup
 
 
+def opportunity(path, spec, picks, golden, offline, tracing):
+    """Rebuild predictions and bound touched cache lines by claimed work."""
+    if not re.fullmatch(r"(?:(?:clip|static|empty)[1248]|race[1248][0-3]|scan[0-3])", spec):
+        raise ValueError("invalid interruptible policy")
+    n = len(golden)
+    if offline.shape != (n, 30):
+        raise ValueError("invalid offline length")
+    shifted = spec.startswith(("scan", "race"))
+    frame = np.arange(n)//40
+    arm = (frame*(frame+1)//2+int(spec[-1])) % 4
+    race = spec.startswith("race")
+    lanes = 1 << arm if spec.startswith("scan") else np.full(n, int(spec[-2 if race else -1]))
+    if race:
+        lanes[arm < 2] = 0
+    expected = offline[:, 16:20].copy()
+    if spec.startswith("static"):
+        expected = offline[:, :4]
+    elif race:
+        expected[arm == 2] = offline[arm == 2, :4]
+    if not np.array_equal(picks, expected):
+        raise ValueError("unexpected candidate order")
+    tx = np.fromfile(path/"traffic.u16", "<u2").reshape(-1, 6).astype(int)
+    if tx.shape != (n, 6) or not np.array_equal(tx[:, 4], lanes):
+        raise ValueError("invalid lane count")
+    touched, dropped = tx[:, :4], tx[:, 5]
+    # 2 x 512 x 8 Q4_K blocks of 144 bytes, one stripe covers 4096 bytes.
+    full = 288
+    # Each lane has to finish its share of rank i before it may
+    # touch rank i+1. A global nonincreasing count is insufficient.
+    share = full//np.maximum(1, lanes)
+    cap = share*(lanes-dropped)
+    if race:
+        cap[arm == 1] = full
+        if not (touched[arm == 1] == full).all():
+            raise ValueError("incomplete unbounded control")
+    if spec.startswith("empty"):
+        cap[:] = 0
+    if (np.any(dropped > lanes) or np.any(touched > cap[:, None])
+            or np.any(touched[:, 1:] > (touched[:, :-1]//share[:, None])*share[:, None])):
+        raise ValueError("impossible stripe counts")
+    if shifted and not tracing:
+        raise ValueError("missing arm diagnostics")
+    if tracing:
+        windows = np.fromfile(path/"windows.f64", "<f8").reshape(-1, 2)
+        if windows.shape != (n, 2) or not np.isfinite(windows).all() or np.any(windows < 0):
+            raise ValueError("invalid cancellation timing")
+        if shifted:
+            detail = np.fromfile(path/"counters.f64", "<f8").reshape(-1, 8)
+            if (not np.isfinite(detail).all() or not np.array_equal(detail[:, 0], arm)
+                    or not np.array_equal(detail[:, 1], windows[:, 1])
+                    or not np.array_equal(detail[:, 7], offline[:, 28])):
+                raise ValueError("treatment, support or timer changed")
+    correct = (picks[:, :, None] == golden[:, None, :]).any(2)
+    active = touched > 0
+    extra = dict(stripes=int(touched.sum()), hit_stripes=int(touched[correct].sum()),
+                 withdrawn=int(dropped.sum()), lanes=int(lanes.sum()))
+    return int(correct.sum()), int(active.sum()), int(correct[active].sum()), extra
+
+
 def verify(path, row, data, runs, reference, tracing):
     spec, budget, enabled, setup = (path/"policy.tsv").read_text().split()
     k = int(budget)
-    if enabled not in ("0", "1") or bool(int(enabled)) != (spec != "off" and not spec.startswith("dry-")):
+    should_read = spec != "off" and not spec.startswith(("dry-", "empty"))
+    if enabled not in ("0", "1") or bool(int(enabled)) != should_read:
         raise ValueError("incorrect read switch")
     group, index = row["name"].rsplit("-", 1)
     original = reference/group/f"r0-q{index}-p-1"
@@ -27,7 +88,15 @@ def verify(path, row, data, runs, reference, tracing):
     if not np.array_equal(golden, actual[:, :8]) or len(actual) != 40*row["frames"]:
         raise ValueError("actual router changed")
     hits, read_count, read_hits = 0, 0, 0
-    if spec.startswith("cross"):
+    extra = {}
+    if spec.startswith(("clip", "static", "empty", "scan", "race")):
+        if k != 4:
+            raise ValueError("invalid read budget")
+        head = runs/f"p{timing['slots']}-k4-0"
+        offline = np.fromfile(head/(row["name"]+".picks"), np.uint8).reshape(-1, 30)
+        hits, read_count, read_hits, extra = opportunity(
+            path, spec, actual[:, 8:], golden, offline, tracing)
+    elif spec.startswith("cross"):
         if not tracing or k != 4 or spec not in ("cross0", "cross1", "cross2", "cross3"):
             raise ValueError("invalid crossover")
         head = runs/f"p{timing['slots']}-k4-0"
@@ -65,7 +134,7 @@ def verify(path, row, data, runs, reference, tracing):
         raise ValueError("invalid negative control")
     return dict(**timing, source=row["name"], policy=spec, setup_ms=float(setup),
                 read=bool(int(enabled)), route_hits=hits, predictions=k*len(actual),
-                reads=read_count, read_hits=read_hits)
+                reads=read_count, read_hits=read_hits, **extra)
 
 
 def score(root, data, runs, reference, inputs, policies, rounds):
@@ -104,30 +173,36 @@ def score(root, data, runs, reference, inputs, policies, rounds):
     return dict(timed=bool(rounds), warm=warm, requests=results, summary=summary)
 
 
-def crossover(root, source, q):
+def crossover(root, source, q, prefix="cross"):
     """Compare the same decode position under all four treatments.
 
     Time counters are cumulative per layer. Difference across frames before
-    grouping. The first 17 frames lack a matched lagged prediction.
+    grouping. Only the lagged experiment needs a 17-frame lead-in.
     """
     # ready includes graph launch, lookup, reads and uncovered event wait.
     # moe includes host, exposed join, merge and predictor update.
     shape = (-1, 40)
-    columns = ("precision", "read", "ready", "top8", "moe", "host", "join", "layer")
+    start = 17 if prefix == "cross" else 0
+    timer = "read" if prefix == "cross" else "retire"
+    columns = ("precision", timer, "ready", "top8", "moe", "host", "join", "layer")
     names = ("dry", "static", "lagged", "markov")
+    if prefix == "scan":
+        names = ("one", "two", "four", "eight")
+    elif prefix.startswith("race"):
+        names = ("dry", "full", "static", "clip")
     stack, assigned = [], []
     for j in range(4):
-        folder = root/f"r0-q{q}-cross{j}"
+        folder = root/f"r0-q{q}-{prefix}{j}"
         x = np.fromfile(folder/"counters.f64", "<f8").reshape(*shape, 8)
         p = np.fromfile(folder/"rows.bin", np.uint8).reshape(*shape, 12)
         matched = (p[:, :, 8:, None] == p[:, :, None, :8]).any(-1).mean(-1)
         times = np.diff(x[:, :, 2:7], axis=0, prepend=np.zeros((1, 40, 5)))*1000
-        if np.min(times) < -1e-5 or len(times) <= 17:
+        if np.min(times) < -1e-5 or len(times) <= start:
             raise ValueError("invalid cumulative layer timing")
         values = np.concatenate([matched[..., None], x[:, :, 1:2], times,
                                  times[:, :, :3].sum(-1, keepdims=True)], axis=-1)
-        stack.append(values[17:])
-        assigned.append(x[17:, :, 0])
+        stack.append(values[start:])
+        assigned.append(x[start:, :, 0])
     a = np.array(assigned)
     if not (np.sort(a, axis=0) == np.arange(4)[:, None, None]).all():
         raise ValueError("missing arm")
@@ -151,6 +226,10 @@ if __name__ == "__main__":
     p.add_argument("inputs", nargs="+")
     args = p.parse_args()
     result = score(**vars(args))
-    if any(name.startswith("cross") for name in args.policies):
-        result["crossover"] = [crossover(args.root, source, i) for i, source in enumerate(args.inputs)]
+    if any(name.startswith(("cross", "scan", "race")) for name in args.policies):
+        prefix = args.policies[0][:-1]
+        if set(args.policies) != {prefix+str(i) for i in range(4)}:
+            raise ValueError("incomplete crossover")
+        result["crossover"] = [crossover(args.root, source, i, prefix)
+                               for i, source in enumerate(args.inputs)]
     print(json.dumps(result, indent=2))

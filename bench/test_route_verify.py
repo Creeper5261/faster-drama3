@@ -4,7 +4,59 @@ from pathlib import Path
 
 import numpy as np
 
-from route_verify import crossover
+from route_verify import crossover, opportunity
+
+
+class OpportunityTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.target = np.tile(np.arange(8, dtype=np.uint8), (160, 1))
+        self.offline = np.zeros((160, 30), np.uint8)
+        self.offline[:, :4] = [8, 9, 4, 5]
+        self.offline[:, 16:20] = [7, 10, 3, 11]
+        self.picks = self.offline[:, 16:20].copy()
+        self.tx = np.tile(np.array([216, 11, 0, 0, 4, 1], "<u2"), (160, 1))
+
+    def check(self, spec, trace=False):
+        self.tx.tofile(self.path/"traffic.u16")
+        return opportunity(self.path, spec, self.picks, self.target, self.offline, trace)
+
+    def test_measure_only_work_performed(self):
+        hits, reads, useful, info = self.check("clip4")
+        self.assertEqual((hits, reads, useful), (320, 320, 160))
+        self.assertEqual(info, dict(stripes=227*160, hit_stripes=216*160, withdrawn=160, lanes=640))
+        for row in ([217, 0, 0, 0, 4, 1], [1, 2, 0, 0, 4, 0],
+                    [1, 1, 0, 0, 4, 0], [0, 0, 0, 0, 4, 5]):
+            self.tx[0] = row
+            with self.assertRaisesRegex(ValueError, "stripe"):
+                self.check("clip4")
+
+    def test_empty_and_static(self):
+        with self.assertRaisesRegex(ValueError, "stripe"):
+            self.check("empty4")
+        self.tx[:, :4] = 0
+        self.assertEqual(self.check("empty4")[1:3], (0, 0))
+        with self.assertRaisesRegex(ValueError, "candidate"):
+            self.check("static4")
+        self.picks[:] = self.offline[:, :4]
+        self.check("static4")
+
+    def test_four_way_diagnostics(self):
+        arm = np.repeat([0, 1, 3, 2], 40)
+        self.picks[arm == 2] = self.offline[arm == 2, :4]
+        self.tx[arm < 2] = 0
+        self.tx[arm == 1, :4] = 288
+        detail = np.zeros((160, 8), "<f8")
+        detail[:, 0] = arm
+        detail.tofile(self.path/"counters.f64")
+        np.zeros((160, 2), "<f8").tofile(self.path/"windows.f64")
+        self.assertEqual(self.check("race40", True)[1], 320)
+        detail[0, 1] = 1
+        detail.tofile(self.path/"counters.f64")
+        with self.assertRaisesRegex(ValueError, "timer"):
+            self.check("race40", True)
 
 
 class CrossoverTest(unittest.TestCase):
