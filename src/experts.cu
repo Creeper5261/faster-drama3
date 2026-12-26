@@ -30,7 +30,6 @@ constexpr size_t stride = 3 * projection;
 
 struct Selection {
     int slots[8];
-    float probs[8];
 };
 
 // A warp owns a row. Each lane reads both nibbles at its position in
@@ -111,15 +110,7 @@ __global__ void down(const Byte* bank, Routes selection, const float* mid, float
     } else slot=selection[blockIdx.y].slot;
     auto p = bank + size_t(slot)*stride + 2*projection+j*2*144;
     float y = row_dot<2>(p,mid+blockIdx.y*512);
-    if constexpr (std::is_same_v<Routes,Selection>) y*=selection.probs[blockIdx.y];
     if (threadIdx.x%32==0) output[blockIdx.y*2048+j] = y;
-}
-
-__global__ void combine(float* output) {
-    int j = blockIdx.x*blockDim.x+threadIdx.x;
-    float y = output[j];
-    for (int k=1; k<8; ++k) y += output[k*2048+j];
-    output[j] = y;
 }
 
 // Only transfer ranks present on this device. Each block writes
@@ -359,9 +350,13 @@ struct Experts::Impl {
         check(cudaStreamSynchronize(stream));
         if (timing) timing->join_ms+=lap(t);
         int hit=0;
-        for (int r=0;r<n*8;++r) {
-            auto row=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other.get()+r*2048;
-            for (int j=0;j<2048;++j) residual[r/8*2048+j]+=probs[r]*row[j];
+        for (int i=0;i<n;++i) {
+            std::array<const float*,8> rows;
+            for (int j=0;j<8;++j) {
+                int r=i*8+j;
+                rows[j]=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other.get()+r*2048;
+            }
+            Experts::merge(rows,probs+i*8,residual+i*2048);
         }
         b.prompt_hits+=count;
     }
@@ -403,12 +398,9 @@ struct Experts::Impl {
                 <<" audio="<<audio<<" host_ms="<<host<<" join_ms="<<join<<'\n';
             policy.observe(8-count,host,join);
         }
-        // Preserve the CPU compilation unit and its FMA policy on all misses.
-        if (!count) return Experts::merge_misses(outputs,probs,residual);
-        for (int j=0; j<8; ++j) {
-            const float* row=(mask&(1u<<j)) ? pinned+j*2048 : outputs+j*2048;
-            for (int k=0; k<2048; ++k) residual[k]+=probs[j]*row[k];
-        }
+        std::array<const float*,8> rows;
+        for (int j=0; j<8; ++j) rows[j]=(mask&(1u<<j) ? pinned : outputs)+j*2048;
+        Experts::merge(rows,probs,residual);
     }
 
     void execute(int layer, const float* input, const int* ids, const float* probs, float* residual) {
@@ -422,7 +414,6 @@ struct Experts::Impl {
         // Protect all hits before evicting anything, including the final
         // selected ID. One completed call fences every slot and staging page.
         for (int j=0; j<8; ++j) {
-            selection.probs[j]=probs[j];
             int slot=b.slot[ids[j]];
             if (slot>=0) {
                 b.age[slot]=b.calls;
@@ -455,12 +446,14 @@ struct Experts::Impl {
         }
         gated<<<dim3(128,8),128,0,stream>>>(bank,selection,x,mid);
         down<<<dim3(512,8),128,0,stream>>>(bank,selection,mid,y);
-        combine<<<8,256,0,stream>>>(y);
         check(cudaGetLastError());
-        alignas(64) float out[2048];
-        check(cudaMemcpyAsync(out,y,sizeof(out),cudaMemcpyDeviceToHost,stream));
+        // Uploads and copy-back are ordered on the same stream.
+        auto out=reinterpret_cast<float*>(stage.ptr);
+        check(cudaMemcpyAsync(out,y,8*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
         check(cudaStreamSynchronize(stream));
-        for (int i=0; i<2048; ++i) residual[i]+=out[i];
+        std::array<const float*,8> rows;
+        for (int j=0;j<8;++j) rows[j]=out+j*2048;
+        Experts::merge(rows,probs,residual);
     }
 };
 

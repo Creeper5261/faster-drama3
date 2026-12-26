@@ -42,7 +42,7 @@ private:
     static void host_batch(ExpertTeam&, const unsigned char* const* weights, int count, const float* inputs,
                            const int* ids, const float* probs, float* residuals,
                            float* partial=nullptr, const int* slots=nullptr);
-    static void merge_misses(const float* outputs,const float* probs,float* residual);
+    static void merge(const std::array<const float*,8>& rows,const float* probs,float* residual);
     static void host_split(ExpertTeam&, const unsigned char* const* weights, const float* input, const int* ids,
                            unsigned mask, float* outputs);
     static void host(ExpertTeam&, const unsigned char* const* weights, const unsigned char* bank, const float* input,

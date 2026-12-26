@@ -60,10 +60,15 @@ inline void prompt_pairs(const int* begin,const int* end,Input input,Apply apply
     if(it!=end) apply(it,std::array{input(it[0])});
 }
 
-inline void merge_host(const float* outputs,const float* probs,float* residual) {
-    for (int k=0; k<8; ++k)
+// Fold ranks into the shared residual in router order, with one rounding
+// per contribution. This applies even when every rank misses the cache.
+template<class Lookup>
+inline void fold(Lookup row, const float* probs, float* residual) {
+    for (int k=0; k<8; ++k) {
+        const float* values=row(k);
         for (int j=0; j<2048; ++j)
-            residual[j] += probs[k]*outputs[k*2048+j];
+            residual[j]=std::fma(probs[k],values[j],residual[j]);
+    }
 }
 
 template<bool use_vnni>
@@ -99,7 +104,7 @@ void run(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const f
         });
     });
     if (split) return;
-    merge_host(outputs,probs,residual);
+    fold([&](int k){ return outputs+k*2048; },probs,residual);
 }
 } // namespace
 
@@ -123,8 +128,8 @@ void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* ban
 #endif
     run<false>(team,weights,bank,input,ids,probs,residual);
 }
-void Experts::merge_misses(const float* outputs,const float* probs,float* residual) {
-    merge_host(outputs,probs,residual);
+void Experts::merge(const std::array<const float*,8>& rows,const float* probs,float* residual) {
+    fold([&](int k){ return rows[k]; },probs,residual);
 }
 void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
 #if defined(__GNUC__) && __GNUC__ >= 12
@@ -188,9 +193,7 @@ void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float
                     });
         });
         if (!partial) team.run(n,[&](int i) noexcept {
-            for (int r=i*8;r<i*8+8;++r)
-                for (int j=0;j<2048;++j)
-                    residual[i*2048+j]+=probs[r]*out[r*2048+j];
+            fold([&](int k){ return out+(i*8+k)*2048; },probs+i*8,residual+i*2048);
         });
     };
 #if defined(__GNUC__) && __GNUC__ >= 12
