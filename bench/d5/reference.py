@@ -154,8 +154,9 @@ def load_tower(ck, variant):
     return model.eval()
 
 
-def fixed_tower(model, hidden, frames, prompt):
+def fixed_tower(model, hidden, frames, prompt, previous=None):
     """Teacher-force exactly the previously emitted codes, one frame at a time."""
+    previous = frames if previous is None else previous
     model.setup_caches(len(frames))
     p = prompt - 1
     model.prefill(hidden[:p], torch.arange(p), frames[:p], frames[1:p+1])
@@ -167,7 +168,7 @@ def fixed_tower(model, hidden, frames, prompt):
     scores = []
     try:
         for j in range(p, len(frames)-1):
-            model.prefill(hidden[j:j+1], torch.tensor([j]), frames[j:j+1], frames[j+1:j+2])
+            model.prefill(hidden[j:j+1], torch.tensor([j]), previous[j:j+1], frames[j+1:j+2])
             scores.append(torch.cat([h(x) for h, x in zip(model.codebook_heads, states[-9:])]))
     finally:
         for handle in handles:
