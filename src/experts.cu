@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <atomic>
 #include <cstring>
 #include <numeric>
 #include <type_traits>
@@ -217,6 +218,7 @@ struct Experts::Impl {
     }
     uint32_t feedback;
     DispatchPolicy policy;
+    std::atomic<bool> decoding{false};
     bool audio=false;
     int position=0;
     std::ostream* trace=nullptr;
@@ -510,13 +512,14 @@ void Experts::capture(int layer,const float* logits,const float* input,cudaStrea
     }
 }
 
-void Experts::audio_pending(bool active) { impl_->audio=active; }
+void Experts::dac_active(bool active) { impl_->decoding.store(active,std::memory_order_relaxed); }
 void Experts::plan(int position, std::ostream* trace) {
     auto& h=*impl_;
     if (!h.feedback) return;
     h.position=position;
     h.trace=trace;
     auto* wire=Impl::wire(h.stage.ptr);
+    h.audio=h.decoding.load(std::memory_order_relaxed);
     wire->plan=h.policy.plan(h.feedback,h.audio);
     wire->mask=256;
     wire->read=-1;

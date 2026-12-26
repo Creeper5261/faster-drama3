@@ -17,7 +17,7 @@ int main() try {
     Device<fd3::DispatchWire> control(1);
     Device<int> enabled(1);
     fd3::DispatchPolicy policy;
-    if (policy.plan(FD3_BALANCE,true).cap!=4 || policy.plan(FD3_BALANCE,false).cap!=5) return 1;
+    if (policy.plan(FD3_BALANCE,true).cap!=5 || policy.plan(FD3_BALANCE,false).cap!=8) return 1;
     for (int i=0;i<120;++i) policy.observe(4,.44,.01);
     if (policy.plan(FD3_BALANCE,false).cap!=8 || policy.plan(FD3_GUARD_L2,false).min_misses!=3) return 1;
     for (int i=0;i<120;++i) policy.observe(4,.12,.08);

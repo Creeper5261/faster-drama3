@@ -19,7 +19,7 @@ public:
         Activity& operator=(const Activity&) = delete;
     };
     [[nodiscard]] Activity begin(std::ostream*);
-    void audio_pending(bool active);
+    void dac_active(bool active);
     void lease(const std::array<float*,13>& tower);
     void save_prefix();
     void restore_prefix();

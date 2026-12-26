@@ -105,7 +105,17 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
     size_t inflight=0;
     auto decode = [&](const std::vector<Codes>& rows) {
         auto before = elapsed();
+        // A completed future can remain valid until the next delivery.
+        // Observe the actual decoder interval including its stream fence.
+#ifdef FD3_CUDA
+        if constexpr (std::is_same_v<B,CudaBackbone>)
+            if (flags & (FD3_BALANCE|FD3_OBSERVE|FD3_GUARD_L2)) backbone.dac_active(true);
+#endif
         auto pcm = dac.decode(rows);
+#ifdef FD3_CUDA
+        if constexpr (std::is_same_v<B,CudaBackbone>)
+            if (flags & (FD3_BALANCE|FD3_OBSERVE|FD3_GUARD_L2)) backbone.dac_active(false);
+#endif
         std::vector<int16_t> data(pcm.size());
         for (size_t i = 0; i < pcm.size(); ++i) {
             if (!std::isfinite(pcm[i])) throw std::runtime_error("nonfinite PCM");
@@ -159,12 +169,6 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
     Finish finish = Finish::limit;
     for (size_t i = 0; i < request.max_frames; ++i) {
         double before=elapsed();
-#ifdef FD3_CUDA
-        if constexpr (std::is_same_v<B,CudaBackbone>) {
-            if (flags & (FD3_BALANCE|FD3_OBSERVE|FD3_GUARD_L2))
-                backbone.audio_pending(decoding.valid());
-        }
-#endif
         if (i && !advanced) hidden = backbone.step(speech.feedback(last));
         double middle=elapsed();
         double overlap=0;

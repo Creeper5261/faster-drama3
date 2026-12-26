@@ -27,11 +27,11 @@ struct DispatchPolicy {
         join_us+=(std::min(200.,join_ms*1000)-join_us)/16;
     }
     Dispatch plan(uint32_t flags, bool audio) const {
-        // Near the measured 5-GPU/3-CPU crossing. Restore all hits
-        // when CPU service is scarce, shed work on GPU contention.
+        // Leave normal routes intact. Shed only when the decoder is
+        // working or the exposed join is expensive and CPU has slack.
         bool slow_host=host_us>65;
         bool busy=audio || join_us>24;
-        int cap=slow_host ? 8 : busy ? 4 : 5;
+        int cap=slow_host || !busy ? 8 : join_us>24 ? 4 : 5;
         // Require more CPU slack for the optional dense L2 read
         // when an audio packet or an exposed GPU tail is outstanding.
         int misses=busy ? 5 : slow_host ? 3 : 4;

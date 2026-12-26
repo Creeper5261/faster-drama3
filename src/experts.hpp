@@ -26,7 +26,7 @@ public:
                  const unsigned char* next, int bytes);
     void resize_team(unsigned active);
     void plan(int position, std::ostream* trace);
-    void audio_pending(bool active);
+    void dac_active(bool active);
     int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);
     int release(int position,std::ostream*);
     void freeze_hot();

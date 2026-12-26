@@ -544,7 +544,7 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch,uint32_t flags)
     : impl_(std::make_unique<Impl>(m,n,cpu,slots,adaptive,prefetch,flags)) {}
-void CudaBackbone::audio_pending(bool active) { impl_->experts.audio_pending(active); }
+void CudaBackbone::dac_active(bool active) { impl_->experts.dac_active(active); }
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
