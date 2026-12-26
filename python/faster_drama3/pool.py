@@ -201,9 +201,7 @@ class Pool:
         if cancelled and cancelled():
             raise ConnectionAbortedError("Client left before admission")
 
-    @contextmanager
-    def reserve(self, wait_s=0.0, cancelled=None):
-        """Use the earliest queue deadline first, then insertion order."""
+    def _admit(self, wait_s, cancelled):
         if not math.isfinite(wait_s) or wait_s < 0 or wait_s > 3600:
             raise ValueError("Expected a queue timeout between 0 and 3600 seconds")
         deadline = monotonic() + wait_s
@@ -229,10 +227,24 @@ class Pool:
                     self._condition.notify_all()
             self._active += 1
             if self._idle:
-                session = self._idle.pop()
-            else:
-                self._phase = "restoring"
-                session = None
+                return self._idle.pop()
+            self._phase = "restoring"
+            return None
+
+    @contextmanager
+    def reserve(self, wait_s=0.0, cancelled=None):
+        """Use the earliest queue deadline first, then insertion order."""
+        try:
+            session = self._admit(wait_s, cancelled)
+        except BaseException:
+            # A returning lane can defer release to the next ticket. If that
+            # ticket leaves instead, no borrower remains to trigger cleanup.
+            # Recheck under the lock and destroy lanes outside the lock.
+            with self._condition:
+                refresh = self._retired or self._idle_s == 0
+            if refresh:
+                self.suspend()
+            raise
         if session is None:
             session = self._restore()
         try:

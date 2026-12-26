@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Busy, Placement, Pool
@@ -83,6 +84,40 @@ class Residency(unittest.TestCase):
         pool.close()
         self.assertFalse(lane.reusable)
         self.assertFalse(pool.suspend())
+
+    def test_last_waiter_leaves_after_lane_return(self):
+        for reason in ("disconnect", "deadline", "admit"):
+            with self.subTest(reason=reason):
+                pool = self.managed(delay=0)
+                queued = threading.Event()
+
+                def cancelled():
+                    if pool._waiting:
+                        queued.set()
+                    return reason == "disconnect" and not pool._active
+
+                def clock():
+                    # Expire the ticket exactly when the lease count reaches zero.
+                    return float(reason == "deadline" and bool(pool._waiting) and not pool._active)
+
+                def wait_for_lane():
+                    with pool.reserve(0.5, cancelled) as next_lane:
+                        return next_lane
+
+                with patch("faster_drama3.pool.monotonic", clock), ThreadPoolExecutor(1) as worker:
+                    with pool.reserve() as lane:
+                        request = worker.submit(wait_for_lane)
+                        self.assertTrue(queued.wait(2))
+                    if reason == "admit":
+                        self.assertIs(request.result(timeout=2), lane)
+                    else:
+                        expected = Busy if reason == "deadline" else ConnectionAbortedError
+                        with self.assertRaises(expected):
+                            request.result(timeout=2)
+                self.assertFalse(lane.reusable)
+                state = pool.state()
+                self.assertEqual((state["active"], state["waiting"]), (0, 0))
+                self.assertEqual(state["residency"]["releases"], 1)
 
     def test_one_restore_while_waiters_can_leave(self):
         entered, release = threading.Event(), threading.Event()
