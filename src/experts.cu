@@ -37,9 +37,13 @@ __device__ float row_dot(const Byte* p, const float* x) {
     int lane = threadIdx.x % 32;
     float sum = 0;
     for (int i=0; i<blocks; ++i, p+=144, x+=256) {
-        float d = __half2float(*reinterpret_cast<const __half*>(p));
-        float m = __half2float(*reinterpret_cast<const __half*>(p+2));
-        const Byte* s = p+4;
+        // A Q4_K block starts on a 16-byte boundary. Fetch both FP16
+        // factors and the twelve packed scale bytes with one vector load.
+        const int4 header = *reinterpret_cast<const int4*>(p);
+        const auto* factors = reinterpret_cast<const half2*>(&header);
+        const float2 dm = __half22float2(*factors);
+        float d = dm.x, m = dm.y;
+        const Byte* s = reinterpret_cast<const Byte*>(&header) + 4;
         #pragma unroll
         for (int g=0; g<8; ++g) {
             int a = g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
