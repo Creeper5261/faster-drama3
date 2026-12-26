@@ -20,6 +20,10 @@ using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
     "faster-drama3 -m MODEL.gguf --encode-ref INPUT.wav -o OUTPUT.codes\n"
+#ifdef FD3_CUDA
+    "  Synthesis defaults to --auto in this CUDA build. Use --cuda for manual scheduling.\n"
+#endif
+    "  --cpu (use the CPU backend for synthesis)\n"
     "  --ref-wav FILE --ref-text TRANSCRIPT  (repeatable, encoded once for all texts)\n"
     "  --ref-codes FILE --ref-text TRANSCRIPT  (repeatable, 10 integers per frame per line)\n"
     "  --preload (read all weights into host RAM before the first request)\n"
@@ -143,6 +147,7 @@ int run(const std::vector<std::string>& args) {
     std::vector<ReferenceFile> ref_files;
     std::vector<std::string> texts, transcripts;
     bool trace = false, pcm = false, cuda = false, plan = false;
+    bool cpu_only = false;
     uint32_t cpu=40, slots=0, mib=0, flags=0;
     bool explicit_slots=false, compact=false, preload=false, automatic=false, explicit_cpu=false;
     for (size_t i = 1; i < args.size(); ++i) {
@@ -158,6 +163,7 @@ int run(const std::vector<std::string>& args) {
         if (key == "--async-dac") { flags |= FD3_ASYNC_DAC; plan=true; continue; }
         if (key == "--compact-tower") { compact = plan = true; continue; }
         if (key == "--preload") { preload=true; continue; }
+        if (key == "--cpu") { cpu_only = true; continue; }
         if (key == "--cuda") { cuda = true; continue; }
         if (key == "--auto") { automatic = true; continue; }
         if (key == "--trace") { trace = true; continue; }
@@ -195,6 +201,12 @@ int run(const std::vector<std::string>& args) {
         throw std::invalid_argument(usage);
     if (!encode_only.empty() && (!ref_files.empty() || plan || cuda || automatic || pcm))
         throw std::invalid_argument("encode-only mode does not synthesize speech");
+    if (cpu_only && (cuda || automatic || plan))
+        throw std::invalid_argument("--cpu cannot be combined with a CUDA schedule");
+#ifdef FD3_CUDA
+    if (encode_only.empty() && !cpu_only && !cuda && !explicit_cpu && !explicit_slots && !flags)
+        automatic = true;
+#endif
     if (automatic && (cuda || explicit_cpu || explicit_slots || flags))
         throw std::invalid_argument("--auto cannot be combined with a manual CUDA schedule");
     if (!automatic && !cuda && plan) throw std::invalid_argument("placement requires --cuda or --auto");
@@ -248,7 +260,8 @@ int run(const std::vector<std::string>& args) {
             if (!rows) throw std::runtime_error(fd3_error());
             selected.positions=std::max(selected.positions,rows+options.max_frames);
         }
-        if (fd3_cuda_auto(handle.get(),&selected)!=FD3_OK) throw std::runtime_error(fd3_error());
+        if (fd3_cuda_auto(handle.get(),&selected)!=FD3_OK)
+            throw std::runtime_error(std::string(fd3_error()) + " (use --cpu for CPU synthesis)");
         std::cout<<"cuda_auto positions="<<selected.positions<<" slots="<<selected.slots
                  <<" flags="<<selected.scheduling<<" tower="<<(compact?"compact":"fp16")
                  <<" estimated_mib="<<selected.estimated_mib<<" free_mib="<<selected.free_mib<<std::endl;
