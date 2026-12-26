@@ -5,6 +5,7 @@
 #include <numeric>
 #include <omp.h>
 #include "expert_quant.hpp"
+#include "expert_math.hpp"
 
 namespace fd3 {
 namespace {
@@ -88,7 +89,7 @@ void run(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const f
             for (int j=start; j<start+tile; ++j) {
                 size_t pos=j*8*(q ? 112 : 144);
                 float g=dot<use_vnni,8,q>(gate+pos,x);
-                mid[e][j]=(g/(1.f+std::exp(-g))) * dot<use_vnni,8,q>(up+pos,x);
+                mid[e][j]=expert_activation(g,dot<use_vnni,8,q>(up+pos,x));
             }
         });
     });
@@ -172,7 +173,7 @@ void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float
                         auto up=prompt_dot<v,8>(w[1]+p,in);
                         for(size_t k=0;k<in.size();++k) {
                             float g=gate[k];
-                            mid[rows[k]*512+j]=(g/(1.f+std::exp(-g)))*up[k];
+                            mid[rows[k]*512+j]=expert_activation(g,up[k]);
                         }
                     });
             }

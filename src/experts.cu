@@ -4,7 +4,8 @@
 #include "hot_layout.hpp"
 #include "resident_slots.cuh"
 #include "cuda_common.cuh"
-#include <cuda_fp16.h>
+#include "expert_quant.cuh"
+#include "expert_math.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -32,33 +33,8 @@ struct Selection {
     int slots[8];
 };
 
-// A warp owns a row. Each lane reads both nibbles at its position in
-// each group pair and accumulates in FP32 without unpacking the bank.
-template<int blocks>
-__device__ float row_dot(const Byte* p, const float* x) {
-    int lane = threadIdx.x % 32;
-    float sum = 0;
-    for (int i=0; i<blocks; ++i, p+=144, x+=256) {
-        // A Q4_K block starts on a 16-byte boundary. Fetch both FP16
-        // factors and the twelve packed scale bytes with one vector load.
-        const int4 header = *reinterpret_cast<const int4*>(p);
-        half2 factors;
-        static_assert(sizeof(factors)==sizeof(header.x));
-        memcpy(&factors,&header.x,sizeof(factors));
-        const float2 dm = __half22float2(factors);
-        float d = dm.x, m = dm.y;
-        const Byte* s = reinterpret_cast<const Byte*>(&header) + 4;
-        #pragma unroll
-        for (int g=0; g<8; ++g) {
-            int a = g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
-            int b = g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
-            int v = (p[16+g/2*32+lane] >> (g%2*4)) & 15;
-            sum += (v*(a*d)-b*m)*x[g*32+lane];
-        }
-    }
-    for (int j=16; j; j/=2) sum += __shfl_down_sync(0xffffffff,sum,j);
-    return sum;
-}
+using gpu::Activation;
+using gpu::row_dot;
 
 struct Pair { int slot, rank; };
 
@@ -76,7 +52,7 @@ struct Paged {
 };
 
 template<class Routes>
-__global__ void gated(const Byte* bank, Routes selection, const float* input, float* mid) {
+__global__ void gated(const Byte* bank, Routes selection, const Activation* input, float* mid) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
     int slot=0;
     if constexpr (std::is_same_v<Routes,Paged>) {
@@ -88,16 +64,16 @@ __global__ void gated(const Byte* bank, Routes selection, const float* input, fl
         if (slot<0) return;
     } else {
         slot=selection[blockIdx.y].slot;
-        input+=(selection[blockIdx.y].rank/8)*2048;
+        input+=(selection[blockIdx.y].rank/8)*8;
     }
     auto gate = bank + size_t(slot)*stride + j*8*144;
     float g = row_dot<8>(gate,input);
     float u = row_dot<8>(gate+projection,input);
-    if (threadIdx.x%32==0) mid[blockIdx.y*512+j] = g/(1.f+expf(-g))*u;
+    if (threadIdx.x%32==0) mid[blockIdx.y*512+j] = expert_activation(g,u);
 }
 
 template<class Routes>
-__global__ void down(const Byte* bank, Routes selection, const float* mid, float* output) {
+__global__ void down(const Byte* bank, Routes selection, const Activation* mid, float* output) {
     int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
     int slot=0;
     if constexpr (std::is_same_v<Routes,Paged>) {
@@ -109,8 +85,21 @@ __global__ void down(const Byte* bank, Routes selection, const float* mid, float
         if (slot<0) return;
     } else slot=selection[blockIdx.y].slot;
     auto p = bank + size_t(slot)*stride + 2*projection+j*2*144;
-    float y = row_dot<2>(p,mid+blockIdx.y*512);
+    float y = row_dot<2>(p,mid+blockIdx.y*2);
     if (threadIdx.x%32==0) output[blockIdx.y*2048+j] = y;
+}
+
+// The prompt maps (token,rank) pairs. Decode shares one input across
+// all ranks. The two packing launches use scratch outside the KV directory.
+template<class Routes>
+void project(const Byte* bank, Routes routes, const float* x, float* mid, float* y,
+             float* scratch, int tokens, int ranks, const int* slots, cudaStream_t stream) {
+    auto input=reinterpret_cast<Activation*>(scratch);
+    auto hidden=input+8*tokens;
+    gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
+    gated<<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
+    gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,slots);
+    down<<<dim3(512,ranks),128,0,stream>>>(bank,routes,hidden,y);
 }
 
 // Only transfer ranks present on this device. Each block writes
@@ -164,8 +153,11 @@ struct Bank {
     }
 };
 constexpr size_t max_pairs=32*8;
-constexpr size_t prompt_work=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
-constexpr size_t workspace = 2048 + 512*8 + 2048*8;
+constexpr size_t prompt_rows=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
+constexpr size_t packed_words=sizeof(Activation)/sizeof(float);
+static_assert(sizeof(Activation)%sizeof(float)==0);
+constexpr size_t prompt_work=prompt_rows+3*max_pairs*packed_words;
+constexpr size_t workspace=2048+512*8+2048*8+24*packed_words;
 } // namespace
 
 size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
@@ -203,7 +195,7 @@ struct Experts::Impl {
     std::unique_ptr<KvLease> lease;
     const Byte** directory() {
         constexpr size_t start=8*(512+2048)+16;
-        static_assert((prompt_work-start)*sizeof(float)>=
+        static_assert((prompt_rows-start)*sizeof(float)>=
                       KvLease::banks*(12288/KvLease::rows)*sizeof(Byte*));
         return reinterpret_cast<const Byte**>(work.get()+start);
     }
@@ -218,14 +210,14 @@ struct Experts::Impl {
     // Both host and GPU addresses are lane-local and fixed across capture.
     static DispatchWire* wire(Byte* ptr) {
         constexpr size_t offset=8*2048*sizeof(float);
-        static_assert(offset+sizeof(DispatchWire)<=prompt_work*sizeof(float));
+        static_assert(offset+sizeof(DispatchWire)<=prompt_rows*sizeof(float));
         return reinterpret_cast<DispatchWire*>(ptr+offset);
     }
     Impl(const Model& model, int cpu_layers, int slots, bool dynamic_slots, uint32_t flags) :
         cpu(cpu_layers), capacity(slots), hot(cpu==40 && capacity>0), adaptive(dynamic_slots),
         cache(std::make_shared<gpu::Device<Byte>>((hot ? 40 : 40-cpu)*capacity*stride)),
         routes(hot ? 40*256+8 : 0),
-        work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_work*sizeof(float) : cpu<40 ? 8*stride : 0),
+        work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_rows*sizeof(float) : cpu<40 ? 8*stride : 0),
         lease(flags & FD3_KV_LEASE ? std::make_unique<KvLease>() : nullptr),
         feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE)) {
         for (int i=0; i<40; ++i) {
@@ -246,7 +238,7 @@ struct Experts::Impl {
         : cpu(src.cpu), capacity(src.capacity), hot(src.hot), adaptive(src.adaptive),
           frozen(src.frozen), offsets(src.offsets), cache(src.cache),
           routes(hot ? 40*256+8 : 0), work(hot ? prompt_work : 0),
-          stage(hot ? prompt_work*sizeof(float) : 0), feedback(src.feedback) {
+          stage(hot ? prompt_rows*sizeof(float) : 0), feedback(src.feedback) {
         for (int i=0;i<40;++i) {
             auto& b=banks[i];
             const auto& from=src.banks[i];
@@ -331,13 +323,12 @@ struct Experts::Impl {
             return;
         }
         auto routes=reinterpret_cast<Pair*>(work.get());
-        float* mid=reinterpret_cast<float*>(routes+count);
+        float* mid=reinterpret_cast<float*>(routes+max_pairs);
         float* device_out=mid+512*count;
         float* results=reinterpret_cast<float*>(pairs+count);
         const Byte* bank=cache->get()+size_t(offsets[layer])*stride;
         check(cudaMemcpyAsync(routes,pairs,sizeof(Pair)*count,cudaMemcpyHostToDevice,stream));
-        gated<<<dim3(128,count),128,0,stream>>>(bank,routes,device_inputs,mid);
-        down<<<dim3(512,count),128,0,stream>>>(bank,routes,mid,device_out);
+        project(bank,routes,device_inputs,mid,device_out,work.get()+prompt_rows,n,count,nullptr,stream);
         check(cudaGetLastError());
         check(cudaMemcpyAsync(results,device_out,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
         auto other=std::make_unique_for_overwrite<float[]>(n*8*2048);
@@ -444,8 +435,7 @@ struct Experts::Impl {
             check(cudaMemcpyAsync(bank+selection.slots[j]*stride,stage.ptr+j*stride,stride,
                                   cudaMemcpyHostToDevice,stream));
         }
-        gated<<<dim3(128,8),128,0,stream>>>(bank,selection,x,mid);
-        down<<<dim3(512,8),128,0,stream>>>(bank,selection,mid,y);
+        project(bank,selection,x,mid,y,y+8*2048,1,8,nullptr,stream);
         check(cudaGetLastError());
         // Uploads and copy-back are ordered on the same stream.
         auto out=reinterpret_cast<float*>(stage.ptr);
@@ -492,11 +482,9 @@ void Experts::capture(int layer,const float* logits,const float* input,const Dis
     else gpu::resident_slots<<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots);
     if (h.lease) {
         Paged selection{slots,h.directory(),40*h.capacity};
-        gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),selection,input,mid);
-        down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),selection,mid,out);
+        project(h.cache->get(),selection,input,mid,out,h.work.get()+prompt_rows,1,8,slots,stream);
     } else {
-        gated<<<dim3(128,8),128,0,stream>>>(h.cache->get(),slots,input,mid);
-        down<<<dim3(512,8),128,0,stream>>>(h.cache->get(),slots,mid,out);
+        project(h.cache->get(),slots,input,mid,out,h.work.get()+prompt_rows,1,8,slots,stream);
     }
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
