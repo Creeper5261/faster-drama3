@@ -23,7 +23,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Busy, Error, Finish, Placement, Pool
-from faster_drama3.server import Server, _open_pool, _parser
+from faster_drama3.server import Server, _open_pool, _parser, _run
 
 
 SPEECH = "/v1/audio/speech"
@@ -203,6 +203,20 @@ with Server(Engine()) as server:
             finally:
                 server.shutdown()
                 os.close(read_fd)
+
+    def test_startup_does_not_accept_connections_before_voice_registration(self):
+        # TCP connects placed on the listen backlog during WAV encoding
+        # can time out long before a handler serves the first health check.
+        args = _parser().parse_args(["-m", "model", "--voices-dir", "voices"])
+        with patch("faster_drama3.server._open_pool") as opening, \
+                patch("faster_drama3.server.Server") as listener:
+            pool = opening.return_value.__enter__.return_value
+            pool.load_voices.side_effect = ValueError("invalid recording")
+            with self.assertRaisesRegex(ValueError, "invalid recording"):
+                _run(vars(args))
+            pool.load_voices.assert_called_once_with("voices")
+            listener.assert_not_called()
+            opening.return_value.__exit__.assert_called_once()
 
     def test_cli(self):
         args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])

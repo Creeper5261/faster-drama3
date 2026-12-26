@@ -342,13 +342,18 @@ def _run(args):
         if sys.stdin is None:
             raise ValueError("Expected an open stdin pipe")
         owner = sys.stdin.fileno()
-    with _open_pool(args) as pool, Server(pool, port) as server:
+    print("Preparing the model and sessions...", file=sys.stderr, flush=True)
+    with _open_pool(args) as pool:
         if voices:
+            print("Encoding registered voices...", file=sys.stderr, flush=True)
             pool.load_voices(voices)
-        if owner is not None:
-            server.watch_stdin(owner)
-        print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)
-        server.serve_forever()
+        # A successful TCP connection must not sit in the backlog while
+        # the potentially lengthy reference encoding pass is in progress.
+        with Server(pool, port) as server:
+            if owner is not None:
+                server.watch_stdin(owner)
+            print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)
+            server.serve_forever()
 
 
 def main():
