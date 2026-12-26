@@ -14,16 +14,19 @@ from stream_metrics import rollup
 
 def opportunity(path, spec, picks, golden, offline, tracing):
     """Rebuild predictions and bound touched cache lines by claimed work."""
-    if not re.fullmatch(r"(?:(?:clip|static|empty)[1248]|race[1248][0-3]|scan[0-3])", spec):
+    if not re.fullmatch(r"(?:(?:clip|static|empty|half|drain)[1248]|(?:race|bound)[1248][0-3]|scan[0-3])", spec):
         raise ValueError("invalid interruptible policy")
     n = len(golden)
     if offline.shape != (n, 30):
         raise ValueError("invalid offline length")
-    shifted = spec.startswith(("scan", "race"))
+    shifted = spec.startswith(("scan", "race", "bound"))
     frame = np.arange(n)//40
     arm = (frame*(frame+1)//2+int(spec[-1])) % 4
     race = spec.startswith("race")
-    lanes = 1 << arm if spec.startswith("scan") else np.full(n, int(spec[-2 if race else -1]))
+    bound = spec.startswith("bound")
+    lanes = 1 << arm if spec.startswith("scan") else np.full(n, int(spec[-2 if shifted else -1]))
+    if bound:
+        lanes[arm == 0] = 0
     if race:
         lanes[arm < 2] = 0
     expected = offline[:, 16:20].copy()
@@ -49,6 +52,10 @@ def opportunity(path, spec, picks, golden, offline, tracing):
             raise ValueError("incomplete unbounded control")
     if spec.startswith("empty"):
         cap[:] = 0
+    drain = (bound & (arm == 1)) | spec.startswith("drain")
+    half = (bound & (arm == 2)) | spec.startswith("half")
+    if np.any(touched[drain] != full) or np.any(touched[half, 2:] != 0):
+        raise ValueError("drain or half budget violated")
     if (np.any(dropped > lanes) or np.any(touched > cap[:, None])
             or np.any(touched[:, 1:] > (touched[:, :-1]//share[:, None])*share[:, None])):
         raise ValueError("impossible stripe counts")
@@ -89,7 +96,7 @@ def verify(path, row, data, runs, reference, tracing):
         raise ValueError("actual router changed")
     hits, read_count, read_hits = 0, 0, 0
     extra = {}
-    if spec.startswith(("clip", "static", "empty", "scan", "race")):
+    if spec.startswith(("clip", "static", "empty", "scan", "race", "drain", "half", "bound")):
         if k != 4:
             raise ValueError("invalid read budget")
         head = runs/f"p{timing['slots']}-k4-0"
@@ -190,6 +197,8 @@ def crossover(root, source, q, prefix="cross"):
         names = ("one", "two", "four", "eight")
     elif prefix.startswith("race"):
         names = ("dry", "full", "static", "clip")
+    elif prefix.startswith("bound"):
+        names = ("dry", "drain", "half", "clip")
     stack, assigned = [], []
     for j in range(4):
         folder = root/f"r0-q{q}-{prefix}{j}"
@@ -226,7 +235,7 @@ if __name__ == "__main__":
     p.add_argument("inputs", nargs="+")
     args = p.parse_args()
     result = score(**vars(args))
-    if any(name.startswith(("cross", "scan", "race")) for name in args.policies):
+    if any(name.startswith(("cross", "scan", "race", "bound")) for name in args.policies):
         prefix = args.policies[0][:-1]
         if set(args.policies) != {prefix+str(i) for i in range(4)}:
             raise ValueError("incomplete crossover")

@@ -33,7 +33,8 @@ static_assert(sizeof(Traffic)==12);
 
 template<class Wait>
 Traffic opportunistic(ExpertTeam& team,const unsigned char* const* weights,
-                      const uint8_t* ids,int count,int requested,Wait wait) noexcept {
+                      const uint8_t* ids,int count,int requested,Wait wait,
+                      ExpertTeam::OnReady action) noexcept {
     struct alignas(64) Progress { int done; };
     constexpr int limit=8;
     Progress progress[limit]{};
@@ -54,7 +55,7 @@ Traffic opportunistic(ExpertTeam& team,const unsigned char* const* weights,
             ++done;
         }
         progress[lane].done=done;
-    },wait));
+    },wait,action));
     // Collect once after joining. No shared counter on the read path.
     for(int lane=0;lane<lanes;++lane) {
         const int n=progress[lane].done;

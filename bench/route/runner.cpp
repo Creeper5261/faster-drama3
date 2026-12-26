@@ -1,6 +1,8 @@
 // fd3-prefetch-lab MODEL DATA NEW_DIR SLOTS ROUNDS POLICIES WARM INPUT...
 // Policies are comma-separated: off, fixed2, markov4, mix1, dry-markov4 ...
 // clipN, staticN and emptyN use N interruptible worker lanes (1/2/4/8).
+// drainN keeps the identical access order without cancellation. halfN
+// limits reads to the first two guesses. boundNS rotates dry/drain/half/clip.
 // Zero rounds records a single diagnostic pass with per-layer signatures.
 // scanS varies lanes within a request, raceNS rotates four read controls
 // with S in [0,3]. All arms evaluate the same Markov predictor.
@@ -26,15 +28,16 @@ struct Policy {
     unsigned budget=0;
     bool read=false;
     int shift=-1;
-    enum Mode { normal, clipped, baseline, empty, scan, race } mode=normal;
+    enum Mode { normal, clipped, baseline, empty, scan, race, drain, half, bound } mode=normal;
     int lanes=0;
     bool interruptible() const { return mode!=normal; }
     explicit Policy(const std::string& spec) : name(spec) {
         if(name=="off") return;
         if(name.starts_with("clip") || name.starts_with("static") || name.starts_with("empty") ||
-           name.starts_with("race") || name.starts_with("scan")) {
+           name.starts_with("race") || name.starts_with("scan") || name.starts_with("bound") ||
+           name.starts_with("drain") || name.starts_with("half")) {
             auto key=name;
-            if(name.starts_with("race") || name.starts_with("scan")) {
+            if(name.starts_with("race") || name.starts_with("scan") || name.starts_with("bound")) {
                 if(key.back()<'0' || key.back()>'3') throw std::invalid_argument("invalid phase");
                 shift=key.back()-'0';
                 key.pop_back();
@@ -49,6 +52,9 @@ struct Policy {
                 else if(key=="static") mode=baseline;
                 else if(key=="empty") mode=empty;
                 else if(key=="race") mode=race;
+                else if(key=="drain") mode=drain;
+                else if(key=="half") mode=half;
+                else if(key=="bound") mode=bound;
                 else throw std::invalid_argument("invalid policy");
             }
             method=markov;
@@ -127,7 +133,10 @@ cudaError_t await_route(int layer,ExpertTeam& team,const unsigned char* const* w
         const bool race=t.spec.mode==Policy::race;
         if(t.spec.mode==Policy::baseline || (race && t.arm==2))
             t.selected=t.pending.pick[fixed];
-        const bool dry=race && t.arm==0;
+        const bool bound=t.spec.mode==Policy::bound;
+        const bool dry=(race || bound) && t.arm==0;
+        const bool drain=t.spec.mode==Policy::drain || (bound && t.arm==1);
+        const bool half=t.spec.mode==Policy::half || (bound && t.arm==2);
         const bool full=race && t.arm==1;
         auto start=t.diagnostics ? Clock::now():Clock::time_point{};
         auto signaled=start;
@@ -144,7 +153,9 @@ cudaError_t await_route(int layer,ExpertTeam& team,const unsigned char* const* w
             std::fill_n(tx.touched,4,stripes);
             wait();
         } else {
-            tx=opportunistic(team,weights,t.selected.ids.data(),read ? 4:0,lanes,wait);
+            const int count=read ? (half ? 2 : 4) : 0;
+            tx=opportunistic(team,weights,t.selected.ids.data(),count,lanes,wait,
+                             drain ? ExpertTeam::OnReady::drain : ExpertTeam::OnReady::cancel);
         }
         if(t.diagnostics) {
             using Us=std::chrono::duration<double,std::micro>;

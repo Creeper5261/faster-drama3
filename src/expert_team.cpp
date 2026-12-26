@@ -51,11 +51,11 @@ void ExpertTeam::resize(unsigned participants) {
 }
 ExpertTeam::~ExpertTeam() { stop(); }
 
-int ExpertTeam::withdraw() noexcept {
+int ExpertTeam::join_optional(bool cancel) noexcept {
     // This exchange races only with claims. Each successful claim must
     // decrement unfinished exactly once. The dropped remainder is never
     // invoked, and the next publication resets the count.
-    int dropped = available.exchange(0, std::memory_order_acq_rel);
+    int dropped = cancel ? available.exchange(0, std::memory_order_acq_rel) : 0;
     while (unfinished.load(std::memory_order_acquire) != dropped) _mm_pause();
     return dropped;
 }

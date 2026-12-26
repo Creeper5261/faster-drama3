@@ -30,6 +30,15 @@ static void cancellation() {
     if(!first || called!=acknowledged || dropped+called!=32)
         throw std::runtime_error("job escaped cancellation");
 
+    called=0;
+    std::atomic<bool> interrupted{false};
+    int drains=team.run_until(256,[&](int,const std::atomic<bool>& stopped) noexcept {
+        if(stopped.load(std::memory_order_acquire)) interrupted=true;
+        ++called;
+    },[]() noexcept {},fd3::ExpertTeam::OnReady::drain);
+    if(drains || called!=256 || interrupted)
+        throw std::runtime_error("drain withdrew background work");
+
     for(int pass=0;pass<3000;++pass) {
         called=0;
         int size=pass%29+1;

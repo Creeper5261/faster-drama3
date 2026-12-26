@@ -43,6 +43,16 @@ class OpportunityTest(unittest.TestCase):
         self.picks[:] = self.offline[:, :4]
         self.check("static4")
 
+    def test_matched_controls(self):
+        self.check("half4")
+        self.tx[0, 1:3] = [72, 1]
+        with self.assertRaisesRegex(ValueError, "half budget"):
+            self.check("half4")
+        with self.assertRaisesRegex(ValueError, "drain"):
+            self.check("drain4")
+        self.tx[:] = [288, 288, 288, 288, 4, 0]
+        self.check("drain4")
+
     def test_four_way_diagnostics(self):
         arm = np.repeat([0, 1, 3, 2], 40)
         self.picks[arm == 2] = self.offline[arm == 2, :4]

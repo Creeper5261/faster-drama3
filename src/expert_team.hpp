@@ -19,7 +19,7 @@ class ExpertTeam {
     void worker() noexcept;
     void stop() noexcept;
     void execute(int count) noexcept;
-    int withdraw() noexcept;
+    int join_optional(bool cancel) noexcept;
 
 public:
     explicit ExpertTeam(unsigned participants);
@@ -28,12 +28,15 @@ public:
     void resize(unsigned participants);
     unsigned size() const noexcept { return unsigned(workers.size())+1; }
 
+    enum class OnReady { cancel, drain };
+
     // The owner only waits for the real dependency. Workers may claim
     // optional jobs in the meantime. Check stop between bounded chunks.
     // On return all claimed jobs have released the stack-backed context.
+    // Drain keeps the same lane assignment but lets all jobs finish.
     // Returns the number of jobs withdrawn before a worker claimed them.
     template<class Work, class Wait>
-    int run_until(int count, Work work, Wait wait) noexcept {
+    int run_until(int count, Work work, Wait wait, OnReady action=OnReady::cancel) noexcept {
         static_assert(std::is_nothrow_invocable_v<Work&,int,const std::atomic<bool>&>);
         static_assert(std::is_nothrow_invocable_v<Wait&>);
         if (count <= 0 || workers.empty()) {
@@ -50,8 +53,9 @@ public:
         available.store(count, std::memory_order_release);
         available.notify_all();
         wait();
-        stop_now.store(true, std::memory_order_release);
-        return withdraw();
+        const bool cancel=action==OnReady::cancel;
+        if(cancel) stop_now.store(true, std::memory_order_release);
+        return join_optional(cancel);
     }
 
     template<class F>
