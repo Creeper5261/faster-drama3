@@ -20,14 +20,18 @@ def example():
 
 class CodebookTest(unittest.TestCase):
     def test_reference_identity_and_prefix(self):
-        rows = [r.replace("prompt 100", "prompt 248132 20 100").replace("reused 0", "reused 2")
-                .replace("route 1 ", "route 3 ").replace("route 0 ", "route 2 ")
-                .replace("layer_bits 1 ", "layer_bits 3 ").replace("layer_bits 0 ", "layer_bits 2 ")
+        rows = [r.replace("prompt 100", "prompt 248132 248046 198 248045 846 198 100")
+                .replace("schedule 0 reused 0", "schedule 1 reused 6")
+                .replace("route 1 ", "route 7 ").replace("route 0 ", "route 6 ")
+                .replace("layer_bits 1 ", "layer_bits 7 ").replace("layer_bits 0 ", "layer_bits 6 ")
                 for r in example()]
         ref = "ref 0 33 3 4 5 6 7 8 9 10 11"
         with self.assertRaises(ValueError):
             read(rows)
-        self.assertEqual(read([ref]+rows)["reused"], 2)
+        self.assertEqual(read([ref]+rows)["reused"], 6)
+        with self.assertRaisesRegex(ValueError, "invalid prefix"):
+            read([ref]+[r.replace("198 100", "198 15 100").replace("reused 6", "reused 7")
+                        for r in rows])
         with self.assertRaises(ValueError):
             compare(read([ref]+rows), read([ref[:-2]+"12"]+rows))
         with self.assertRaises(ValueError):

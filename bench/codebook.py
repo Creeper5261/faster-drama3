@@ -85,8 +85,17 @@ def read(lines, allow_limit=False):
     if {i: row[0] for i, row in refs.items()} != {
             i: t-248099 for i, t in enumerate(tokens) if 248099 <= t < 252195}:
         raise ValueError("reference rows disagree with semantic tokens")
-    valid = reused > max(refs) if refs else reused == 16
-    if schedule[1] != "reused" or (reused and not valid) or reused >= prompt:
+    # The cached envelope ends after the user header, before the first
+    # target token. Reject a trace that skips even one extra position.
+    boundary = 16
+    if refs:
+        start = max(refs)+1
+        header = [248046, 198, 248045, 846, 198]
+        boundary = start + len(header)
+        if tokens[start:boundary] != header or boundary >= prompt:
+            raise ValueError("invalid reference boundary")
+    if (schedule[1] != "reused" or reused not in (0, boundary) or reused >= prompt
+            or (reused and not int(schedule[0]) & 1)):
         raise ValueError("invalid prefix")
     positions = range(reused, prompt+count-1)
     if (len(routes) != 40*len(positions) or layers.keys() != routes.keys()
