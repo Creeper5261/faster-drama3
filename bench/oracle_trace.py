@@ -36,6 +36,7 @@ class Trace:
     packets: list
     first_ms: float
     steady_ms: float
+    positions: int
 
     @property
     def rows(self):
@@ -60,7 +61,11 @@ def load(path: Path):
     prompt = next(s for s in lines if s.startswith("prompt "))
     if len(prompt.split()) != start + 1:
         raise ValueError(f"{path}: invalid prompt length")
-    n = sum(s.startswith("frame ") for s in lines)
+    limit = int(next(s.split()[2] for s in lines if s.startswith("request ")))
+    frames = [int(s.split()[1]) for s in lines if s.startswith("frame ")]
+    n = len(frames)
+    if frames != list(range(n)) or n >= limit:
+        raise ValueError(f"{path}: need contiguous frames with room for full pipelining")
     routes = np.full((n, LAYERS, K), -1, dtype=np.int32)
     layout = np.zeros(LAYERS * BANK, dtype=bool)
     timings, experts = {}, set()
@@ -112,6 +117,9 @@ def load(path: Path):
             or layout.sum() != int(head["slots"])*LAYERS or (routes < 0).any()):
         raise ValueError(f"{path}: incomplete warm trace")
     timing = {k: np.array([timings[i][k] for i in range(LAYERS)]) for k in timings[0]}
+    values = np.concatenate([*timing.values(), c01, waits, serial, durations])
+    if not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError(f"{path}: invalid stage timing")
     if not np.array_equal(layout[routes].sum(axis=(0, 2)), timing["hot_hits"]):
         raise ValueError(f"{path}: placement does not explain measured hits")
     metrics = measure(n*FRAME, packets[-1][1], packets)
@@ -119,4 +127,4 @@ def load(path: Path):
     return Trace(path.parent.name + "/" + path.stem, sha256(prompt.encode()).hexdigest(),
                  sha256(data).hexdigest(), routes, layout, timing, np.array(c01),
                  np.array(waits), np.array(serial), dac, packets, metrics["first_ms"],
-                 metrics["span_ms"]/metrics["span_frames"])
+                 metrics["span_ms"]/metrics["span_frames"], start+limit)
