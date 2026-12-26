@@ -43,15 +43,20 @@ def fixture(names=("dummy",), kind=1, offset=0, dims=(4,), logical=None):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    path = pathlib.Path(tmp) / "input.gguf"
+    path = pathlib.Path(tmp) / "输入 model.gguf"
     for data, message in [
+        (b"", b"truncated header"),
+        (b"not a GGUF model" * 2, b"invalid magic"),
+        (fixture().replace(b"GGUF" + u(3), b"GGUF" + u(2)), b"expected GGUF v3"),
+        (fixture().replace(b"audiocpp", b"otherapp", 1), b"general.architecture=audiocpp"),
+        (fixture().replace(b"fish_drama3", b"fish_drama2"), b"model_spec.family=fish_drama3"),
         (fixture()[:36], b"truncated"),
         (fixture(offset=32), b"out-of-bounds"),
         (fixture(("x", "x")), b"duplicate"),
         (fixture(kind=7), b"encoding"),
         (fixture(), b"missing tensor"),
         (fixture(logical=(3,)), b"logical shape conflict"),
-        (fixture((codec,), dims=(1024, 8)), b"wrong shape"),
+        (fixture((codec,), dims=(1024, 8)), b"expected 4096x8, got 1024x8"),
         (fixture((codec,), dims=(4096, 8)), b"layers.0.mlp.experts.gate_proj.weight"),
         (fixture().replace(b"tokenizer.json", b"tokenizer.jsox"), b"missing tokenizer"),
     ]:

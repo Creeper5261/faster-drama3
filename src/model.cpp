@@ -27,6 +27,9 @@ void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error("Drama-3 GGUF: " + what);
 }
 
+constexpr auto open_error = "cannot open model file (check the path and read permissions)";
+constexpr auto header_error = "truncated header (expected GGUF v3)";
+
 }
 
 void require_host_memory(size_t length, const char* purpose) {
@@ -53,7 +56,10 @@ namespace {
 // Read directly into the sole backing allocation. Avoid millions of
 // demand faults on remote or virtualized filesystems during generation.
 std::shared_ptr<const Byte> preload_file(const std::filesystem::path& path, size_t& length) {
-    length=std::filesystem::file_size(path);
+    std::error_code ec;
+    length=std::filesystem::file_size(path,ec);
+    require(!ec,open_error);
+    require(length>=24,header_error);
     require_host_memory(length,"preload");
     std::shared_ptr<Byte[]> data(new Byte[length]);
     constexpr size_t chunk=8u<<20;
@@ -69,11 +75,14 @@ std::shared_ptr<const Byte> map_file(const std::filesystem::path& path, size_t& 
 #ifdef _WIN32
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(file != INVALID_HANDLE_VALUE, "open failed");
+    require(file != INVALID_HANDLE_VALUE, open_error);
     LARGE_INTEGER size{};
-    HANDLE mapping = GetFileSizeEx(file, &size)
+    bool sized = GetFileSizeEx(file, &size);
+    HANDLE mapping = sized && size.QuadPart >= 24
         ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
     CloseHandle(file);
+    require(sized, "cannot read model size");
+    require(size.QuadPart >= 24, header_error);
     require(mapping, "mapping failed");
     length = size.QuadPart;
     auto p = static_cast<const Byte*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
@@ -82,14 +91,17 @@ std::shared_ptr<const Byte> map_file(const std::filesystem::path& path, size_t& 
     return {p, [](const Byte* addr) { UnmapViewOfFile(addr); }};
 #else
     int fd = open(path.c_str(), O_RDONLY);
-    require(fd >= 0, "open failed");
+    require(fd >= 0, open_error);
     struct stat s{};
     void* p = MAP_FAILED;
-    if (fstat(fd, &s) == 0 && s.st_size > 0) {
+    bool sized = fstat(fd, &s) == 0;
+    if (sized && s.st_size >= 24) {
         length = s.st_size;
         p = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
     }
     close(fd);
+    require(sized, "cannot read model size");
+    require(s.st_size >= 24, header_error);
     require(p != MAP_FAILED, "mapping failed");
     return {static_cast<const Byte*>(p), [length](const Byte* addr) {
         munmap(const_cast<Byte*>(addr), length);
@@ -128,7 +140,8 @@ size_t tensor_bytes(int type, size_t size, size_t last) {
         case 1: return size * 2;
         case 8: require(last % 32 == 0, "Q8_0 row"); return size / 32 * 34;
         case 12: require(last % 256 == 0, "Q4_K row"); return size / 256 * 144;
-        default: throw std::runtime_error("unsupported GGUF encoding");
+        default: throw std::runtime_error("unsupported GGUF encoding " + std::to_string(type) +
+                                          " (expected FP32, FP16, Q8_0 or Q4_K)");
     }
 }
 }
@@ -138,7 +151,8 @@ Model::Model(const std::filesystem::path& path, bool preload) {
     size_t length = 0;
     storage_ = preload ? preload_file(path,length) : map_file(path,length);
     Reader r{{storage_.get(), length}};
-    require(r.read<uint32_t>() == 0x46554747 && r.read<uint32_t>() == 3, "expected GGUF v3");
+    require(r.read<uint32_t>() == 0x46554747, "invalid magic (expected a GGUF v3 model)");
+    require(r.read<uint32_t>() == 3, "expected GGUF v3");
     auto n = r.read<uint64_t>(), k = r.read<uint64_t>();
     require(n && n <= 65536 && k <= 4096, "directory bounds");
     std::vector<std::string> names, files;
@@ -187,19 +201,22 @@ Model::Model(const std::filesystem::path& path, bool preload) {
             }
         } else if (key == "audiocpp.model_spec.version") {
             version = t == 4 && r.read<uint32_t>() == 1;
-            require(version, "unsupported version");
+            require(version, "expected audiocpp.model_spec.version=1");
         } else if (key == "general.alignment") {
             require(t == 4 && r.read<uint32_t>() == 32, "alignment");
         } else r.take(r.width(t));
     }
-    require(native && version && drama && names.size() == n, "wrong family or missing logical names");
+    require(native, "expected general.architecture=audiocpp");
+    require(drama, "expected audiocpp.model_spec.family=fish_drama3");
+    require(version, "expected audiocpp.model_spec.version=1");
+    require(names.size() == n, "expected one audiocpp.tensor_names entry per tensor");
     require(std::set<std::string>(files.begin(), files.end()).size() == files.size(), "duplicate embedded file");
     require(offsets.size() == files.size()+1 && offsets.front() == 0 && offsets.back() == data.size() &&
             std::is_sorted(offsets.begin(), offsets.end()), "embedded file layout");
     for (size_t i = 0; i < files.size(); ++i)
         if (files[i] == "tokenizer.json")
             tokenizer_ = data.subspan(offsets[i], offsets[i+1]-offsets[i]);
-    require(!tokenizer_.empty(), "missing tokenizer");
+    require(!tokenizer_.empty(), "missing tokenizer.json in audiocpp.embedded_files");
     std::set<std::string> physical;
     std::map<size_t, Tensor*> ranges;
     size_t axis = 0;
@@ -246,7 +263,15 @@ Model::Model(const std::filesystem::path& path, bool preload) {
         end = start + tensor->bytes;
     }
     auto check = [&](std::string key, std::vector<size_t> shape) {
-        require((*this)[key].shape == shape, "wrong shape: " + key);
+        auto& actual = (*this)[key].shape;
+        if (actual == shape) return;
+        auto dimensions_text = [](const auto& dims) {
+            std::string out;
+            for (auto d : dims) out += (out.empty() ? "" : "x") + std::to_string(d);
+            return out;
+        };
+        throw std::runtime_error("Drama-3 GGUF: wrong shape: " + key + " (expected " +
+                                 dimensions_text(shape) + ", got " + dimensions_text(actual) + ")");
     };
     check("quantizer.semantic_quantizer.quantizers.0.codebook.weight", {4096,8});
     for (int i = 0; i < 40; ++i) {
