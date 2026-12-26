@@ -20,7 +20,8 @@ constexpr int matrix_elems = width * (4096 + 9216 + 4096 + 3 * 6144);
 constexpr int scales = 5 * width + 2 * dim;
 // Keep row starts aligned for vector loads. Batch only forced text, never
 // residual sampling. A bounded score arena shrinks the batch for long inputs.
-constexpr int stride = 3 * width + 9216 + vocab + 6144 + vocab + 32;
+constexpr int logits_offset = 3 * width + 9216 + vocab + 6144;
+constexpr int stride = logits_offset + vocab + 32;
 constexpr int batch_max = 32;
 constexpr int score_capacity = batch_max * 512;
 
@@ -188,7 +189,8 @@ __global__ void norm(const float* x, const float* scale, float* y) {
     for (int i = threadIdx.x; i < width; i += 256) y[i] = x[i] * scale[i] * inv;
 }
 
-__global__ void rotate(float* packed, const float* scale, float* cache, int pos) {
+__global__ void rotate(float* packed, const float* scale, float* cache, int pos, const int* frame) {
+    if (frame) pos=*frame;
     packed += blockIdx.y * stride;
     pos += blockIdx.y;
     int h = blockIdx.x, i = threadIdx.x;
@@ -209,7 +211,8 @@ __global__ void rotate(float* packed, const float* scale, float* cache, int pos)
 }
 
 // One block per query head. Scores use bounded workspace for long prompts.
-__global__ void attend(const float* packed, const float* cache, float* tmp, float* out, int length) {
+__global__ void attend(const float* packed, const float* cache, float* tmp, float* out, int length, const int* frame) {
+    if (frame) length=*frame+1;
     packed += blockIdx.y * stride;
     out += blockIdx.y * stride;
     tmp += blockIdx.y * heads * (length + gridDim.y - 1);
@@ -320,6 +323,12 @@ struct CudaSpeech::Impl {
     Sampler sampler;
     std::optional<Codes> previous, pending;
     Vec prefix;
+    Device<int> frame_position{1};
+    struct Segment {
+        cudaGraphExec_t graph{};
+        ~Segment() { if(graph) cudaGraphExecDestroy(graph); }
+    };
+    std::array<Segment,layers-shared> segments;
 
     Impl(const Model& m, size_t positions, bool compact)
         : tokens(tensor(m, "model.language_model.embed_tokens", {252288, width})),
@@ -399,6 +408,7 @@ struct CudaSpeech::Impl {
                 l.head = matrix("audio_decoder_mtp.heads." + std::to_string(i - shared), vocab, width, true);
         }
         check(cudaStreamSynchronize(nullptr));
+        capture();
     }
 
     Impl(const Impl& src, ShareWeights)
@@ -407,6 +417,7 @@ struct CudaSpeech::Impl {
           sampler(0, {}), prefix(src.prefix) {
         for (int i = 0; i < layers; ++i)
             layer[i].cache = kv.get() + i * limit * kv_stride;
+        capture();
     }
 
     void upload(float* dst, const Vec& src) {
@@ -423,7 +434,7 @@ struct CudaSpeech::Impl {
 
     enum class Step { full, begin, finish };
 
-    void transform(const Layer& l, int count, bool kv_only = false) {
+    void transform(const Layer& l, int count, bool kv_only = false, const int* frame = nullptr) {
         float* input = work.get();
         float* hidden = input + width;
         float* x = hidden + width;
@@ -435,15 +446,43 @@ struct CudaSpeech::Impl {
         multiply<4096>(stream, width, l.mix, input, x, {}, count);
         norm<<<single, 256, 0, stream>>>(x, l.scale + 3 * width, hidden);
         multiply<width>(stream, 9216, l.qkv, hidden, packed, {}, count);
-        rotate<<<dim3(18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos));
+        rotate<<<dim3(18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos), frame);
         // No later text layer consumes the final hidden state.
         if (kv_only) return;
-        attend<<<dim3(heads, count), 256, 0, stream>>>(packed, l.cache, scores.get(), context, int(pos + 1));
+        attend<<<dim3(heads, count), 256, 0, stream>>>(packed, l.cache, scores.get(), context, int(pos + 1), frame);
         multiply<4096, false, true>(stream, width, l.out, context, x, {}, count);
         norm<<<single, 256, 0, stream>>>(x, l.scale + 4 * width, hidden);
         multiply<width, true>(stream, 6144, l.gate, hidden, gate, l.up, count);
         multiply<6144, false, true>(stream, width, l.down, gate, x, {}, count);
         norm<<<single, 256, 0, stream>>>(x, l.scale + 2 * width, hidden);
+    }
+
+    // C0 is shared by four transformer layers and the first residual
+    // head. Each later graph ends at the next sampling boundary.
+    void capture() {
+        float* input = work.get();
+        float* hidden = input + width;
+        float* logits = input + logits_offset;
+        float* dst = staging.data + (shared + 1) * width;
+        for (int book=0; book<layers-shared; ++book) {
+            check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+            // The extra semantic logit is free after C0 is sampled.
+            if (!book)
+                check(cudaMemcpyAsync(frame_position.get(),dst+vocab,sizeof(int),cudaMemcpyHostToDevice,stream));
+            for (int i = book ? shared+book : 0; i<=shared+book; ++i) {
+                auto* row = staging.data + std::min(i,shared)*width;
+                check(cudaMemcpyAsync(input,row,width*sizeof(float),cudaMemcpyHostToDevice,stream));
+                transform(layer[i],1,false,frame_position.get());
+            }
+            auto head=layer[shared+book].head.dense;
+            project<width><<<vocab/4,128,0,stream>>>(head,hidden,logits);
+            check(cudaMemcpyAsync(dst,logits,vocab*sizeof(float),cudaMemcpyDeviceToHost,stream));
+            cudaGraph_t graph{};
+            check(cudaStreamEndCapture(stream,&graph));
+            auto result=cudaGraphInstantiate(&segments[book].graph,graph,0);
+            cudaGraphDestroy(graph);
+            check(result);
+        }
     }
 
     void text(std::span<const Vec> rows) {
@@ -472,11 +511,7 @@ struct CudaSpeech::Impl {
             throw std::invalid_argument("CUDA tower position or input width");
         float* input = work.get();
         float* hidden = input + width;
-        float* x = hidden + width;
-        float* packed = x + width;
-        float* context = packed + 9216;
-        float* gate = context + vocab;
-        float* logits = gate + 6144;
+        float* logits = input + logits_offset;
         if (!resume) upload(hidden, normalized);
         Codes codes = pending.value_or(Codes{});
         int book = resume ? 1 : 0;
@@ -503,11 +538,15 @@ struct CudaSpeech::Impl {
             }
             float* dst = staging.data + std::min(index, shared) * width;
             std::copy_n(row.data(), width, dst);
-            check(cudaMemcpyAsync(input, dst, width * sizeof(float), cudaMemcpyHostToDevice, stream));
-            transform(l, 1);
             if (l.head.dense) {
-                project<width><<<vocab/4, 128, 0, stream>>>(l.head.dense, hidden, logits);
-                read(host, logits);
+                auto* output=staging.data+(shared+1)*width;
+                if (!book) {
+                    int frame=int(pos);
+                    std::memcpy(output+vocab,&frame,sizeof(frame));
+                }
+                check(cudaGraphLaunch(segments[book].graph,stream));
+                check(cudaStreamSynchronize(stream));
+                std::copy_n(output,vocab,host.data());
                 codes[++book] = sampler.residual(host);
                 if (mode == Step::begin) {
                     pending = codes;
