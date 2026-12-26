@@ -170,7 +170,7 @@ size_t Experts::budget(const Model& model, int cpu_layers, int slots) {
 struct Experts::Impl {
     int cpu, capacity;
     bool hot, adaptive, frozen=false;
-    ExpertTeam team{cpu ? std::min(8u, std::thread::hardware_concurrency()) : 1};
+    ExpertTeam team{cpu ? std::min(12u, std::thread::hardware_concurrency()) : 1};
     HotOffsets offsets{};
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
@@ -285,7 +285,7 @@ struct Experts::Impl {
         }
         b.prompt_pairs+=n*8;
         if (!count) {
-            Experts::host_batch(b.weights,n,inputs,ids,probs,residual);
+            Experts::host_batch(team,b.weights,n,inputs,ids,probs,residual);
             if (timing) timing->host_ms+=lap(t);
             return;
         }
@@ -304,7 +304,7 @@ struct Experts::Impl {
             timing->hits+=count;
             timing->enqueue_ms+=lap(t);
         }
-        Experts::host_batch(b.weights,n,inputs,ids,probs,residual,other.get(),b.slot);
+        Experts::host_batch(team,b.weights,n,inputs,ids,probs,residual,other.get(),b.slot);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(stream));
         if (timing) timing->join_ms+=lap(t);
@@ -444,7 +444,7 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
     if (count && impl_->frozen && device_inputs)
         return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs,timing);
     auto t=timing ? Clock::now() : Clock::time_point{};
-    if (count) host_batch(impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
+    if (count) host_batch(impl_->team,impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
     if (timing) timing->host_ms+=lap(t);
 }
 

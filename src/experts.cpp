@@ -19,7 +19,7 @@ constexpr int fraction = FD3_HOST_Q3_PERCENT;
 static_assert(fraction == 0 || fraction == 50 || fraction == 100);
 
 // The odd-ID split is a scheduling control, not an importance estimate.
-// Resolve once per 64 rows. Never split the OpenMP team by format.
+// Resolve once per 64 rows. Never split the worker team by format.
 template<class Fn>
 inline void dispatch(const Byte* const* w, const Byte* packed, int id, Fn fn) {
     if constexpr (fraction != 0) {
@@ -136,7 +136,7 @@ void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,c
 
 // Group token/rank pairs by expert. Each weight tile stays hot across all
 // its tokens. Scatter into rank order before doing the original reduction.
-void Experts::host_batch(const Byte* const* w,int n,const float* input,const int* ids,
+void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float* input,const int* ids,
                          const float* probs,float* residual,float* partial,const int* slots) {
     const int pairs=n*8;
     std::vector<int> order(pairs), boundaries{0};
@@ -154,52 +154,44 @@ void Experts::host_batch(const Byte* const* w,int n,const float* input,const int
     auto out=partial ? partial : owned.get();
     auto packed=x.get()+pairs;
     auto compute=[&]<bool v>() {
-        const int workers=std::min(12,omp_get_num_procs());
-        #pragma omp parallel num_threads(workers)
-        {
-            #pragma omp for schedule(static)
-            for (int i=0;i<pairs;++i) pack(x[i],input+i*256);
-            #pragma omp for schedule(dynamic,1)
-            for (int k=0;k<groups*8;++k) {
-                int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
-                size_t offset=ids[order[a]]*blocks_per_matrix*144;
-                for (int j=start;j<start+64;++j) {
-                    size_t p=offset+j*8*144;
-                    prompt_pairs(order.data()+a,order.data()+b,
-                        [&](int r) -> const auto* { return x.get()+(r/8)*8; },
-                        [&](const int* rows,const auto& in) {
-                            auto gate=prompt_dot<v,8>(w[0]+p,in);
-                            auto up=prompt_dot<v,8>(w[1]+p,in);
-                            for(size_t k=0;k<in.size();++k) {
-                                float g=gate[k];
-                                mid[rows[k]*512+j]=(g/(1.f+std::exp(-g)))*up[k];
-                            }
-                        });
-                }
+        team.run(pairs,[&](int i) noexcept { pack(x[i],input+i*256); });
+        team.run(groups*8,[&](int k) noexcept {
+            int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
+            size_t offset=ids[order[a]]*blocks_per_matrix*144;
+            for (int j=start;j<start+64;++j) {
+                size_t p=offset+j*8*144;
+                prompt_pairs(order.data()+a,order.data()+b,
+                    [&](int r) -> const auto* { return x.get()+(r/8)*8; },
+                    [&](const int* rows,const auto& in) {
+                        auto gate=prompt_dot<v,8>(w[0]+p,in);
+                        auto up=prompt_dot<v,8>(w[1]+p,in);
+                        for(size_t k=0;k<in.size();++k) {
+                            float g=gate[k];
+                            mid[rows[k]*512+j]=(g/(1.f+std::exp(-g)))*up[k];
+                        }
+                    });
             }
-            #pragma omp for schedule(static)
-            for (int i=0;i<int(order.size());++i) {
-                int r=order[i];
-                for(int j=0;j<2;++j) pack(packed[2*r+j],mid.get()+r*512+j*256);
-            }
-            #pragma omp for schedule(dynamic,1)
-            for (int k=0;k<groups*32;++k) {
-                int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
-                auto down=w[2]+ids[order[a]]*blocks_per_matrix*144;
-                for (int j=start;j<start+64;++j)
-                    prompt_pairs(order.data()+a,order.data()+b,
-                        [&](int r) -> const auto* { return packed+r*2; },
-                        [&](const int* rows,const auto& in) {
-                            auto y=prompt_dot<v,2>(down+j*2*144,in);
-                            for(size_t k=0;k<in.size();++k) out[rows[k]*2048+j]=y[k];
-                        });
-            }
-            #pragma omp for schedule(static)
-            for (int i=0;i<(partial?0:n);++i)
-                for (int r=i*8;r<i*8+8;++r)
-                    for (int j=0;j<2048;++j)
-                        residual[i*2048+j]+=probs[r]*out[r*2048+j];
-        }
+        });
+        team.run(int(order.size()),[&](int i) noexcept {
+            int r=order[i];
+            for(int j=0;j<2;++j) pack(packed[2*r+j],mid.get()+r*512+j*256);
+        });
+        team.run(groups*32,[&](int k) noexcept {
+            int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
+            auto down=w[2]+ids[order[a]]*blocks_per_matrix*144;
+            for (int j=start;j<start+64;++j)
+                prompt_pairs(order.data()+a,order.data()+b,
+                    [&](int r) -> const auto* { return packed+r*2; },
+                    [&](const int* rows,const auto& in) {
+                        auto y=prompt_dot<v,2>(down+j*2*144,in);
+                        for(size_t k=0;k<in.size();++k) out[rows[k]*2048+j]=y[k];
+                    });
+        });
+        if (!partial) team.run(n,[&](int i) noexcept {
+            for (int r=i*8;r<i*8+8;++r)
+                for (int j=0;j<2048;++j)
+                    residual[i*2048+j]+=probs[r]*out[r*2048+j];
+        });
     };
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni")) return compute.template operator()<true>();

@@ -32,7 +32,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     static std::unique_ptr<unsigned char[]> prepare(const unsigned char* const*);
-    static void host_batch(const unsigned char* const* weights, int count, const float* inputs,
+    static void host_batch(ExpertTeam&, const unsigned char* const* weights, int count, const float* inputs,
                            const int* ids, const float* probs, float* residuals,
                            float* partial=nullptr, const int* slots=nullptr);
     static void merge_misses(const float* outputs,const float* probs,float* residual);
