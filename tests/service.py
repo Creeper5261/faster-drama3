@@ -19,6 +19,10 @@ MODEL = os.environ.get("FD3_TEST_MODEL") if "--cuda" in sys.argv else None
 
 class Source:
     reusable = True
+    reference = None
+
+    def _reset_conditioning(self):
+        self.reference = None
 
     def close(self):
         self.reusable = False
@@ -72,6 +76,14 @@ def wait_count(pool, n):
 
 
 class Admission(unittest.TestCase):
+    def test_reference_is_local_to_borrower(self):
+        pool = Pool([Source()], 0)
+        with pool.reserve() as lane:
+            lane.reference = "private"
+        with pool.reserve() as lane:
+            self.assertIsNone(lane.reference)
+        pool.close()
+
     def test_order_and_deadlines(self):
         pool = Pool([Source()], 2)
         order = []

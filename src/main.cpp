@@ -9,6 +9,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr char usage[] =
     "faster-drama3 -m MODEL.gguf -t TEXT [-t TEXT ...] -o OUTPUT.wav\n"
+    "  --ref-codes FILE --ref-text TRANSCRIPT  (repeatable, 10 integers per frame per line)\n"
     "  --preload (read all weights into host RAM before the first request)\n"
     "  --auto [--vram-mib N] [--compact-tower] (calibrate a shared CUDA pool)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
@@ -40,6 +42,26 @@ T number(const std::string& s) {
 
 fs::path path(const std::string& s) {
     return fs::path(reinterpret_cast<const char8_t*>(s.c_str()));
+}
+
+std::vector<int32_t> read_codes(const std::string& file) {
+    std::ifstream input(path(file));
+    if (!input) throw std::runtime_error("cannot open reference codes");
+    std::vector<int32_t> codes;
+    for (std::string line; std::getline(input,line);) {
+        if (codes.size()>=81920) throw std::length_error("reference exceeds prompt capacity");
+        std::istringstream row(line);
+        for (int i=0;i<10;++i) {
+            int32_t value;
+            if (!(row>>value) || value<0 || value>=4096)
+                throw std::runtime_error("expected ten integer reference codes in 0..4095 per line");
+            codes.push_back(value);
+        }
+        row>>std::ws;
+        if (!row.eof()) throw std::runtime_error("extra columns in reference frame");
+    }
+    if (!input.eof() || codes.empty()) throw std::runtime_error("empty or unreadable reference");
+    return codes;
 }
 
 struct Output {
@@ -104,7 +126,7 @@ int run(const std::vector<std::string>& args) {
     if (fd3_version() != FD3_ABI_VERSION || fd3_defaults(&options,sizeof options) != FD3_OK)
         throw std::runtime_error("incompatible fd3 library");
     std::string model, out;
-    std::vector<std::string> texts;
+    std::vector<std::string> texts, ref_files, transcripts;
     bool trace = false, pcm = false, cuda = false, plan = false;
     uint32_t cpu=40, slots=0, mib=0, flags=0;
     bool explicit_slots=false, compact=false, preload=false, automatic=false, explicit_cpu=false;
@@ -130,6 +152,8 @@ int run(const std::vector<std::string>& args) {
         if (key == "-m" || key == "--model") model = value;
         else if (key == "-t" || key == "--text") texts.push_back(value);
         else if (key == "-o" || key == "--output") out = value;
+        else if (key == "--ref-codes") ref_files.push_back(value);
+        else if (key == "--ref-text") transcripts.push_back(value);
         else if (key == "--cpu-layers") { cpu=number<uint32_t>(value); explicit_cpu=plan=true; }
         else if (key == "--slots") { slots=number<uint32_t>(value); explicit_slots=plan=true; }
         else if (key == "--vram-mib") { mib=number<uint32_t>(value); plan=true; }
@@ -146,6 +170,7 @@ int run(const std::vector<std::string>& args) {
             else throw std::invalid_argument("unknown sampler: " + value);
         } else throw std::invalid_argument("unknown option: " + key);
     }
+    if (ref_files.size()!=transcripts.size()) throw std::invalid_argument("each reference needs --ref-text");
     if (texts.empty() || model.empty() || out.empty()) throw std::invalid_argument(usage);
     if (automatic && (cuda || explicit_cpu || explicit_slots || flags))
         throw std::invalid_argument("--auto cannot be combined with a manual CUDA schedule");
@@ -167,6 +192,16 @@ int run(const std::vector<std::string>& args) {
     std::unique_ptr<fd3_model,decltype(&fd3_close)> handle(open_model(model.c_str()),fd3_close);
     if (!handle) throw std::runtime_error(fd3_error());
     if (trace) std::cout<<"model_open_s="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
+    if (!ref_files.empty()) {
+        std::vector<std::vector<int32_t>> data;
+        std::vector<fd3_reference> refs;
+        for (size_t i=0;i<ref_files.size();++i) {
+            const auto& codes=data.emplace_back(read_codes(ref_files[i]));
+            refs.push_back({transcripts[i].c_str(),codes.data(),uint32_t(codes.size()/10)});
+        }
+        if (fd3_set_references(handle.get(),refs.data(),uint32_t(refs.size()))!=FD3_OK)
+            throw std::runtime_error(fd3_error());
+    }
     if (automatic) {
         fd3_cuda_plan selected{};
         selected.size=sizeof(selected);

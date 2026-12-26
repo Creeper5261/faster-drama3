@@ -85,8 +85,15 @@ class Pool:
         try:
             yield session
         finally:
+            # A lane's cached prompt may survive, a borrower's reference must not.
+            retire = not session.reusable or session.placement != self.placement
+            if not retire:
+                try:
+                    session._reset_conditioning()
+                except Exception:
+                    retire = True
             with self._condition:
-                retire = self._closed or not session.reusable or session.placement != self.placement
+                retire = retire or self._closed
                 if retire:
                     self._retired += 1
                 else:

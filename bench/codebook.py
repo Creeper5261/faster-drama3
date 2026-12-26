@@ -12,6 +12,7 @@ from pathlib import Path
 def read(lines, allow_limit=False):
     meta, frames, steps = {}, [], []
     layers, routes, draws = {}, {}, {}
+    refs = {}
     samples = 0
     for line in lines:
         row = line.split()
@@ -24,6 +25,13 @@ def read(lines, allow_limit=False):
             if kind in meta:
                 raise ValueError(f"duplicate {kind}")
             meta[kind] = row[1:]
+        elif kind == "ref":
+            if len(row) != 12 or int(row[1]) in refs:
+                raise ValueError("duplicate or malformed reference")
+            codes = tuple(map(int, row[2:]))
+            if any(not 0 <= c < 4096 for c in codes):
+                raise ValueError("invalid reference code")
+            refs[int(row[1])] = codes
         elif kind == "frame":
             if len(row) != 13 or int(row[1]) != len(frames):
                 raise ValueError("frame order or width")
@@ -73,7 +81,12 @@ def read(lines, allow_limit=False):
         raise ValueError("malformed schedule")
     reused = int(schedule[2])
     prompt = len(meta["prompt"])
-    if schedule[1] != "reused" or reused not in (0, 16) or reused >= prompt:
+    tokens = list(map(int, meta["prompt"]))
+    if {i: row[0] for i, row in refs.items()} != {
+            i: t-248099 for i, t in enumerate(tokens) if 248099 <= t < 252195}:
+        raise ValueError("reference rows disagree with semantic tokens")
+    valid = reused > max(refs) if refs else reused == 16
+    if schedule[1] != "reused" or (reused and not valid) or reused >= prompt:
         raise ValueError("invalid prefix")
     positions = range(reused, prompt+count-1)
     if (len(routes) != 40*len(positions) or layers.keys() != routes.keys()
@@ -91,7 +104,8 @@ def read(lines, allow_limit=False):
         if not (0 < int(entry[-2]) <= vocabulary and 0 <= int(entry[-1]) < vocabulary):
             raise ValueError("invalid sampler decision")
     # C0 retry entries are present even for deterministic argmax fallback.
-    recent = [0 if token == "248046" else -1 for token in meta["prompt"][-16:]]
+    recent = [0 if t == 248046 else t-248098 if 248099 <= t < 252195 else -1
+              for t in tokens[-16:]]
     for i in range(count):
         first, retry = draws[i, 0], draws[i, 1]
         if first[0] != retry[0] or (mode == 1 and (retry[1] != retry[2] or retry[3] != "1")):
@@ -107,6 +121,8 @@ def read(lines, allow_limit=False):
             raise ValueError("residual decision disagrees with frame")
     settings = (meta["prompt"], request, dict(x.split("=") for x in meta["cuda"])["compact"],
                 meta["host_q3_percent=0"])
+    if refs:
+        settings += (tuple(sorted(refs.items())),)
     return dict(settings=settings, frames=frames, finish=end[0], reused=reused,
                 layers=layers, routes=routes, draws=draws)
 

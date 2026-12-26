@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 import math
 import os
+import operator
 import threading
 import weakref
 from typing import Callable
@@ -35,6 +36,15 @@ def _int(name, n, low=0, high=2**32-1):
     if type(n) is not int or not low <= n <= high:
         raise ValueError(f"{name} must be an integer in [{low}, {high}]")
     return n
+
+
+def _code_index(value):
+    if isinstance(value, bool) or str(getattr(value, "dtype", "")) in ("bool", "torch.bool"):
+        raise ValueError("Expected integer reference codes")
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise ValueError("Expected integer reference codes") from exc
 
 
 def _encode(text):
@@ -120,6 +130,33 @@ class Session:
             self._release()
         finally:
             self._lock.release()
+
+    def set_references(self, references=()):
+        """Replace conditioning with (transcript, [10, frames] codes) pairs. No arguments clears it."""
+        if not hasattr(self._lib, "fd3_set_references"):
+            raise native.Error("Library does not support reference conditioning")
+        rows = []
+        remaining = 8192
+        for transcript, codes in references:
+            if len(codes) != 10:
+                raise ValueError("Expected [10, frames] reference codes")
+            n = len(codes[0])
+            if not 1 <= n <= remaining or any(len(book) != n for book in codes):
+                raise ValueError("Invalid reference frame count")
+            remaining -= n
+            values = [_code_index(v) for frame in zip(*codes) for v in frame]
+            if any(not 0 <= v < 4096 for v in values):
+                raise ValueError("Reference code outside 0..4095")
+            data = (c.c_int32 * len(values))(*values)
+            rows.append(native.Reference(_encode(transcript), data, n))
+        refs = (native.Reference * len(rows))(*rows)
+        with self._operation() as handle:
+            if self._lib.fd3_set_references(handle, refs, len(refs)):
+                raise native.error(self._lib)
+
+    def _reset_conditioning(self):
+        if hasattr(self._lib, "fd3_set_references"):
+            self.set_references()
 
     def prompt_rows(self, text: str) -> int:
         with self._operation() as handle:

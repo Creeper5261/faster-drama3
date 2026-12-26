@@ -57,6 +57,22 @@ class Binding(unittest.TestCase):
 
 @unittest.skipUnless(MODEL, "set FD3_TEST_MODEL with CUDA to exercise real audio")
 class Speech(unittest.TestCase):
+    def test_references(self):
+        with Session(MODEL, library=LIBRARY) as s:
+            base = s.prompt_rows(TEXT)
+            s.set_references([("A", [[0, 1]] * 10)])
+            n = s.prompt_rows(TEXT)
+            self.assertGreater(n, base)
+            for bad in ([[False]]*10, [[1.0]]*10, [[4096]]*10, [[]]*10, [[0]]*9):
+                with self.assertRaises(ValueError):
+                    s.set_references([("B", bad)])
+                self.assertEqual(s.prompt_rows(TEXT), n)
+            with self.assertRaises(Error):
+                s.set_references([(" ", [[0]]*10)])
+            self.assertEqual(s.prompt_rows(TEXT), n)
+            s.set_references()
+            self.assertEqual(s.prompt_rows(TEXT), base)
+
     def test_roundtrip(self):
         with Session(MODEL, library=LIBRARY) as session:
             rows = session.prompt_rows(TEXT)

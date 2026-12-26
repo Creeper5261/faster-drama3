@@ -19,6 +19,20 @@ def example():
 
 
 class CodebookTest(unittest.TestCase):
+    def test_reference_identity_and_prefix(self):
+        rows = [r.replace("prompt 100", "prompt 248132 20 100").replace("reused 0", "reused 2")
+                .replace("route 1 ", "route 3 ").replace("route 0 ", "route 2 ")
+                .replace("layer_bits 1 ", "layer_bits 3 ").replace("layer_bits 0 ", "layer_bits 2 ")
+                for r in example()]
+        ref = "ref 0 33 3 4 5 6 7 8 9 10 11"
+        with self.assertRaises(ValueError):
+            read(rows)
+        self.assertEqual(read([ref]+rows)["reused"], 2)
+        with self.assertRaises(ValueError):
+            compare(read([ref]+rows), read([ref[:-2]+"12"]+rows))
+        with self.assertRaises(ValueError):
+            read([ref, ref]+rows)
+
     def test_last_book(self):
         left = read(example())
         right = read([line.replace(" 11 0.01", " 22 0.01").replace(" 4 11", " 4 22")

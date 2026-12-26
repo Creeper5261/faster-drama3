@@ -9,6 +9,10 @@ P = c.c_void_p
 Sink = c.CFUNCTYPE(c.c_int, P, U32, P)
 
 
+class Reference(c.Structure):
+    _fields_ = [("transcript", c.c_char_p), ("codes", c.POINTER(c.c_int32)), ("frames", U32)]
+
+
 class Options(c.Structure):
     _fields_ = [
         ("size", U32), ("seed", U32), ("max_frames", U32), ("sampling", c.c_int32),
@@ -46,6 +50,8 @@ def load(path=None):
     declare("open_preloaded", P, c.c_char_p)
     declare("fork", P, P)
     declare("reusable", c.c_int, P)
+    if hasattr(lib, "fd3_set_references"):
+        declare("set_references", c.c_int, P, c.POINTER(Reference), U32)
     declare("prompt_rows", U32, P, c.c_char_p)
     declare("cuda_auto", c.c_int, P, c.POINTER(Plan))
     if hasattr(lib, "fd3_cuda_auto_ex"):
