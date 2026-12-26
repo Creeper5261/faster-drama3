@@ -66,11 +66,19 @@ Vec Dac::latent(const Codes& frame) const {
     return y;
 }
 
-Vec Dac::Attention::step(Vec qkv) {
+Vec Dac::Attention::step(Vec qkv, size_t window, std::span<const float> rotary) {
     check(qkv.size() == 3 * width, "attention.wqkv");
+    check(rotary.empty() || rotary.size() == head, "attention.rotary");
     for (size_t i = 0; i < head / 2; ++i) {
-        float angle = float(position) / std::pow(10000.f, float(i) / 32.f);
-        float c = std::cos(angle), s = std::sin(angle);
+        float c, s;
+        if (rotary.empty()) {
+            float angle = float(position) / std::pow(10000.f, float(i) / 32.f);
+            c = std::cos(angle);
+            s = std::sin(angle);
+        } else {
+            c = rotary[i*2];
+            s = rotary[i*2+1];
+        }
         for (size_t j = 2 * i; j < 2 * width; j += head) {
             float a = qkv[j], b = qkv[j + 1];
             qkv[j] = c * a - s * b;
@@ -78,11 +86,12 @@ Vec Dac::Attention::step(Vec qkv) {
         }
     }
     ++position;
-    if (kv.size() == 128) kv.pop_front();
+    check(window && window <= 512, "attention window");
+    if (kv.size() == window) kv.pop_front();
     kv.emplace_back(qkv.begin() + width, qkv.end());
     Vec out(width);
     for (size_t h = 0; h < width; h += head) {
-        float scores[128];
+        float scores[512];
         for (size_t t = 0; t < kv.size(); ++t)
             scores[t] = std::inner_product(qkv.data() + h, qkv.data() + h + head,
                                            kv[t].data() + h, 0.f) * 0.125f;
@@ -124,7 +133,7 @@ void Dac::post(Vec& frame) {
     normalize(frame, weight("quantizer.post_module.norm.weight").values());
 }
 
-void Dac::upsample_block(Vec& x, const string& p) {
+void Dac::convnext(Vec& x, const string& p) {
     auto get = [&](const string& suffix) { return weight(p + suffix).values(); };
     auto kernel = get(".dwconv.conv.weight"), bias = get(".dwconv.conv.bias");
     auto gain = get(".norm.weight"), shift = get(".norm.bias"), gamma = get(".gamma");
@@ -150,7 +159,7 @@ void Dac::upsample_block(Vec& x, const string& p) {
     }
 }
 
-Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilation, size_t stride) {
+Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilation, size_t stride, size_t hop) {
     constexpr size_t tile = 16;
     auto& f = filters_[p];
     auto& w = weight(p + ".conv.weight");
@@ -162,9 +171,13 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
                       : std::vector<size_t>{channels, out, kernel};
     check(w.shape == expected, p);
     size_t taps = kernel / stride;
-    size_t count = x.size() / channels;
-    size_t past = (taps - 1) * dilation;
-    auto input = extend(f.history, x, past * channels);
+    // Encoder downsampling advances by hop input rows. A strided
+    // decoder instead emits stride output phases per input row.
+    const size_t reach = (taps - 1) * dilation;
+    check(hop && hop <= reach + 1 && (hop == 1 || (stride == 1 && out != 1))
+          && (x.size()/channels) % hop == 0, p);
+    size_t count = x.size() / channels / hop;
+    auto input = extend(f.history, x, (reach + 1 - hop) * channels);
     Vec y(count * stride * out);
     // The final mono projection has GGUF shape [96, 7].
     if (out == 1) {
@@ -210,7 +223,7 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
 
     // Four input times share each load. Padding the last tile only affects
     // the discarded lanes, so chunk size cannot change reduction order.
-    input.resize(input.size() + 3 * channels);
+    input.resize(input.size() + 3 * hop * channels);
     constexpr size_t span = 64;
     const size_t groups = (count + span - 1) / span;
     #pragma omp parallel for schedule(static)
@@ -220,13 +233,13 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
             alignas(64) float acc[4][tile] = {};
             auto* coeff = f.packed.data() + b * block_size;
             for (size_t r = 0; r < taps; ++r) {
-                auto* row = input.data() + (t + past - r * dilation) * channels;
+                auto* row = input.data() + (t * hop + reach - r * dilation) * channels;
                 for (size_t c = 0; c < channels; ++c, coeff += tile) {
                     for (size_t j = 0; j < tile; ++j) {
                         acc[0][j] += row[c] * coeff[j];
-                        acc[1][j] += row[c + channels] * coeff[j];
-                        acc[2][j] += row[c + 2 * channels] * coeff[j];
-                        acc[3][j] += row[c + 3 * channels] * coeff[j];
+                        acc[1][j] += row[c + hop * channels] * coeff[j];
+                        acc[2][j] += row[c + 2 * hop * channels] * coeff[j];
+                        acc[3][j] += row[c + 3 * hop * channels] * coeff[j];
                     }
                 }
             }
@@ -265,7 +278,7 @@ Vec Dac::decode(const std::vector<Codes>& frames) {
         string p = "quantizer.upsample." + to_string(i);
         x = convolve(x, p + ".0", width, 1, 2);
         check(x.size() == frames.size() * width * (2u << i), p);
-        upsample_block(x, p + ".1");
+        convnext(x, p + ".1");
     }
     x = convolve(x, "decoder.model.0", width);
     size_t channels = 1536;
