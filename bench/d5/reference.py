@@ -18,17 +18,21 @@ from codebook import read
 from weights import ROOT, Weights, backbone, layers, tower, write_json
 
 
+def prompt_ids(tokenizer, text):
+    if not text.lstrip().startswith("<|speaker:"):
+        text = "<|speaker:0|> " + text
+    parts = ["<|im_start|>system\n", "convert the provided text to speech", "<|im_end|>\n",
+             "<|im_start|>user\n", text, "<|im_end|>\n", "<|im_start|>assistant\n<|voice|>"]
+    return [i for part in parts for i in tokenizer.encode(part).ids]
+
+
 def history(src, tokenizer, config):
     with (src / "native.trace").open() as f:
         data = read(f)
     meta = json.loads((src / "record.json").read_bytes())
     ids = [int(i) for i in data["settings"][0]]
     text = meta["text"]
-    if not text.lstrip().startswith("<|speaker:"):
-        text = "<|speaker:0|> " + text
-    parts = ["<|im_start|>system\n", "convert the provided text to speech", "<|im_end|>\n",
-             "<|im_start|>user\n", text, "<|im_end|>\n", "<|im_start|>assistant\n<|voice|>"]
-    if ids != [i for part in parts for i in tokenizer.encode(part).ids]:
+    if ids != prompt_ids(tokenizer, text):
         raise ValueError("prompt mismatch")
     codes = torch.tensor(data["frames"])
     if len(codes) != meta["frames"] or data["reused"]:
