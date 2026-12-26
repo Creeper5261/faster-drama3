@@ -15,6 +15,16 @@ struct Budget {
     Bytes device;
 };
 
+// Frozen, calibrated subset on every layer. Routes outside this pool
+// continue to use the complete host bank. "slots" is the mean per layer.
+struct FrozenPool {
+    unsigned slots;
+    Bytes total;
+};
+
+std::optional<FrozenPool> fit_pool(Bytes limit, unsigned sessions, Bytes fixed,
+                                   Bytes sibling, Bytes first, Bytes increment);
+
 struct Placement {
     unsigned cpu_layers;
     unsigned slots_per_gpu_layer;
