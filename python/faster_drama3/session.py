@@ -104,6 +104,15 @@ class Session:
         finally:
             self._lock.release()
 
+    @property
+    def reusable(self) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            return self._release.alive and bool(self._lib.fd3_reusable(self._handle))
+        finally:
+            self._lock.release()
+
     def close(self):
         if not self._lock.acquire(blocking=False):
             raise native.Error("Session is busy")

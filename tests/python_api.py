@@ -73,6 +73,9 @@ class Speech(unittest.TestCase):
                         other.close()
                     raise LookupError("sink stopped")
 
+                with self.assertRaisesRegex(Error, "invalid sampling parameters"):
+                    other.speak(TEXT, lambda _: None, epsilon=0.1, **settings)
+                self.assertTrue(other.reusable)
                 with self.assertRaisesRegex(LookupError, "sink stopped"):
                     other.speak(TEXT, reject, **settings)
                 self.assertEqual(other.speak(TEXT, lambda _: False, **settings), Finish.CANCELLED)
@@ -89,6 +92,7 @@ class Speech(unittest.TestCase):
                 self.assertEqual(chunks.finish, Finish.CANCELLED)
                 self.assertEqual(other.speak(TEXT, lambda _: False, **settings), Finish.CANCELLED)
         session.close()
+        self.assertFalse(session.reusable)
         with self.assertRaises(Error):
             session.prompt_rows(TEXT)
 

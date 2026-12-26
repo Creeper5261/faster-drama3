@@ -46,7 +46,7 @@ static int schedule_test(fd3_model* m, fd3_options opt) {
 
 int main(int argc, char** argv) {
     fd3_options opt;
-    if (fd3_version() != FD3_ABI_VERSION ||
+    if (fd3_version() != FD3_ABI_VERSION || fd3_reusable(NULL) ||
         fd3_defaults(&opt, 1) != FD3_ERROR || !strlen(fd3_error()) ||
         fd3_defaults(&opt, sizeof opt) != FD3_OK || opt.top_k != 30 ||
         fd3_fork(NULL) || !strlen(fd3_error()) ||

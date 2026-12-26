@@ -45,6 +45,7 @@ def load(path=None):
     declare("open", P, c.c_char_p)
     declare("open_preloaded", P, c.c_char_p)
     declare("fork", P, P)
+    declare("reusable", c.c_int, P)
     declare("prompt_rows", U32, P, c.c_char_p)
     declare("cuda_auto", c.c_int, P, c.POINTER(Plan))
     declare("defaults", c.c_int, c.POINTER(Options), U32)

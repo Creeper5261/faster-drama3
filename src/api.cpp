@@ -95,6 +95,15 @@ fd3_model* fd3_fork(fd3_model* source) try {
 } catch(const std::exception& e) { failed(e.what()); return nullptr; }
   catch(...) { failed("session initialization failed"); return nullptr; }
 
+int fd3_reusable(const fd3_model* model) try {
+    if (!model) return 0;
+    Operation use(*model);
+#ifdef FD3_CUDA
+    if (model->hybrid && model->hybrid->invalid) return 0;
+#endif
+    return 1;
+} catch (...) { return 0; }
+
 int fd3_cuda(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32_t compact) {
     return fd3_cuda_ex(model,cpu,slots,mib,compact,0);
 }

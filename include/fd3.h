@@ -57,6 +57,9 @@ FD3_API fd3_model* fd3_open_preloaded(const char* path);
    handle admits one operation at a time. Close only an idle handle.
    Keep the same CUDA device current on all participating threads. */
 FD3_API fd3_model* fd3_fork(fd3_model* source);
+/* Nonzero for an idle handle that can accept another request. A failed
+   shared decoder must be retired. Does not clear the last error. */
+FD3_API int fd3_reusable(const fd3_model* model);
 enum { FD3_FP16_TOWER=0, FD3_COMPACT_TOWER=1 };
 /* Configure CUDA before speaking, with no concurrent calls. Zero MiB uses
    available memory less a safety reserve. Nonzero MiB bounds the estimated
