@@ -365,6 +365,12 @@ struct CudaBackbone::Impl {
     int cap, position=0;
     std::ostream* trace=nullptr;
     double dense_ms=0, moe_ms=0;
+    struct Phase {
+        uint64_t rows=0;
+        double router_ready_ms=0, top8_ms=0, moe_ms=0;
+        Experts::Timing times;
+    };
+    struct Profile { Phase prefill[40], decode[40]; } profile;
     Impl(const Model& m,int n,int prefix,int slots,bool adaptive)
         : io(prefix==40 && slots>0), scratch(chunk*(16448+std::max(n*16,512))), experts(m,prefix,slots,adaptive),
           gain(m[std::string(root)+"norm.weight"].values()),cap(n) {
@@ -391,7 +397,7 @@ struct CudaBackbone::Impl {
             check(cudaMemsetAsync(layers[i].state.get(),0,layers[i].state_count*sizeof(float),io.stream));
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
-        auto start=Clock::now();
+        auto start=trace ? Clock::now() : Clock::time_point{};
         if(count==1) check(cudaGraphLaunch(layers[i].graph,io.stream));
         else layers[i].forward(io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
@@ -399,6 +405,7 @@ struct CudaBackbone::Impl {
         bool early=count==1 && io.ready;
         if(early) check(cudaEventSynchronize(io.ready));
         else check(cudaStreamSynchronize(io.stream));
+        auto routed=trace ? Clock::now() : Clock::time_point{};
         int ids[chunk*8];
         float prob[chunk*8];
         try {
@@ -408,11 +415,21 @@ struct CudaBackbone::Impl {
             throw;
         }
         if(early && prompt) check(cudaStreamSynchronize(io.stream));
-        auto split=Clock::now();
-        if(!prompt) experts.add(i,h.input,ids,prob,h.residual,buffer.get()->input,early?io.stream:nullptr);
-        else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr);
-        dense_ms+=std::chrono::duration<double,std::milli>(split-start).count();
-        moe_ms+=std::chrono::duration<double,std::milli>(Clock::now()-split).count();
+        auto split=trace ? Clock::now() : Clock::time_point{};
+        auto& stat=prompt ? profile.prefill[i] : profile.decode[i];
+        auto timing=trace ? &stat.times : nullptr;
+        if(!prompt) experts.add(i,h.input,ids,prob,h.residual,buffer.get()->input,early?io.stream:nullptr,timing);
+        else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr,timing);
+        if (trace) {
+            using Ms=std::chrono::duration<double,std::milli>;
+            double expert=Ms(Clock::now()-split).count();
+            dense_ms+=Ms(split-start).count();
+            moe_ms+=expert;
+            stat.rows+=count;
+            stat.router_ready_ms+=Ms(routed-start).count();
+            stat.top8_ms+=Ms(split-routed).count();
+            stat.moe_ms+=expert;
+        }
         if(trace) for(int k=0;k<count;++k) {
             *trace<<"route "<<position+k<<' '<<i;
             for(int j=0;j<8;++j) *trace<<' '<<ids[k*8+j]<<' '<<prob[k*8+j];
@@ -474,6 +491,7 @@ void CudaBackbone::reset(std::ostream* trace) {
     b.position=0;
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;
+    b.profile={};
 }
 Vec CudaBackbone::step(Vec x) {
     auto& b=*impl_;
@@ -514,6 +532,19 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
 void CudaBackbone::report(std::ostream& o) const {
     auto& b=*impl_;
     o<<"backbone positions="<<b.position<<" dense_ms="<<b.dense_ms<<" experts_ms="<<b.moe_ms<<'\n';
+    auto report=[&](const char* phase,const auto& rows) {
+        for(int i=0;i<40;++i) {
+            const auto& p=rows[i];
+            if (!p.rows) continue;
+            o<<"timing phase="<<phase<<" layer="<<i<<" rows="<<p.rows
+             <<" router_ready_ms="<<p.router_ready_ms<<" top8_ms="<<p.top8_ms
+             <<" moe_ms="<<p.moe_ms<<" enqueue_ms="<<p.times.enqueue_ms
+             <<" host_ms="<<p.times.host_ms<<" join_ms="<<p.times.join_ms
+             <<" hot_hits="<<p.times.hits<<'\n';
+        }
+    };
+    report("prefill",b.profile.prefill);
+    report("decode",b.profile.decode);
     b.experts.report(o);
 }
 }

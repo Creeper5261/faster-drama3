@@ -10,11 +10,17 @@ public:
     Experts(const Model&, int cpu_layers, int slots, bool adaptive);
     ~Experts();
     static size_t budget(const Model&, int cpu_layers, int slots);
+    // Wall time visible to the dispatch thread. Device work can overlap
+    // host_ms. join_ms measures only the uncovered tail of that work.
+    struct Timing {
+        double enqueue_ms=0, host_ms=0, join_ms=0;
+        uint64_t hits=0;
+    };
     void add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-             const float* device_input=nullptr, CUstream_st* upstream=nullptr);
+             const float* device_input=nullptr, CUstream_st* upstream=nullptr, Timing* timing=nullptr);
     void freeze_hot();
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
-               float* residuals, const float* device_inputs);
+               float* residuals, const float* device_inputs, Timing* timing=nullptr);
     void report(std::ostream&) const;
 
 private:

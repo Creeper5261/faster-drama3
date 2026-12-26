@@ -14,6 +14,13 @@ namespace fd3 {
 namespace {
 using gpu::check;
 using Byte = unsigned char;
+using Clock = std::chrono::steady_clock;
+double lap(Clock::time_point& previous) {
+    auto now=Clock::now();
+    double ms=std::chrono::duration<double,std::milli>(now-previous).count();
+    previous=now;
+    return ms;
+}
 constexpr size_t projection = 512 * 8 * 144;
 constexpr size_t stride = 3 * projection;
 
@@ -190,7 +197,8 @@ struct Experts::Impl {
     // Reuse the same resident Q4_K rows across all causal prompt positions.
     // The CUDA stream gathers hits while CPU workers compute the complement.
     void prompt(int layer,int n,const float* inputs,const int* ids,const float* probs,
-                float* residual,const float* device_inputs) {
+                float* residual,const float* device_inputs,Timing* timing) {
+        auto t=timing ? Clock::now() : Clock::time_point{};
         Bank& b=banks[layer];
         auto pairs=reinterpret_cast<Pair*>(stage.ptr);
         int count=0;
@@ -199,7 +207,11 @@ struct Experts::Impl {
             if (slot>=0) pairs[count++]={slot,i};
         }
         b.prompt_pairs+=n*8;
-        if (!count) return Experts::host_batch(b.weights,n,inputs,ids,probs,residual);
+        if (!count) {
+            Experts::host_batch(b.weights,n,inputs,ids,probs,residual);
+            if (timing) timing->host_ms+=lap(t);
+            return;
+        }
         auto routes=reinterpret_cast<Pair*>(work.get());
         float* mid=reinterpret_cast<float*>(routes+count);
         float* device_out=mid+512*count;
@@ -211,8 +223,14 @@ struct Experts::Impl {
         check(cudaGetLastError());
         check(cudaMemcpyAsync(results,device_out,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
         auto other=std::make_unique_for_overwrite<float[]>(n*8*2048);
+        if (timing) {
+            timing->hits+=count;
+            timing->enqueue_ms+=lap(t);
+        }
         Experts::host_batch(b.weights,n,inputs,ids,probs,residual,other.get(),b.slot);
+        if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(stream));
+        if (timing) timing->join_ms+=lap(t);
         int hit=0;
         for (int r=0;r<n*8;++r) {
             auto row=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other.get()+r*2048;
@@ -222,7 +240,8 @@ struct Experts::Impl {
     }
 
     void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
-               const float* device_input,cudaStream_t upstream) {
+               const float* device_input,cudaStream_t upstream,Timing* timing) {
+        auto t=timing ? Clock::now() : Clock::time_point{};
         Bank& b=banks[layer];
         Selection selection{};
         int count=0;
@@ -256,8 +275,14 @@ struct Experts::Impl {
             check(cudaMemcpyAsync(pinned+2048,y,count*2048*sizeof(float),cudaMemcpyDeviceToHost,queue));
         }
         alignas(64) float outputs[8*2048];
+        if (timing) {
+            timing->hits+=count;
+            timing->enqueue_ms+=lap(t);
+        }
         if (count<8) Experts::host_split(b.weights,input,ids,mask,outputs);
+        if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
+        if (timing) timing->join_ms+=lap(t);
         // Preserve the CPU compilation unit and its FMA policy on all misses.
         if (!count) return Experts::merge_misses(outputs,probs,residual);
         int rank=0;
@@ -333,7 +358,7 @@ Experts::~Experts() = default;
 void Experts::freeze_hot() { impl_->freeze(); }
 
 void Experts::batch(int layer, int count, const float* inputs, const int* ids,
-                    const float* probs, float* residuals,const float* device_inputs) {
+                    const float* probs, float* residuals,const float* device_inputs,Timing* timing) {
     if (layer<0 || layer>=40 || count<0 || count>int(max_pairs/8)) throw std::out_of_range("expert batch");
     for (size_t j=0; j<size_t(count)*8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
@@ -343,12 +368,14 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
         return;
     }
     if (count && impl_->frozen && device_inputs)
-        return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs);
+        return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs,timing);
+    auto t=timing ? Clock::now() : Clock::time_point{};
     if (count) host_batch(impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
+    if (timing) timing->host_ms+=lap(t);
 }
 
 void Experts::add(int layer, const float* input, const int* ids, const float* probs, float* residual,
-                  const float* device_input,cudaStream_t upstream) {
+                  const float* device_input,cudaStream_t upstream,Timing* timing) {
     if (layer<0 || layer>=40) throw std::out_of_range("expert layer");
     for (int j=0; j<8; ++j)
         if (ids[j]<0 || ids[j]>=256) throw std::out_of_range("expert index");
@@ -356,13 +383,17 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     ++b.calls;
     if (upstream && !impl_->frozen) check(cudaStreamSynchronize(upstream));
     if (impl_->hot) {
-        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream);
+        if (impl_->frozen) return impl_->split(layer,input,ids,probs,residual,device_input,upstream,timing);
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
         if (layer==39 && b.calls>=32 && impl_->uploaded<40)
             impl_->stage_until(impl_->uploaded+1);
     }
-    if (layer<impl_->cpu) host(b.weights,b.packed.get(),input,ids,probs,residual);
+    if (layer<impl_->cpu) {
+        auto t=timing ? Clock::now() : Clock::time_point{};
+        host(b.weights,b.packed.get(),input,ids,probs,residual);
+        if (timing) timing->host_ms+=lap(t);
+    }
     else impl_->execute(layer,input,ids,probs,residual);
 }
 

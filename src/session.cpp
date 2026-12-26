@@ -166,6 +166,8 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                     hidden=backbone.step(std::move(next));
                     overlap=elapsed()-t;
                     frame=tail.get();
+                    if (trace) *trace<<"pipeline "<<i<<" c01_s="<<t-middle<<" backbone_s="<<overlap
+                                     <<" tail_wait_s="<<elapsed()-t-overlap<<'\n';
                 }
             } else frame=speech.sample(hidden);
         } else
@@ -243,6 +245,11 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
         state=std::make_unique<State>(model,n,cpu,slots,compact,flags & FD3_ADAPTIVE_SLOTS);
+        if (trace) {
+            size_t after;
+            if (cudaMemGetInfo(&after,&total)==cudaSuccess)
+                *trace<<"device free_before="<<available<<" free_after="<<after<<" total="<<total<<'\n';
+        }
     }
     if(trace) *trace<<"cuda cpu_layers="<<cpu<<" slots="<<slots<<" compact="<<compact<<'\n';
     auto& s=*state;
