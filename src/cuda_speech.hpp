@@ -22,8 +22,9 @@ public:
     void prefill(const Vec&, std::span<const Codes> pair = {});
     void prefill_batch(std::span<const Vec>, std::span<const Codes> audio = {});
     std::array<float*,13> kv_pages() const;
-    void save_prefix();
-    void restore_prefix();
+    size_t prefix_floats(size_t rows) const;
+    void save_prefix(std::span<float> dest);
+    void restore_prefix(size_t rows, std::span<const float> src);
     // Only C0 and C1 are valid until finish_frame. EOS needs no continuation.
     std::optional<Codes> begin_frame(const Vec&);
     Codes finish_frame();

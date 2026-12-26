@@ -1,5 +1,6 @@
 #include "fd3.h"
 #include "new_output.hpp"
+#include "prefix_cache.hpp"
 #include "dac.hpp"
 #include "reference_wav.hpp"
 #ifdef FD3_CUDA
@@ -19,6 +20,7 @@ struct fd3_model {
     struct Resources {
         fd3::Model weights;
         fd3::Tokenizer tokenizer;
+        std::shared_ptr<fd3::PrefixCache> prefixes=std::make_shared<fd3::PrefixCache>();
         Resources(const char* path, bool preload)
             : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),preload),
               tokenizer(weights) {}
@@ -117,6 +119,7 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
     if (!model || cpu>40 || slots>256 || compact>1 || flags>255) return failed("invalid CUDA plan");
     Operation use(*model);
     model->hybrid=std::make_unique<fd3::Hybrid>(cpu,slots,mib,compact!=0,flags);
+    model->hybrid->prefixes=model->resources->prefixes;
     error_text[0]=0;
     return FD3_OK;
 #else
@@ -124,6 +127,26 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
 #endif
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("CUDA configuration failed"); }
+
+int fd3_prefix_cache_reset(fd3_model* model, uint32_t mib) try {
+    if (!model || mib>(SIZE_MAX>>20)) return failed("invalid prefix cache budget");
+    Operation use(*model);
+    model->resources->prefixes->reset(size_t(mib)<<20);
+    error_text[0]=0;
+    return FD3_OK;
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("prefix cache reset failed"); }
+
+int fd3_prefix_cache_stats(const fd3_model* model, fd3_cache_stats* out) try {
+    if (!model || !out || out->size!=sizeof(*out)) return failed("invalid prefix cache query");
+    Operation use(*model);
+    const auto s=model->resources->prefixes->stats();
+    *out={sizeof(*out),uint32_t(s.entries),s.budget,s.bytes,s.peak,
+          s.hits,s.misses,s.stores,s.evictions,s.skipped};
+    error_text[0]=0;
+    return FD3_OK;
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("prefix cache query failed"); }
 
 uint32_t fd3_encode_wav(const fd3_model* model, const char* path, int32_t* codes,
                         uint32_t capacity) try {
@@ -188,6 +211,7 @@ int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) t
     Operation use(*model);
     if (model->hybrid) return failed("automatic placement requires a fresh session");
     model->hybrid=fd3::Hybrid::automatic(model->resources->weights,*plan,feedback);
+    model->hybrid->prefixes=model->resources->prefixes;
     error_text[0]=0;
     return FD3_OK;
 #else

@@ -1,5 +1,6 @@
 #pragma once
 #include "session.hpp"
+#include "prefix_cache.hpp"
 #include "../include/fd3.h"
 #include <mutex>
 namespace fd3 {
@@ -7,6 +8,7 @@ namespace fd3 {
 struct Hybrid {
     struct State;
     std::unique_ptr<State> state;
+    std::shared_ptr<PrefixCache> prefixes = std::make_shared<PrefixCache>();
     int cpu, slots;
     size_t mib, fixed_context=0, session_limit=0;
     static std::unique_ptr<Hybrid> automatic(const Model&, fd3_cuda_plan&, uint32_t feedback);

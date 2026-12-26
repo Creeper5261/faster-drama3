@@ -21,6 +21,12 @@ class Options(c.Structure):
     ]
 
 
+class CacheStats(c.Structure):
+    _fields_ = [("size", U32), ("entries", U32)] + [(key, c.c_uint64) for key in (
+        "budget_bytes", "bytes", "peak_bytes", "hits", "misses", "stores", "evictions", "skipped",
+    )]
+
+
 class Plan(c.Structure):
     _fields_ = [(key, U32) for key in (
         "size", "positions", "sessions", "vram_mib", "tower", "slots",
@@ -50,6 +56,9 @@ def load(path=None):
     declare("open_preloaded", P, c.c_char_p)
     declare("fork", P, P)
     declare("reusable", c.c_int, P)
+    if hasattr(lib, "fd3_prefix_cache_stats"):
+        declare("prefix_cache_stats", c.c_int, P, c.POINTER(CacheStats))
+        declare("prefix_cache_reset", c.c_int, P, U32)
     if hasattr(lib, "fd3_encode_wav"):
         declare("encode_wav", U32, P, c.c_char_p, c.POINTER(c.c_int32), U32)
     if hasattr(lib, "fd3_set_references"):

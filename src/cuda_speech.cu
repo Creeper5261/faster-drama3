@@ -329,7 +329,6 @@ struct CudaSpeech::Impl {
     std::array<Layer, layers> layer{};
     Sampler sampler;
     std::optional<Codes> previous, pending;
-    Vec prefix;
     std::unique_ptr<Staging> prompt_tile;
     Device<int> frame_position{1};
 #ifdef FD3_NUMERIC_TRACE
@@ -422,7 +421,7 @@ struct CudaSpeech::Impl {
     Impl(const Impl& src, ShareWeights)
         : tokens(src.tokens), books(src.books), limit(src.limit), params(src.params),
           kv(layers * kv_stride * limit), scores(heads * score_capacity), layer(src.layer),
-          sampler(0, {}), prefix(src.prefix) {
+          sampler(0, {}) {
         for (int i = 0; i < layers; ++i)
             layer[i].cache = kv.get() + i * limit * kv_stride;
         capture();
@@ -660,24 +659,30 @@ std::array<float*,13> CudaSpeech::kv_pages() const {
     return pages;
 }
 
-void CudaSpeech::save_prefix() {
-    auto& t = *impl_;
-    if (t.previous || t.pending || !t.pos) throw std::logic_error("Expected a nonempty prompt prefix");
-    Vec snapshot(layers * t.pos * kv_stride);
-    const size_t pitch = t.pos * kv_stride * sizeof(float);
-    check(cudaMemcpy2DAsync(snapshot.data(), pitch, t.kv.get(), t.limit * kv_stride * sizeof(float),
-                            pitch, layers, cudaMemcpyDeviceToHost, t.stream));
-    check(cudaStreamSynchronize(t.stream));
-    t.prefix.swap(snapshot);
+size_t CudaSpeech::prefix_floats(size_t n) const {
+    if (!n || n>size_t(impl_->limit)) throw std::logic_error("invalid Tower prefix length");
+    return layers*n*kv_stride;
 }
 
-void CudaSpeech::restore_prefix() {
-    auto& t = *impl_;
-    if (t.pos || t.pending || t.prefix.empty()) throw std::logic_error("Expected reset and saved prefix");
-    const size_t pitch = t.prefix.size() / layers * sizeof(float);
-    check(cudaMemcpy2DAsync(t.kv.get(), t.limit * kv_stride * sizeof(float), t.prefix.data(), pitch,
-                            pitch, layers, cudaMemcpyHostToDevice, t.stream));
-    t.pos = t.prefix.size() / (layers * kv_stride);
+void CudaSpeech::save_prefix(std::span<float> dest) {
+    auto& t=*impl_;
+    if (t.previous || t.pending || dest.size()!=prefix_floats(t.pos))
+        throw std::logic_error("invalid Tower prefix state");
+    const size_t pitch=t.pos*kv_stride*sizeof(float);
+    check(cudaMemcpy2DAsync(dest.data(),pitch,t.kv.get(),t.limit*kv_stride*sizeof(float),
+                            pitch,layers,cudaMemcpyDeviceToHost,t.stream));
+    check(cudaStreamSynchronize(t.stream));
+}
+
+void CudaSpeech::restore_prefix(size_t n, std::span<const float> src) {
+    auto& t=*impl_;
+    if (t.pos || t.previous || t.pending || src.size()!=prefix_floats(n))
+        throw std::logic_error("expected reset and saved Tower prefix");
+    const size_t pitch=n*kv_stride*sizeof(float);
+    check(cudaMemcpy2DAsync(t.kv.get(),t.limit*kv_stride*sizeof(float),src.data(),pitch,
+                            pitch,layers,cudaMemcpyHostToDevice,t.stream));
+    check(cudaStreamSynchronize(t.stream));
+    t.pos=int(n);
 }
 
 std::optional<Codes> CudaSpeech::begin_frame(const Vec& hidden) {

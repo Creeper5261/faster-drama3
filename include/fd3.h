@@ -81,6 +81,20 @@ enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        FD3_PACED_PACKETS=128 };
 FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                        uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
+/* Shared, model-scoped CUDA prefix cache in ordinary host memory.
+   Counters cover every sibling. bytes and peak_bytes include in-flight
+   writes and key storage, excluding allocator overhead. Reset clears all
+   counters and entries. Call between requests. Zero disables caching.
+   FD3_CACHE_PREFIX must be enabled on each participating CUDA session. */
+typedef struct fd3_cache_stats {
+    uint32_t size;
+    uint32_t entries;
+    uint64_t budget_bytes, bytes, peak_bytes;
+    uint64_t hits, misses, stores, evictions, skipped;
+} fd3_cache_stats;
+FD3_API int fd3_prefix_cache_reset(fd3_model*, uint32_t budget_mib);
+FD3_API int fd3_prefix_cache_stats(const fd3_model*, fd3_cache_stats*);
+
 /* Encode a WAV independently of any live synthesis state. Supply storage
    for capacity_frames * 10 int32_t values, row-major [frames,10]. Returns
    the number of complete frames or 0 on error. The caller owns the result

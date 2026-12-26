@@ -6,6 +6,7 @@
 #include "probe.hpp"
 #endif
 #include "session.hpp"
+#include "prefix_cache.hpp"
 #include "playback.hpp"
 #include "../include/fd3.h"
 #include "serial_worker.hpp"
@@ -49,24 +50,10 @@ void validate(const Request& r) {
     if (r.prompt.empty() || r.prompt.size()>8192 || !r.max_frames || r.max_frames>4096)
         throw std::invalid_argument("expected 1..8192 prompt rows and 1..4096 generated frames");
 }
-struct Prefix {
-    std::vector<int> tokens;
-    std::vector<Codes> audio;
-    bool matches(const Request& r, size_t n) const {
-        return tokens.size()==n && std::equal(tokens.begin(),tokens.end(),r.prompt.begin()) &&
-               audio.size()==(r.audio.empty()?0:n) && std::equal(audio.begin(),audio.end(),r.audio.begin());
-    }
-    void store(const Request& r,size_t n) {
-        tokens.assign(r.prompt.begin(),r.prompt.begin()+n);
-        if (r.audio.empty()) audio.clear();
-        else audio.assign(r.audio.begin(),r.audio.begin()+n);
-    }
-};
-
 template<class B, class T, class D>
 Finish stream(const Model& model, const Request& request, const Sink& sink, std::ostream* trace,
               B& backbone, T& speech, D& dac, bool early_chunks=false,
-              uint32_t flags=0, Prefix* prefix=nullptr) {
+              uint32_t flags=0, PrefixCache* cache=nullptr, PrefixFormat format={}) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(Clock::now()-start).count(); };
@@ -119,21 +106,23 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         // target code or sampling history enters the checkpoint. Use the
         // same batch boundary on a cache miss and with caching disabled.
         const size_t envelope=conditioning.empty()?16:request.prefix_rows;
-        const bool cache=flags & FD3_CACHE_PREFIX;
         bool hit=false;
-        if ((cache || !conditioning.empty()) && ids.size()>envelope) {
-            hit=cache && prefix->matches(request,envelope);
-            if (hit) {
-                backbone.restore_prefix();
-                speech.restore_prefix();
-                begin=envelope;
-            } else {
+        if (ids.size()>envelope) {
+            PrefixKey key{format,std::span<const int>(ids).first(envelope),
+                          conditioning.empty()?conditioning:conditioning.first(envelope)};
+            const size_t split=backbone.prefix_floats(envelope);
+            if (cache) hit=cache->restore(key,[&](std::span<const float> host) {
+                backbone.restore_prefix(envelope,host.first(split));
+                speech.restore_prefix(envelope,host.subspan(split));
+            });
+            if (hit) begin=envelope;
+            else {
                 consume(envelope);
-                if (cache) {
-                    backbone.save_prefix();
-                    speech.save_prefix();
-                    prefix->store(request,envelope);
-                }
+                if (cache) cache->save(key,split+speech.prefix_floats(envelope),
+                                       [&](std::span<float> host) {
+                    backbone.save_prefix(host.first(split));
+                    speech.save_prefix(host.subspan(split));
+                });
             }
         }
         if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';
@@ -340,7 +329,6 @@ struct Hybrid::State {
     std::shared_ptr<std::mutex> group;
     size_t reservation;
     size_t capacity;
-    Prefix prefix;
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
@@ -349,7 +337,7 @@ struct Hybrid::State {
           backbone(m,n,cpu,slots,flags & FD3_ADAPTIVE_SLOTS,flags & FD3_L2_PREFETCH,flags),
           speech(m,0,{}, {},n,compact), dac(m) {}
     State(State& src, ShareWeights tag)
-        : group(src.group), reservation(src.reservation), capacity(src.capacity), prefix(src.prefix),
+        : group(src.group), reservation(src.reservation), capacity(src.capacity),
           backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
@@ -396,7 +384,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
 }
 
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
-    : cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
+    : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
       session_limit(source.session_limit), compact(source.compact), flags(source.flags) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
@@ -446,7 +434,11 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
         s.speech.reset(r.seed,r.sampling,r.prompt);
         s.speech.sampler().trace(trace!=nullptr);
         s.dac.reset();
-        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true,flags,&s.prefix);
+        int device{};
+        if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
+        auto result=stream(model,r,sink,trace,s.backbone,s.speech,s.dac,true,flags,
+                           flags & FD3_CACHE_PREFIX ? prefixes.get() : nullptr,
+                           {device,cpu,compact,bool(flags & FD3_BATCH_PREFILL)});
         if(trace) s.backbone.report(*trace);
         return result;
     } catch(...) {

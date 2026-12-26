@@ -16,6 +16,7 @@
 #include <numeric>
 #include <ostream>
 #include <initializer_list>
+#include <type_traits>
 
 namespace fd3 {
 namespace {
@@ -424,10 +425,6 @@ struct CudaBackbone::Impl {
     Channel io;
     Device<Exchange> buffer{1};
     Device<float> scratch;
-    // A prefix is transferred once per request, never during decode.
-    struct FreeHost { void operator()(float* p) const { cudaFreeHost(p); } };
-    std::shared_ptr<float> prefix_state;
-    int saved=-1;
     std::shared_ptr<LayerBank> bank;
     Device<float> history_storage;
 #ifdef FD3_PAIR_LAB
@@ -470,8 +467,8 @@ struct CudaBackbone::Impl {
     }
     Impl(Impl& src, ShareWeights tag)
         : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
-          prefix_state(src.prefix_state), saved(src.saved), bank(src.bank),
-          experts(src.experts,tag), active(src.active), gain(src.gain), cap(src.cap), lookahead(src.lookahead), capacity(src.capacity) {
+          bank(src.bank),
+          experts(src.experts,tag), active(src.active), gain(src.gain), cap(src.cap), lookahead(src.lookahead) {
         capture();
     }
     void capture() {
@@ -600,35 +597,33 @@ struct CudaBackbone::Impl {
     }
     // Save the recurrent matrices and four-tap history in full. Attention
     // reads only its causal prefix, so stale KV entries beyond it never matter.
-    void snapshot(bool save) {
-        const int n=save?position:saved;
-        if(n<0) throw std::logic_error("no CUDA prefix saved");
-        if(save) {
-            saved=-1;
-            size_t size=0;
-            for(auto& l:bank->layers) size+=l.query.get()?size_t(n)*1024:l.state_count;
-            if(size>capacity || prefix_state.use_count()>1) {
-                prefix_state.reset();
-                capacity=0;
-                float* host=nullptr;
-                check(cudaMallocHost(&host,size*sizeof(float)));
-                prefix_state.reset(host,FreeHost{});
-                capacity=size;
-            }
-        }
-        float* cursor=prefix_state.get();
-        for(int i=0;i<40;++i) {
-            auto& l=bank->layers[i];
-            size_t size=l.query.get()?size_t(n)*1024:l.state_count;
-            auto state=history[i].state;
-            check(cudaMemcpyAsync(save?cursor:state,save?state:cursor,size*sizeof(float),
-                                  save?cudaMemcpyDeviceToHost:cudaMemcpyHostToDevice,io.stream));
-            cursor+=size;
-        }
-        if(save) saved=n;
-        else position=n;
+    size_t prefix_floats(size_t n) const {
+        if (!n || n>size_t(cap)) throw std::logic_error("invalid Backbone prefix length");
+        size_t total=0;
+        for (const auto& l:bank->layers) total+=l.query.get()?n*1024:l.state_count;
+        return total;
     }
-    size_t capacity=0;
+    template<class T> void transfer(size_t n, std::span<T> host) {
+        constexpr bool save=!std::is_const_v<T>;
+        if (host.size()!=prefix_floats(n) || size_t(position)!=(save?n:0))
+            throw std::logic_error("invalid Backbone prefix state");
+        if (!save) experts.freeze_hot();
+        cudaError_t status=cudaSuccess;
+        for (int i=0;i<40 && status==cudaSuccess;++i) {
+            const auto& l=bank->layers[i];
+            const auto count=l.query.get()?n*1024:l.state_count;
+            auto* state=history[i].state;
+            if constexpr (save)
+                status=cudaMemcpyAsync(host.data(),state,count*sizeof(float),cudaMemcpyDeviceToHost,io.stream);
+            else
+                status=cudaMemcpyAsync(state,host.data(),count*sizeof(float),cudaMemcpyHostToDevice,io.stream);
+            host=host.subspan(count);
+        }
+        // Drain earlier transfers even when a later enqueue fails.
+        check(cudaStreamSynchronize(io.stream));
+        check(status);
+        if (!save) position=int(n);
+    }
 };
 size_t CudaBackbone::budget(const Model&,size_t n) {
     // 30 delta and 10 full attention layers, Q8 projections, FP16 router,
@@ -716,12 +711,9 @@ Vec CudaBackbone::step(Vec x) {
     ++b.position;
     return b.finish(h.residual);
 }
-void CudaBackbone::save_prefix() { impl_->snapshot(true); }
-void CudaBackbone::restore_prefix() {
-    auto& b=*impl_;
-    b.experts.freeze_hot();
-    b.snapshot(false);
-}
+size_t CudaBackbone::prefix_floats(size_t n) const { return impl_->prefix_floats(n); }
+void CudaBackbone::save_prefix(std::span<float> dest) { impl_->transfer(impl_->position,dest); }
+void CudaBackbone::restore_prefix(size_t n, std::span<const float> src) { impl_->transfer(n,src); }
 std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
     b.rebalance();

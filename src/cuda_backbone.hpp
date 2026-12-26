@@ -21,8 +21,9 @@ public:
     [[nodiscard]] Activity begin(std::ostream*);
     void dac_active(bool active);
     void lease(const std::array<float*,13>& tower);
-    void save_prefix();
-    void restore_prefix();
+    size_t prefix_floats(size_t rows) const;
+    void save_prefix(std::span<float> dest);
+    void restore_prefix(size_t rows, std::span<const float> src);
     std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);
     Vec step(Vec);
 #ifdef FD3_PAIR_LAB

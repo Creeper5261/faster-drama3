@@ -100,6 +100,8 @@ class Speech(unittest.TestCase):
                 self.assertTrue(frames)
                 return reused, frames, b"".join(output)
 
+            session.reset_cache(256)
+            self.assertEqual(session.cache_stats()["entries"], 0)
             first = render(session, "first", TEXT)
             self.assertEqual(first[0], 0)
             with session.fork() as sibling:
@@ -115,6 +117,13 @@ class Speech(unittest.TestCase):
             hit = render(session, "hit", TEXT)
             self.assertGreater(hit[0], 16)
             self.assertEqual(hit[1:], first[1:])
+            stats = session.cache_stats()
+            self.assertEqual((stats["entries"], stats["hits"], stats["misses"]), (3, 2, 3))
+            self.assertLessEqual(stats["peak_bytes"], 256 << 20)
+            session.reset_cache(0)
+            disabled = render(session, "disabled", TEXT)
+            self.assertEqual(disabled, first)
+            self.assertEqual(session.cache_stats()["bytes"], 0)
 
     def test_roundtrip(self):
         with Session(MODEL, library=LIBRARY) as session:

@@ -132,6 +132,24 @@ class Session:
         finally:
             self._lock.release()
 
+    def reset_cache(self, budget_mib=512):
+        """Discard all shared prefix snapshots. Set zero to disable storage."""
+        if not hasattr(self._lib, "fd3_prefix_cache_reset"):
+            raise native.Error("Library does not support prefix cache budgets")
+        with self._operation() as handle:
+            if self._lib.fd3_prefix_cache_reset(handle, _int("budget_mib", budget_mib)):
+                raise native.error(self._lib)
+
+    def cache_stats(self):
+        """Host prefix bytes, budget and counters across all siblings."""
+        if not hasattr(self._lib, "fd3_prefix_cache_stats"):
+            raise native.Error("Library does not support prefix cache statistics")
+        stats = native.CacheStats(c.sizeof(native.CacheStats))
+        with self._operation() as handle:
+            if self._lib.fd3_prefix_cache_stats(handle, c.byref(stats)):
+                raise native.error(self._lib)
+        return {name: getattr(stats, name) for name, _ in stats._fields_ if name != "size"}
+
     def encode_wav(self, path):
         """Encode once. Reuse the returned [10, frames] codes with set_references."""
         if not hasattr(self._lib, "fd3_encode_wav"):
