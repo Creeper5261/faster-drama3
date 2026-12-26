@@ -19,8 +19,8 @@ public:
 #ifdef FD3_NUMERIC_TRACE
     void dump_numeric(std::ostream&, size_t frame);
 #endif
-    void prefill(const Vec&);
-    void prefill_batch(std::span<const Vec>);
+    void prefill(const Vec&, std::span<const Codes> pair = {});
+    void prefill_batch(std::span<const Vec>, std::span<const Codes> audio = {});
     std::array<float*,13> kv_pages() const;
     void save_prefix();
     void restore_prefix();

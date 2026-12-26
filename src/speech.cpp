@@ -1,4 +1,5 @@
 #include "speech.hpp"
+#include "prompt_audio.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -43,7 +44,7 @@ Speech::Speech(const Model& model, uint32_t seed, Sampling options, std::span<co
       semantic_(&weight(model, "lm_head", {252288, width})),
       books_(&weight(model, "audio_decoder.codebook_embeddings", {10 * vocabulary, width})),
       sampler_(seed, options) {
-    for (auto token : prompt) sampler_.observe(token == eos ? 0 : -1);
+    for (auto token : prompt) sampler_.observe(prompt_history(token));
     for (int i = 0; i < static_cast<int>(layers_.size()); ++i) {
         auto& layer = layers_[i];
         bool common = i < shared;
@@ -122,18 +123,20 @@ Vec Speech::Layer::attend(Vec packed) {
     return output->mul(out);
 }
 
-void Speech::tower(Vec hidden, Codes* codes) {
+void Speech::tower(Vec hidden, Codes* codes, std::span<const Codes> pair) {
     if (hidden.size() != width) throw std::invalid_argument("Expected 2048 hidden values");
     int book = 0;
     for (auto& layer : layers_) {
-        Vec input(width, 0.f);
-        if (codes) {
+        Vec input;
+        if (!pair.empty()) {
+            input = prompt_embedding(*layer.embedding, *books_, int(&layer-layers_.data()), pair[0], pair[1]);
+        } else if (codes) {
             input = layer.embedding->row((*codes)[book]);
             if (&layer == &layers_.front() && previous_) {
                 for (int b = 2; b < 10; ++b)
                     add(input, books_->row(b * vocabulary + (*previous_)[b]));
             }
-        }
+        } else input.resize(width);
         normalize(input, layer.embedding_scale);
         normalize(hidden, layer.hidden_scale);
         input.insert(input.end(), hidden.begin(), hidden.end());
@@ -158,9 +161,10 @@ void Speech::tower(Vec hidden, Codes* codes) {
     }
 }
 
-void Speech::prefill(const Vec& hidden) {
+void Speech::prefill(const Vec& hidden, std::span<const Codes> pair) {
+    if (!pair.empty() && pair.size()!=2) throw std::invalid_argument("expected adjacent prompt rows");
     if (previous_) throw std::logic_error("Cannot prefill after speech generation");
-    tower(hidden, nullptr);
+    tower(hidden, nullptr, pair);
 }
 
 std::optional<Codes> Speech::sample(const Vec& hidden) {

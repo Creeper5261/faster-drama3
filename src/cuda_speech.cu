@@ -3,6 +3,7 @@
 #endif
 #include "numeric_trace.hpp"
 #include "cuda_speech.hpp"
+#include "prompt_audio.hpp"
 #include "cuda_common.cuh"
 
 #include <cuda_fp16.h>
@@ -268,7 +269,9 @@ struct Stream {
 // CPU preparation of subsequent embeddings.
 struct Staging {
     float* data{};
-    Staging() { check(cudaMallocHost(&data, ((shared + 1) * width + vocab + 1) * sizeof(float))); }
+    explicit Staging(size_t floats=(shared+1)*width+vocab+1) {
+        check(cudaMallocHost(&data, floats*sizeof(float)));
+    }
     ~Staging() { cudaFreeHost(data); }
 };
 
@@ -327,6 +330,7 @@ struct CudaSpeech::Impl {
     Sampler sampler;
     std::optional<Codes> previous, pending;
     Vec prefix;
+    std::unique_ptr<Staging> prompt_tile;
     Device<int> frame_position{1};
 #ifdef FD3_NUMERIC_TRACE
     Device<float> snapshots{layers * width};
@@ -489,7 +493,9 @@ struct CudaSpeech::Impl {
         }
     }
 
-    void text(std::span<const Vec> rows) {
+    void prefill(std::span<const Vec> rows, std::span<const Codes> audio) {
+        if (!audio.empty() && audio.size()!=rows.size()+1)
+            throw std::invalid_argument("expected prompt rows plus one lookahead");
         if (previous || pending) throw std::logic_error("Cannot prefill after speech generation");
         if (rows.size() > limit - pos || std::any_of(rows.begin(), rows.end(),
                 [](const Vec& r) { return r.size() != width; }))
@@ -501,7 +507,26 @@ struct CudaSpeech::Impl {
             for (size_t i = 0; i < count; ++i) upload(work.get() + i * stride + width, rows[i]);
             // Causal attention reads at most pos + row + 1 keys, even though
             // all following keys in this tile are already present.
-            for (const auto& l : layer) transform(l, int(count), &l == &layer.back());
+            const bool mixed = !audio.empty() && std::any_of(audio.begin(),audio.begin()+count+1,
+                [](const Codes& c) { return c[0]>=0; });
+            if (mixed && !prompt_tile)
+                prompt_tile=std::make_unique<Staging>(layers*batch_max*width);
+            for (int index=0; index<layers; ++index) {
+                const auto& l=layer[index];
+                if (mixed) {
+                    float* tile=prompt_tile->data+index*batch_max*width;
+                    for (size_t i=0; i<count; ++i) {
+                        auto e=prompt_embedding(*l.embedding,books,index,audio[i],audio[i+1]);
+                        std::copy(e.begin(),e.end(),tile+i*width);
+                    }
+                    check(cudaMemcpy2DAsync(work.get(),stride*sizeof(float),tile,width*sizeof(float),
+                                            width*sizeof(float),count,cudaMemcpyHostToDevice,stream));
+                }
+                transform(l, int(count), &l == &layer.back());
+            }
+            // The per-layer host slots stay live through the last upload.
+            if (mixed) check(cudaStreamSynchronize(stream));
+            if (!audio.empty()) audio=audio.subspan(count);
             check(cudaGetLastError());
             pos += count;
             rows = rows.subspan(count);
@@ -599,7 +624,7 @@ CudaSpeech::~CudaSpeech() = default;
 void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
     check(cudaStreamSynchronize(impl_->stream));
     impl_->sampler = Sampler(seed, s);
-    for (int token : ids) impl_->sampler.observe(token == eos ? 0 : -1);
+    for (int token : ids) impl_->sampler.observe(prompt_history(token));
     impl_->previous.reset();
     impl_->pending.reset();
     impl_->pos = 0;
@@ -620,12 +645,12 @@ void CudaSpeech::dump_numeric(std::ostream& out, size_t frame) {
 }
 #endif
 
-void CudaSpeech::prefill(const Vec& hidden) {
-    impl_->text(std::span<const Vec>(&hidden, 1));
+void CudaSpeech::prefill(const Vec& hidden, std::span<const Codes> pair) {
+    impl_->prefill(std::span<const Vec>(&hidden, 1),pair);
 }
 
-void CudaSpeech::prefill_batch(std::span<const Vec> rows) {
-    impl_->text(rows);
+void CudaSpeech::prefill_batch(std::span<const Vec> rows, std::span<const Codes> audio) {
+    impl_->prefill(rows,audio);
 }
 
 std::array<float*,13> CudaSpeech::kv_pages() const {

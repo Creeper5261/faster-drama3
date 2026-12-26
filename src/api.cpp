@@ -22,12 +22,13 @@ struct fd3_model {
               tokenizer(weights) {}
     };
     std::shared_ptr<const Resources> resources;
+    std::vector<fd3::Reference> references;
     mutable std::atomic_flag busy{};
 #ifdef FD3_CUDA
     std::unique_ptr<fd3::Hybrid> hybrid;
 #endif
     fd3_model(const char* path,bool preload) : resources(std::make_shared<Resources>(path,preload)) {}
-    explicit fd3_model(fd3_model& src) : resources(src.resources) {
+    explicit fd3_model(fd3_model& src) : resources(src.resources), references(src.references) {
 #ifdef FD3_CUDA
         if (src.hybrid) hybrid=std::make_unique<fd3::Hybrid>(*src.hybrid,fd3::ShareWeights{});
 #endif
@@ -122,10 +123,37 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("CUDA configuration failed"); }
 
+int fd3_set_references(fd3_model* model, const fd3_reference* refs, uint32_t count) try {
+    if (!model || (count && !refs) || count>8192) return failed("invalid reference list");
+    Operation use(*model);
+    std::vector<fd3::Reference> next;
+    uint32_t remaining=8192;
+    for (uint32_t i=0;i<count;++i) {
+        auto& src=refs[i];
+        if (!src.transcript || !src.codes || !src.frames || src.frames>remaining)
+            return failed("expected transcript and 1..8192 total reference frames");
+        remaining-=src.frames;
+        auto& target=next.emplace_back();
+        target.transcript=src.transcript;
+        target.codes.resize(src.frames);
+        const int32_t* input=src.codes;
+        for (auto& frame : target.codes)
+            for (int& code : frame) {
+                code=*input++;
+                if (code<0 || code>=4096) return failed("reference code outside 0..4095");
+            }
+    }
+    if (count) model->resources->tokenizer.encode("<|speaker:0|>",next);
+    model->references.swap(next);
+    error_text[0]=0;
+    return FD3_OK;
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("invalid reference"); }
+
 uint32_t fd3_prompt_rows(const fd3_model* model, const char* text) try {
     if (!model) throw std::invalid_argument("missing session");
     Operation use(*model);
-    auto rows=model->resources->tokenizer.prompt(text).size();
+    auto rows=model->resources->tokenizer.encode(text,model->references).tokens.size();
     error_text[0]=0;
     return static_cast<uint32_t>(rows);
 } catch(const std::exception& e) { failed(e.what()); return 0; }
@@ -158,8 +186,9 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     if (opt->sampling < FD3_STANDARD || opt->sampling > FD3_RAS) return failed("invalid sampling mode");
     Operation use(*model);
     auto& resources=*model->resources;
-    fd3::Request request{resources.tokenizer.prompt(text), opt->seed, opt->max_frames,
-        {static_cast<fd3::Mode>(opt->sampling), opt->temperature, opt->top_k, opt->top_p, opt->epsilon}};
+    auto prompt=resources.tokenizer.encode(text,model->references);
+    fd3::Request request{std::move(prompt.tokens), opt->seed, opt->max_frames,
+        {static_cast<fd3::Mode>(opt->sampling), opt->temperature, opt->top_k, opt->top_p, opt->epsilon},std::move(prompt.audio),prompt.prefix};
     std::ofstream trace;
     if (opt->trace_path) {
         auto path = std::filesystem::path(reinterpret_cast<const char8_t*>(opt->trace_path));

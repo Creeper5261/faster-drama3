@@ -13,7 +13,7 @@ class Speech {
 public:
     Speech(const Model& model, uint32_t seed, Sampling options = {}, std::span<const int> prompt = {});
     // Feed all prompt positions except the last. sample() consumes that position.
-    void prefill(const Vec& normalized_hidden);
+    void prefill(const Vec& normalized_hidden, std::span<const Codes> pair = {});
     std::optional<Codes> sample(const Vec& normalized_hidden);
     Vec feedback(const Codes& codes) const;
 
@@ -25,7 +25,7 @@ private:
         Vec cache;
         Vec attend(Vec packed);
     };
-    void tower(Vec hidden, Codes* codes);
+    void tower(Vec hidden, Codes* codes, std::span<const Codes> pair = {});
     const Tensor *tokens_, *semantic_, *books_;
     std::array<Layer, 13> layers_;
     Sampler sampler_;

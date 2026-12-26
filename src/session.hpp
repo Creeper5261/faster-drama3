@@ -10,6 +10,8 @@ struct Request {
     uint32_t seed;
     size_t max_frames;
     Sampling sampling{};
+    std::vector<Codes> audio{};
+    size_t prefix_rows=16;
 };
 Finish generate(const Model&, const Request&, const Sink&, std::ostream* trace = nullptr);
 }

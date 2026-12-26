@@ -81,8 +81,19 @@ enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        FD3_PACED_PACKETS=128 };
 FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                        uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
-/* Get the exact number of chat and text rows for a UTF-8 utterance.
-   Returns zero on error. The count excludes generated frames. */
+/* Install a complete reference list for subsequent requests. Frames are
+   row-major [frames,10], C0 through C9. Strings and codes are copied.
+   Pass NULL, 0 to clear. An invalid replacement leaves the old list intact.
+   Forked handles inherit the current list and may replace it independently. */
+typedef struct fd3_reference {
+    const char* transcript;
+    const int32_t* codes;
+    uint32_t frames;
+} fd3_reference;
+FD3_API int fd3_set_references(fd3_model*, const fd3_reference*, uint32_t count);
+
+/* Includes installed reference rows and chat text, excludes generated
+   frames. Returns zero on error. */
 FD3_API uint32_t fd3_prompt_rows(const fd3_model*, const char* text);
 
 /* Zero-initialize, set size to sizeof(fd3_cuda_plan), specify the maximum

@@ -34,13 +34,39 @@ namespace {
 void validate(const Request& r) {
     // Reject malformed requests before mutating a shared decoder.
     r.sampling.resolved();
+    if (!r.audio.empty()) {
+        if (r.audio.size()!=r.prompt.size() || !r.prefix_rows || r.prefix_rows>=r.prompt.size())
+            throw std::invalid_argument("invalid audio prompt shape");
+        for (size_t i=0; i<r.audio.size(); ++i) {
+            const auto& c=r.audio[i];
+            const bool semantic=r.prompt[i]>=248099 && r.prompt[i]<248099+4096;
+            if (!semantic && c[0]==-1) continue;
+            if (!semantic || i>=r.prefix_rows || c[0]!=r.prompt[i]-248099 ||
+                std::any_of(c.begin(),c.end(),[](int n) { return n<0 || n>=4096; }))
+                throw std::invalid_argument("invalid audio prompt row");
+        }
+    }
     if (r.prompt.empty() || r.prompt.size()>8192 || !r.max_frames || r.max_frames>4096)
         throw std::invalid_argument("expected 1..8192 prompt rows and 1..4096 generated frames");
 }
+struct Prefix {
+    std::vector<int> tokens;
+    std::vector<Codes> audio;
+    bool matches(const Request& r, size_t n) const {
+        return tokens.size()==n && std::equal(tokens.begin(),tokens.end(),r.prompt.begin()) &&
+               audio.size()==(r.audio.empty()?0:n) && std::equal(audio.begin(),audio.end(),r.audio.begin());
+    }
+    void store(const Request& r,size_t n) {
+        tokens.assign(r.prompt.begin(),r.prompt.begin()+n);
+        if (r.audio.empty()) audio.clear();
+        else audio.assign(r.audio.begin(),r.audio.begin()+n);
+    }
+};
+
 template<class B, class T, class D>
 Finish stream(const Model& model, const Request& request, const Sink& sink, std::ostream* trace,
               B& backbone, T& speech, D& dac, bool early_chunks=false,
-              uint32_t flags=0, std::vector<int>* prefix=nullptr) {
+              uint32_t flags=0, Prefix* prefix=nullptr) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(Clock::now()-start).count(); };
@@ -53,9 +79,22 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                << ' ' << s.top_p << ' ' << s.epsilon << "\nprompt";
         for (auto id : ids) *trace << ' ' << id;
         *trace << '\n';
+        for (size_t i=0;i<request.audio.size();++i) if (request.audio[i][0]>=0) {
+            *trace << "ref " << i;
+            for (auto c : request.audio[i]) *trace << ' ' << c;
+            *trace << '\n';
+        }
     }
 
     const auto& tokens = model["model.language_model.embed_tokens.weight"];
+    std::span<const Codes> conditioning=request.audio;
+    auto embedding=[&](size_t i) {
+        if (!conditioning.empty() && conditioning[i][0]>=0) return speech.feedback(conditioning[i]);
+        return tokens.row(ids[i]);
+    };
+    auto labels=[&](size_t i,size_t n) {
+        return conditioning.empty() ? conditioning : conditioning.subspan(i,n+1);
+    };
     Vec hidden;
     size_t begin=0;
 #ifdef FD3_CUDA
@@ -63,32 +102,38 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         auto consume=[&](size_t end) {
             if (flags & FD3_BATCH_PREFILL) {
                 std::vector<Vec> rows;
-                for (;begin<end;++begin) rows.push_back(tokens.row(ids[begin]));
+                const size_t start=begin;
+                for (;begin<end;++begin) rows.push_back(embedding(begin));
                 auto states=backbone.prefill(rows,end==ids.size());
-                speech.prefill_batch(std::span<const Vec>(states).first(states.size()-(end==ids.size())));
+                const size_t count=states.size()-(end==ids.size());
+                speech.prefill_batch(std::span<const Vec>(states).first(count),labels(start,count));
                 hidden=std::move(states.back());
             } else {
                 for (;begin<end;++begin) {
-                    hidden=backbone.step(tokens.row(ids[begin]));
-                    if (begin+1<ids.size()) speech.prefill(hidden);
+                    hidden=backbone.step(embedding(begin));
+                    if (begin+1<ids.size()) speech.prefill(hidden,labels(begin,1));
                 }
             }
         };
-        // The common chat envelope ends at token 16. The last prompt row
-        // belongs to the sampler and can never enter the text checkpoint.
-        constexpr size_t envelope=16;
+        // The next row after the saved user header is always text. No
+        // target code or sampling history enters the checkpoint. Use the
+        // same batch boundary on a cache miss and with caching disabled.
+        const size_t envelope=conditioning.empty()?16:request.prefix_rows;
+        const bool cache=flags & FD3_CACHE_PREFIX;
         bool hit=false;
-        if ((flags & FD3_CACHE_PREFIX) && ids.size()>envelope) {
-            hit=prefix->size()==envelope && std::equal(prefix->begin(),prefix->end(),ids.begin());
+        if ((cache || !conditioning.empty()) && ids.size()>envelope) {
+            hit=cache && prefix->matches(request,envelope);
             if (hit) {
                 backbone.restore_prefix();
                 speech.restore_prefix();
                 begin=envelope;
             } else {
                 consume(envelope);
-                backbone.save_prefix();
-                speech.save_prefix();
-                prefix->assign(ids.begin(),ids.begin()+envelope);
+                if (cache) {
+                    backbone.save_prefix();
+                    speech.save_prefix();
+                    prefix->store(request,envelope);
+                }
             }
         }
         if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';
@@ -97,8 +142,8 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
     }
 #endif
     for (size_t i = begin; i < ids.size(); ++i) {
-        hidden = backbone.step(tokens.row(ids[i]));
-        if (i+1 < ids.size()) speech.prefill(hidden);
+        hidden = backbone.step(embedding(i));
+        if (i+1 < ids.size()) speech.prefill(hidden,labels(i,1));
     }
     if (trace) {
         *trace << "prefill " << ids.size() << ' ' << hidden.size() << ' ' << elapsed() << "\nhidden";
@@ -295,7 +340,7 @@ struct Hybrid::State {
     std::shared_ptr<std::mutex> group;
     size_t reservation;
     size_t capacity;
-    std::vector<int> prefix;
+    Prefix prefix;
     CudaBackbone backbone;
     CudaSpeech speech;
     CudaDac dac;
