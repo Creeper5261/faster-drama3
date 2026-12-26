@@ -10,8 +10,12 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 
+[project.scripts]
+fd3-server = "faster_drama3.server:main"
+
 [project.optional-dependencies]
 bench = ["numpy>=1.23", "scipy>=1.9"]
+server = ["numpy>=1.23", "soundfile>=0.13.1", "soxr>=1.0"]
 
 [tool.setuptools]
 package-dir = {"" = "python"}
