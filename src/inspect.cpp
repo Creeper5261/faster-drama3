@@ -11,9 +11,17 @@ int wmain(int argc, wchar_t** argv) try {
 #else
 int main(int argc, char** argv) try {
 #endif
+    constexpr char usage[] = "usage: fd3-inspect model.gguf [--summary|--tokenizer]";
+    if (argc == 2) {
+        const std::filesystem::path arg(argv[1]);
+        if (arg == "--help" || arg == "-h") {
+            std::cout << usage << '\n';
+            return 0;
+        }
+    }
     const auto option = argc == 3 ? std::filesystem::path(argv[2]) : std::filesystem::path();
     if (argc != 2 && !(argc == 3 && (option == "--tokenizer" || option == "--summary")))
-        throw std::invalid_argument("usage: fd3-inspect model.gguf [--summary|--tokenizer]");
+        throw std::invalid_argument(usage);
     fd3::Model model(argv[1]);
     if (argc == 2) model.inspect(std::cout);
     else if (option == "--summary") {

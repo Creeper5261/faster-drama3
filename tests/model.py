@@ -42,6 +42,15 @@ def fixture(names=("dummy",), kind=1, offset=0, dims=(4,), logical=None):
     return data + bytes(-len(data) % 32 + 2 * math.prod(dims))
 
 
+for option in ("--help", "-h"):
+    hint = subprocess.run([sys.argv[1], option], capture_output=True, timeout=10)
+    if hint.returncode or hint.stderr or b"--summary" not in hint.stdout or b"--tokenizer" not in hint.stdout:
+        raise RuntimeError((option, hint.returncode, hint.stdout, hint.stderr))
+
+missing = subprocess.run([sys.argv[1]], capture_output=True, timeout=10)
+if missing.returncode != 1 or missing.stdout or b"usage:" not in missing.stderr:
+    raise RuntimeError((missing.returncode, missing.stdout, missing.stderr))
+
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "输入 model.gguf"
     for data, message in [
