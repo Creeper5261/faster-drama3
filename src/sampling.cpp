@@ -111,7 +111,7 @@ int Sampler::semantic(const Vec& logits) {
         std::find(recent_.begin(), recent_.end(), first) != recent_.end();
     int chosen = repeated ? retry : first;
 #ifdef FD3_ROUTE_LAB
-    chosen = lab::feedback(true, chosen);
+    chosen = lab::feedback(true, chosen, logits);
 #endif
     observe(chosen);
     return chosen;
@@ -122,7 +122,7 @@ int Sampler::residual(const Vec& logits) {
     int choice = draw(logits, s.temperature, s.top_k, s.top_p, 0,
                 s.mode == Mode::standard ? logits.size() : 1024);
 #ifdef FD3_ROUTE_LAB
-    choice = lab::feedback(false, choice);
+    choice = lab::feedback(false, choice, logits);
 #endif
     return choice;
 }

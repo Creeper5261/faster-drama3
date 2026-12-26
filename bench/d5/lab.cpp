@@ -25,6 +25,7 @@ struct Trial {
     std::vector<Codes> target;
     std::vector<Route> routes;
     std::vector<int> decisions;
+    std::ofstream scores;
     int changed=0;
     explicit Trial(Intervention kind, const std::filesystem::path& path) : mode(kind) {
         std::ifstream f(path);
@@ -101,10 +102,14 @@ void route(int pos,int layer,const float* logits,int* ids,float* prob,std::ostre
     }
 }
 
-int feedback(bool semantic,int choice) {
+int feedback(bool semantic,int choice,std::span<const float> logits) {
     auto& t=*current;
     size_t index=t.decisions.size(), frame=index/10, book=index%10;
     if (semantic!=(book==0)) throw std::logic_error("invalid draw order");
+    if (t.scores.is_open()) {
+        if (logits.size()!=4096+size_t(semantic)) throw std::logic_error("wrong raw logit width");
+        t.scores.write(reinterpret_cast<const char*>(logits.data()),logits.size_bytes());
+    }
     t.decisions.push_back(choice-int(semantic));
     if (t.mode==Intervention::free) return choice;
     if (frame==t.target.size() && semantic) return 0;
@@ -117,6 +122,10 @@ void run(Hybrid& engine,const Model& model,Trial& t,const std::filesystem::path&
     if(trace) {
         log.exceptions(std::ios::badbit | std::ios::failbit);
         log.open(path.string()+".trace");
+        // One FP32 C0 band (including EOS) then nine FP32 residual heads.
+        // The last step has C0 only. Never enable output during timing.
+        t.scores.exceptions(std::ios::failbit | std::ios::badbit);
+        t.scores.open(path.string()+".f32",std::ios::binary);
         log<<"lab feedback="<<(t.target.empty() ? "free" : "forced")
            <<" route="<<(t.routes.empty() ? "native" : "oracle")<<'\n';
     }
@@ -139,6 +148,7 @@ void run(Hybrid& engine,const Model& model,Trial& t,const std::filesystem::path&
     if (trace) {
         log<<"finish "<<(finish==Finish::eos ? "eos" : "incomplete")<<'\n';
         log.close();
+        t.scores.close();
     }
     size_t frames=pcm.size()/2048;
     if (finish!=Finish::eos || !frames || pcm.size()!=frames*2048 ||
