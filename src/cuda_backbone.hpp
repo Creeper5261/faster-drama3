@@ -25,6 +25,10 @@ public:
     void restore_prefix();
     std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);
     Vec step(Vec);
+#ifdef FD3_PAIR_LAB
+    std::array<Vec,2> propose(const Vec& actual, const Vec& trial);
+    void resolve(bool hit);
+#endif
     void report(std::ostream&) const;
 private:
     struct Impl;

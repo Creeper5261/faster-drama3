@@ -1,3 +1,6 @@
+#ifdef FD3_PAIR_LAB
+#include "trial.hpp"
+#endif
 #include "numeric_trace.hpp"
 #include "session.hpp"
 #include "playback.hpp"
@@ -188,7 +191,12 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                     auto next=speech.feedback(*frame);
                     auto tail=books->submit([&speech,bind]{ bind(); return speech.finish_frame(); });
                     auto t=elapsed();
-                    hidden=backbone.step(std::move(next));
+#ifdef FD3_PAIR_LAB
+                    if (pair_lab::current)
+                        pair_lab::current->advance(backbone,speech,i,*frame,std::move(next),hidden,request.max_frames);
+                    else
+#endif
+                        hidden=backbone.step(std::move(next));
                     overlap=elapsed()-t;
                     frame=tail.get();
                     if (trace) *trace<<"pipeline "<<i<<" c01_s="<<t-middle<<" backbone_s="<<overlap
@@ -214,6 +222,9 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
             for (auto c : *frame) *trace << ' ' << c;
             *trace << ' ' << elapsed() << std::endl;
         }
+#ifdef FD3_PAIR_LAB
+        if (pair_lab::current) pair_lab::current->frames.push_back(*frame);
+#endif
         last = *frame;
         pending.push_back(last);
         // Build playback credit gradually before switching to full DAC blocks.
@@ -248,7 +259,13 @@ constexpr size_t unit=1u<<20, margin=384*unit;
 size_t rounded(size_t n) { return (n+127)/128*128; }
 size_t fixed_bytes(const Model& model,size_t n,bool compact) {
     // Include context and allocator overhead once per physical model.
-    return 128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
+    // The benchmark reserves a second 30-layer recurrent matrix bank.
+#ifdef FD3_PAIR_LAB
+    constexpr size_t extra=30u*4096*128*sizeof(float);
+#else
+    constexpr size_t extra=0;
+#endif
+    return extra+128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
            CudaDac::budget(model,n);
 }
 size_t session_bytes(size_t n) {

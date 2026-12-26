@@ -37,6 +37,9 @@ using gpu::Activation;
 using gpu::row_dot;
 
 struct Pair { int slot, rank; };
+#ifdef FD3_PAIR_LAB
+struct TwoRows { int* slots; };
+#endif
 
 // Page addresses live in unused decode scratch. Graphs retain the address
 // of this directory, never a pointer into another lane's attention cache.
@@ -62,6 +65,12 @@ __global__ void gated(const Byte* bank, Routes selection, const Activation* inpu
     else if constexpr (std::is_same_v<Routes,int*>) {
         slot=selection[blockIdx.y];
         if (slot<0) return;
+#ifdef FD3_PAIR_LAB
+    } else if constexpr (std::is_same_v<Routes,TwoRows>) {
+        slot=selection.slots[blockIdx.y];
+        if (slot<0) return;
+        input+=(blockIdx.y/8)*8;
+#endif
     } else {
         slot=selection[blockIdx.y].slot;
         input+=(selection[blockIdx.y].rank/8)*8;
@@ -83,6 +92,11 @@ __global__ void down(const Byte* bank, Routes selection, const Activation* mid, 
     else if constexpr (std::is_same_v<Routes,int*>) {
         slot=selection[blockIdx.y];
         if (slot<0) return;
+#ifdef FD3_PAIR_LAB
+    } else if constexpr (std::is_same_v<Routes,TwoRows>) {
+        slot=selection.slots[blockIdx.y];
+        if (slot<0) return;
+#endif
     } else slot=selection[blockIdx.y].slot;
     auto p = bank + size_t(slot)*stride + 2*projection+j*2*144;
     float y = row_dot<2>(p,mid+blockIdx.y*2);
@@ -493,6 +507,10 @@ void Experts::capture(int layer,const float* logits,const float* input,const Dis
         else lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
     }
 }
+
+#ifdef FD3_PAIR_LAB
+#include "pair_experts.inc"
+#endif
 
 void Experts::dac_active(bool active) { impl_->decoding.store(active,std::memory_order_relaxed); }
 void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
