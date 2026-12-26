@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace fd3 {
@@ -136,14 +137,24 @@ void multiply(cudaStream_t stream, int rows, Matrix w, const float* x, float* y,
         project<cols, gated, residual><<<grid, 128, 0, stream>>>(w.dense, x, y, up.dense);
 }
 
-// Keep only EOS and the semantic vocabulary resident, expanded exactly
-// from Q8_0 (or other supported GGUF rows) once at load time.
-__global__ void semantic_head(const float* w, const float* x, float* y) {
+// Keep the original scale inside the multiplication, matching Tensor::row
+// followed by the FP32 dot product. Do not rescale an accumulated dot.
+template<bool q8>
+__global__ void semantic_head(const unsigned char* w, const float* x, float* y) {
     int row = blockIdx.x * 4 + threadIdx.x / 32;
     if (row > vocab) return;
     int lane = threadIdx.x % 32;
     float sum = 0;
-    for (int j = lane; j < width; j += 32) sum += x[j] * w[row * width + j];
+    const auto* scale = reinterpret_cast<const half*>(w + (vocab + 1) * width);
+    for (int j = lane; j < width; j += 32) {
+        const int i = row * width + j;
+        float value;
+        if constexpr (q8)
+            value = reinterpret_cast<const signed char*>(w)[i] * __half2float(scale[i/32]);
+        else
+            value = reinterpret_cast<const float*>(w)[i];
+        sum += x[j] * value;
+    }
     sum = warp_sum(sum);
     if (!lane) y[row] = sum;
 }
@@ -265,18 +276,23 @@ constexpr size_t pack_chunk = 1u << 21;
 constexpr size_t semantic_count = size_t(vocab + 1) * width;
 constexpr size_t workspace = batch_max * stride;
 
+size_t semantic_bytes(bool q8) {
+    return q8 ? semantic_count / 32 * 34 : semantic_count * sizeof(float);
+}
+
 size_t capacity(size_t n) {
     if (!n || n > 12288) throw std::invalid_argument("CUDA tower capacity out of range");
     return n;
 }
 } // namespace
 
-size_t CudaSpeech::budget(const Model&, size_t positions, bool compact) {
+size_t CudaSpeech::budget(const Model& model, size_t positions, bool compact) {
     size_t per_position = layers * kv_stride;
     size_t matrix_bytes = compact ? inner + inner / 128 * sizeof(float) + pack_chunk * sizeof(half)
                                   : inner * sizeof(half);
-    return matrix_bytes + heads_count * sizeof(half) + sizeof(float) *
-        (semantic_count + workspace + heads * score_capacity + layers * scales + capacity(positions) * per_position)
+    const bool q8 = tensor(model, "lm_head", {252288, width}).type == 8;
+    return matrix_bytes + heads_count * sizeof(half) + semantic_bytes(q8) + sizeof(float) *
+        (workspace + heads * score_capacity + layers * scales + capacity(positions) * per_position)
         + (16u << 20);
 }
 
@@ -290,7 +306,9 @@ struct CudaSpeech::Impl {
         Device<half> weights;
         Device<char4> packed_weights;
         Device<float> group_scales;
-        Device<float> semantic{semantic_count}, factors{layers * scales};
+        Device<float> factors{layers * scales};
+        Device<unsigned char> semantic;
+        bool q8_head{};
         explicit Parameters(bool compact)
             : weights(heads_count + (compact ? 0 : inner)), packed_weights(compact ? inner / 4 : 0),
               group_scales(compact ? inner / 128 : 0) {}
@@ -310,12 +328,20 @@ struct CudaSpeech::Impl {
           kv(layers * kv_stride * limit), scores(heads * score_capacity),
           sampler(0, {}) {
         const auto& lm = tensor(m, "lm_head", {252288, width});
-        Vec rows(semantic_count);
+        params->q8_head = lm.type == 8;
+        std::vector<unsigned char> rows(semantic_bytes(params->q8_head));
         for (int i = 0; i <= vocab; ++i) {
-            Vec r = lm.row(i ? voice + i - 1 : eos);
-            std::copy(r.begin(), r.end(), rows.begin() + i * width);
+            const size_t src = i ? voice + i - 1 : eos;
+            if (params->q8_head) {
+                constexpr size_t blocks = width / 32;
+                gpu::copy_q8(rows.data(), semantic_count, i*blocks, lm.data + src*blocks*34, blocks);
+            } else {
+                Vec r = lm.row(src);
+                std::memcpy(rows.data() + i*width*sizeof(float), r.data(), width*sizeof(float));
+            }
         }
-        check(cudaMemcpy(params->semantic.get(), rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice));
+        params->semantic = Device<unsigned char>(rows.size());
+        check(cudaMemcpy(params->semantic.get(), rows.data(), rows.size(), cudaMemcpyHostToDevice));
 
         half* next = params->weights.get();
         Device<half> scratch(compact ? pack_chunk : 0);
@@ -456,7 +482,10 @@ struct CudaSpeech::Impl {
         int book = resume ? 1 : 0;
         Vec host(resume ? vocab : vocab + 1);
         if (!resume) {
-            semantic_head<<<(vocab + 4) / 4, 128, 0, stream>>>(params->semantic.get(), hidden, logits);
+            if (params->q8_head)
+                semantic_head<true><<<(vocab + 4) / 4, 128, 0, stream>>>(params->semantic.get(), hidden, logits);
+            else
+                semantic_head<false><<<(vocab + 4) / 4, 128, 0, stream>>>(params->semantic.get(), hidden, logits);
             read(host, logits);
             codes[0] = sampler.semantic(host) - 1;
             if (codes[0] < 0) return std::nullopt;

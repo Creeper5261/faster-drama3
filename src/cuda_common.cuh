@@ -1,10 +1,20 @@
 #pragma once
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 namespace fd3::gpu {
 inline void check(cudaError_t status) {
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+}
+// Split GGUF Q8_0 into aligned values followed by the original FP16 scales.
+// Block indices are offsets in the combined destination, not in src.
+inline void copy_q8(unsigned char* dst, size_t elements, size_t first,
+                    const unsigned char* src, size_t blocks) {
+    for (size_t j = 0; j < blocks; ++j) {
+        std::copy_n(src + 34*j + 2, 32, dst + 32*(first + j));
+        std::copy_n(src + 34*j, 2, dst + elements + 2*(first + j));
+    }
 }
 template<class T> class Device {
     T* data_ = nullptr;

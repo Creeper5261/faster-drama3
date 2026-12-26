@@ -38,10 +38,8 @@ struct Matrix {
             const auto& t=model[prefix+key+".weight"];
             if (t.type!=8 || t.shape!=std::vector<size_t>{size_t(m),size_t(n)})
                 throw std::runtime_error("expected Q8_0 projection "+prefix+key);
-            for(int i=0;i<m*n/32;++i,++block) {
-                std::copy_n(t.data+i*34+2,32,packed.data()+32*block);
-                std::copy_n(t.data+i*34,2,packed.data()+rows*n+2*block);
-            }
+            copy_q8(packed.data(),rows*n,block,t.data,m*n/32);
+            block+=m*n/32;
         }
         bytes=Device<unsigned char>(packed.size());
         check(cudaMemcpy(bytes.get(),packed.data(),packed.size(),cudaMemcpyHostToDevice));
