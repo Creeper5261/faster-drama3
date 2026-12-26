@@ -1,0 +1,210 @@
+"""Native streaming benchmark. Supply one utterance per UTF-8 line.
+
+Example: PYTHONPATH=python FD3_LIBRARY=... python bench/long_context.py
+    MODEL SCRIPT OUT --positions 5632 --limit 4096 --mode single
+
+Use the same input at different reservations, then vary length within one
+reservation. Capture a separate run with --trace to diagnose route costs.
+"""
+import argparse
+from bisect import bisect_left, bisect_right
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
+from hashlib import sha256
+import json
+import subprocess
+from math import ceil
+from pathlib import Path
+from threading import Barrier
+from time import perf_counter, sleep
+import wave
+
+from stream_metrics import FRAME, MS, measure, overlap, percentile
+
+
+def summarize(packets, wall_ms, buffer_ms=200):
+    samples = sum(n for n, _ in packets)
+    if (len(packets) == 1 and samples > 0 and samples % FRAME == 0
+            and 0 <= packets[0][1] <= wall_ms):
+        return dict(frames=samples//FRAME, first_ms=packets[0][1], wall_ms=wall_ms,
+                    audio_s=samples//FRAME*MS/1000, insufficient_packets=True)
+    r = measure(samples, wall_ms, packets)
+    r.update(whole_x=r["frames"]*MS/wall_ms, steady_x=r["span_frames"]*MS/r["span_ms"],
+             audio_s=r["frames"]*MS/1000, stall_ms=max(0, r["extra_buffer_ms"]-buffer_ms),
+             p95_gap_ms=percentile([b[1]-a[1] for a, b in zip(packets, packets[1:])], 95))
+    # Compare intervals between real callbacks. Never interpolate through a stall.
+    ends, times, end = [], [], 0
+    for count, t in packets:
+        end += count // FRAME
+        ends.append(end)
+        times.append(t)
+    width = ceil(10000/MS)
+    windows = []
+    for i, start in enumerate(ends):
+        j = bisect_left(ends, start+width)
+        if j == len(ends):
+            break
+        elapsed = times[j]-times[i]
+        windows.append(dict(begin=start, end=ends[j], wall_ms=elapsed,
+                            ms_per_frame=elapsed/(ends[j]-start)))
+    r["windows"] = windows
+    if windows:
+        r["first10"] = windows[0]
+        i = bisect_right(ends, ends[-1]-width)-1
+        if windows[-1]["end"] != ends[-1]:
+            elapsed = times[-1]-times[i]
+            windows.append(dict(begin=ends[i], end=ends[-1], wall_ms=elapsed,
+                                ms_per_frame=elapsed/(ends[-1]-ends[i])))
+        r["last10"] = windows[-1]
+        r["worst10"] = max(windows, key=lambda w: w["ms_per_frame"])
+    return r
+
+
+def dump(path, value):
+    tmp = path.with_suffix(".part")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf8")
+    tmp.replace(path)
+
+
+@contextmanager
+def gpu_samples(index, directory, meta):
+    """Optional whole-board sampling. Other applications can perturb this delta."""
+    if index is None:
+        yield
+        return
+    cmd = ["nvidia-smi", "-i", str(index), "--query-gpu=memory.used,temperature.gpu,clocks.sm",
+           "--format=csv,noheader,nounits"]
+    first = subprocess.check_output(cmd, text=True, timeout=10).strip()
+    baseline = int(first.split(",")[0])
+    path = directory/"gpu.csv"
+    with path.open("w") as f:
+        f.write(first+"\n")
+        f.flush()
+        with subprocess.Popen([*cmd, "-lms", "40"], stdout=f) as proc:
+            try:
+                sleep(.2)
+                if proc.poll() is not None:
+                    raise RuntimeError("GPU monitor failed to launch")
+                yield
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    samples = [int(s.split(",")[0]) for s in path.read_text().splitlines() if s.strip()]
+    if len(samples) < 2:
+        raise RuntimeError("no GPU samples")
+    meta["board"] = dict(index=index, samples=len(samples), baseline_mib=baseline,
+                         peak_mib=max(samples), delta_mib=max(samples)-baseline,
+                         within_budget=max(samples)-baseline <= meta["budget"])
+
+
+def synth(session, text, key, args, start_barrier=None):
+    stem = args.out / key
+    rows = session.prompt_rows(text)
+    limit = args.limit
+    if rows+limit > args.positions:
+        raise ValueError(f"{key}: {rows} prompt rows + {limit} frames exceed requested positions")
+    settings = dict(seed=args.seed, max_frames=limit)
+    if args.trace:
+        settings["trace_path"] = stem.with_suffix(".trace")
+    data, packets = [], []
+
+    def receive(chunk):
+        packets.append((len(chunk)//2, perf_counter()))
+        data.append(chunk)
+
+    if start_barrier:
+        start_barrier.wait(timeout=30)
+    start = perf_counter()
+    finish = session.speak(text, receive, **settings)
+    wall = (perf_counter()-start)*1000
+    pcm = b"".join(data)
+    with wave.open(str(stem.with_suffix(".wav")), "wb") as wav:
+        wav.setparams((1, 2, 44100, 0, "NONE", "NONE"))
+        wav.writeframes(pcm)
+    events = [(n, (t-start)*1000) for n, t in packets]
+    row = dict(key=key, seed=args.seed, finish=finish.name, limit=limit, prompt=rows, text=text,
+               sha256_pcm=sha256(pcm).hexdigest(), start_ms=start*1000, wall_ms=wall, packets=events)
+    dump(stem.with_suffix(".json"), row)
+    r = summarize(events, wall)
+    row["metrics"] = r
+    dump(stem.with_suffix(".json"), row)
+    print(key, finish.name, "audio_s", round(r["audio_s"], 2), "first_ms", round(r["first_ms"]),
+          "ms/frame", round(r.get("span_ms", 0)/max(1, r.get("span_frames", 0)), 3), flush=True)
+    return row
+
+
+def absolute(row):
+    return [(n, t+row["start_ms"]) for n, t in row["packets"]]
+
+
+def run(args):
+    from faster_drama3 import Session
+    texts = [s for s in args.script.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
+    if not texts or (args.mode == "dual" and len(texts) % 2):
+        raise ValueError("expected nonempty lines, paired in dual mode")
+    args.out.mkdir(parents=True, exist_ok=False)
+    meta = dict(mode=args.mode, trace=args.trace, seed=args.seed, inputs=texts,
+                requested_positions=args.positions, max_frames=args.limit, budget=args.budget)
+    dump(args.out/"manifest.json", meta)
+    with gpu_samples(args.gpu, args.out, meta), ExitStack() as stack:
+        session = stack.enter_context(Session(args.model, preload=args.preload))
+        plan = session.cuda(positions=args.positions, sessions=2 if args.mode == "dual" else 1,
+                            vram_mib=args.budget, compact_tower=True)
+        meta.update(plan=asdict(plan))
+        dump(args.out/"manifest.json", meta)
+        print(plan, flush=True)
+        warm = synth(session, args.warmup, "warmup", args)
+        if warm["finish"] != "EOS" or warm["metrics"]["frames"] < 2:
+            raise RuntimeError("calibration did not complete")
+        if args.mode == "dual":
+            other = stack.enter_context(session.fork())
+            pairs = []
+            with ThreadPoolExecutor(2) as pool:
+                for i in range(0, len(texts), 2):
+                    bar = Barrier(2)
+                    tasks = [pool.submit(synth, s, texts[i+j], f"u{i+j:03}", args, bar)
+                             for j, s in enumerate((session, other))]
+                    pair = [f.result() for f in tasks]
+                    pairs.append(dict(rates=overlap(*(absolute(r) for r in pair)),
+                                      finishes=[r["finish"] for r in pair]))
+            dump(args.out/"pairs.json", pairs)
+        else:
+            utterances = [synth(session, t, f"u{i:03}", args) for i, t in enumerate(texts)]
+            if args.mode == "segmented":
+                t0 = utterances[0]["start_ms"]
+                events = [(n, t-t0) for row in utterances for n, t in absolute(row)]
+                last = utterances[-1]
+                dump(args.out/"segments.json", dict(
+                    finishes=[r["finish"] for r in utterances], packets=events,
+                    metrics=summarize(events, last["start_ms"]+last["wall_ms"]-t0)))
+    try:
+        import resource
+        import sys
+        scale = 1 if sys.platform == "darwin" else 1024
+        meta["max_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*scale
+    except ImportError:
+        pass
+    meta["completed"] = True
+    dump(args.out/"manifest.json", meta)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("model", "script", "out"):
+        p.add_argument(name, type=Path)
+    p.add_argument("--positions", type=int, default=5632)
+    p.add_argument("--limit", type=int, default=4096)
+    p.add_argument("--budget", type=int, default=4096)
+    p.add_argument("--seed", type=int, default=17)
+    p.add_argument("--warmup", default="那时候考试也该结束了，正好是小长假。")
+    p.add_argument("--mode", choices=["single", "dual", "segmented"], default="single")
+    p.add_argument("--gpu", type=int, help="physical nvidia-smi index to sample at 40 ms")
+    p.add_argument("--preload", action="store_true")
+    p.add_argument("--trace", action="store_true")
+    run(p.parse_args())
