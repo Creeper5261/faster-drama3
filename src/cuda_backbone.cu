@@ -245,8 +245,7 @@ struct Exchange {
 };
 struct History {
     Device<float> state;
-    cudaGraphExec_t graph{};
-    ~History() { if(graph) cudaGraphExecDestroy(graph); }
+    Graph graph;
 };
 struct Layer {
     Matrix inputs,output,gate_up,down;
@@ -320,15 +319,11 @@ struct Layer {
     void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
         h.state=Device<float>(state_count);
-        check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
-        forward(h,s,host,d,scratch,cap,1,ready);
-        if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes.get() : nullptr,
-                                  next ? std::min(limit,next->cols*next->rows) : 0);
-        cudaGraph_t g{};
-        check(cudaStreamEndCapture(s,&g));
-        auto result=cudaGraphInstantiate(&h.graph,g,0);
-        cudaGraphDestroy(g);
-        check(result);
+        h.graph.capture(s,[&] {
+            forward(h,s,host,d,scratch,cap,1,ready);
+            if(ready) experts.capture(layer,d->logits,d->input,s,next ? next->bytes.get() : nullptr,
+                                      next ? std::min(limit,next->cols*next->rows) : 0);
+        });
     }
 };
 struct Channel {
@@ -427,7 +422,7 @@ struct CudaBackbone::Impl {
         auto& h=*io.host;
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
-        if(count==1 && !prompt) check(cudaGraphLaunch(history[i].graph,io.stream));
+        if(count==1 && !prompt) history[i].graph.launch(io.stream);
         else (*layers)[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.

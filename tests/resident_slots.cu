@@ -15,6 +15,23 @@ int main() try {
     if (!devices) return 77;
     Device<float> logits(256);
     Device<int> table(256), picked(8);
+    cudaStream_t stream{};
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    {
+        Graph graph;
+        struct Abort {};
+        try {
+            graph.capture(stream, [] { throw Abort{}; });
+            return 1;
+        } catch (const Abort&) {}
+        cudaStreamCaptureStatus state{};
+        check(cudaStreamIsCapturing(stream, &state));
+        if (state != cudaStreamCaptureStatusNone) return 1;
+        graph.capture(stream, [&] { check(cudaMemsetAsync(picked.get(), 0, sizeof(int), stream)); });
+        graph.launch(stream);
+        check(cudaStreamSynchronize(stream));
+    }
+    check(cudaStreamDestroy(stream));
     std::mt19937 rng(17);
     for (int pass=0;pass<128;++pass) {
         std::array<float,256> scores;

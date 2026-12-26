@@ -324,11 +324,7 @@ struct CudaSpeech::Impl {
     std::optional<Codes> previous, pending;
     Vec prefix;
     Device<int> frame_position{1};
-    struct Segment {
-        cudaGraphExec_t graph{};
-        ~Segment() { if(graph) cudaGraphExecDestroy(graph); }
-    };
-    std::array<Segment,layers-shared> segments;
+    std::array<gpu::Graph,layers-shared> segments;
 
     Impl(const Model& m, size_t positions, bool compact)
         : tokens(tensor(m, "model.language_model.embed_tokens", {252288, width})),
@@ -465,23 +461,19 @@ struct CudaSpeech::Impl {
         float* logits = input + logits_offset;
         float* dst = staging.data + (shared + 1) * width;
         for (int book=0; book<layers-shared; ++book) {
-            check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
-            // The extra semantic logit is free after C0 is sampled.
-            if (!book)
-                check(cudaMemcpyAsync(frame_position.get(),dst+vocab,sizeof(int),cudaMemcpyHostToDevice,stream));
-            for (int i = book ? shared+book : 0; i<=shared+book; ++i) {
-                auto* row = staging.data + std::min(i,shared)*width;
-                check(cudaMemcpyAsync(input,row,width*sizeof(float),cudaMemcpyHostToDevice,stream));
-                transform(layer[i],1,false,frame_position.get());
-            }
-            auto head=layer[shared+book].head.dense;
-            project<width><<<vocab/4,128,0,stream>>>(head,hidden,logits);
-            check(cudaMemcpyAsync(dst,logits,vocab*sizeof(float),cudaMemcpyDeviceToHost,stream));
-            cudaGraph_t graph{};
-            check(cudaStreamEndCapture(stream,&graph));
-            auto result=cudaGraphInstantiate(&segments[book].graph,graph,0);
-            cudaGraphDestroy(graph);
-            check(result);
+            segments[book].capture(stream,[&] {
+                // The extra semantic logit is free after C0 is sampled.
+                if (!book)
+                    check(cudaMemcpyAsync(frame_position.get(),dst+vocab,sizeof(int),cudaMemcpyHostToDevice,stream));
+                for (int i = book ? shared+book : 0; i<=shared+book; ++i) {
+                    auto* row = staging.data + std::min(i,shared)*width;
+                    check(cudaMemcpyAsync(input,row,width*sizeof(float),cudaMemcpyHostToDevice,stream));
+                    transform(layer[i],1,false,frame_position.get());
+                }
+                auto head=layer[shared+book].head.dense;
+                project<width><<<vocab/4,128,0,stream>>>(head,hidden,logits);
+                check(cudaMemcpyAsync(dst,logits,vocab*sizeof(float),cudaMemcpyDeviceToHost,stream));
+            });
         }
     }
 
@@ -544,7 +536,7 @@ struct CudaSpeech::Impl {
                     int frame=int(pos);
                     std::memcpy(output+vocab,&frame,sizeof(frame));
                 }
-                check(cudaGraphLaunch(segments[book].graph,stream));
+                segments[book].launch(stream);
                 check(cudaStreamSynchronize(stream));
                 std::copy_n(output,vocab,host.data());
                 codes[++book] = sampler.residual(host);

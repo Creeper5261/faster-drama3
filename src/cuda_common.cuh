@@ -7,6 +7,40 @@ namespace fd3::gpu {
 inline void check(cudaError_t status) {
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
 }
+// One executable per session and captured segment. Release the stream
+// from capture even when a host-side allocation or launch check fails.
+class Graph {
+    cudaGraphExec_t exec_{};
+public:
+    Graph() = default;
+    Graph(const Graph&) = delete;
+    Graph& operator=(const Graph&) = delete;
+    ~Graph() { if (exec_) cudaGraphExecDestroy(exec_); }
+
+    template<class Enqueue>
+    void capture(cudaStream_t stream, Enqueue enqueue) {
+        cudaGraph_t graph{};
+        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        try {
+            enqueue();
+            check(cudaGetLastError());
+        } catch (...) {
+            cudaStreamEndCapture(stream, &graph);
+            if (graph) cudaGraphDestroy(graph);
+            throw;
+        }
+        check(cudaStreamEndCapture(stream, &graph));
+        cudaGraphExec_t next{};
+        auto status = cudaGraphInstantiate(&next, graph, 0);
+        cudaGraphDestroy(graph);
+        check(status);
+        if (exec_) cudaGraphExecDestroy(exec_);
+        exec_ = next;
+    }
+
+    void launch(cudaStream_t stream) const { check(cudaGraphLaunch(exec_, stream)); }
+};
+
 // Split GGUF Q8_0 into aligned values followed by the original FP16 scales.
 // Block indices are offsets in the combined destination, not in src.
 inline void copy_q8(unsigned char* dst, size_t elements, size_t first,
