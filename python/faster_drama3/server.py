@@ -337,6 +337,7 @@ def _run(args):
     if not 0 <= port <= 65535:
         raise ValueError("Expected port 0 to 65535")
     voices = args.pop("voices_dir")
+    release_warmup = args.get("idle_s") == 0
     owner = None
     if args.pop("exit_on_stdin_eof"):
         if sys.stdin is None:
@@ -344,6 +345,10 @@ def _run(args):
         owner = sys.stdin.fileno()
     print("Preparing the model and sessions...", file=sys.stderr, flush=True)
     with _open_pool(args) as pool:
+        # The service can wait indefinitely for its first request. Treat
+        # calibration as the first completed use in release-after-use mode.
+        if release_warmup:
+            pool.suspend()
         if voices:
             print("Encoding registered voices...", file=sys.stderr, flush=True)
             pool.load_voices(voices)

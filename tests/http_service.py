@@ -218,6 +218,19 @@ with Server(Engine()) as server:
             listener.assert_not_called()
             opening.return_value.__exit__.assert_called_once()
 
+    def test_release_on_return_does_not_park_warmup_memory(self):
+        for seconds in (None, "0", "3"):
+            opts = ["--idle-seconds", seconds] if seconds else []
+            args = _parser().parse_args(["-m", "model", "--voices-dir", "voices", *opts])
+            with patch("faster_drama3.server._open_pool") as opening, \
+                    patch("faster_drama3.server.Server") as listener:
+                pool = opening.return_value.__enter__.return_value
+                pool.state.return_value = {}
+                listener.return_value.__enter__.return_value.server_port = 8000
+                _run(vars(args))
+                pool.load_voices.assert_called_once_with("voices")
+                self.assertEqual(pool.suspend.call_count, int(seconds == "0"))
+
     def test_cli(self):
         args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])
         self.assertEqual((args.model, args.vram_mib, args.cache_mib, args.voices_dir),
