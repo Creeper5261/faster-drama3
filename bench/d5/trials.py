@@ -46,15 +46,44 @@ def first_difference(ref, run):
     return None
 
 
+def validate_run(result, free, meta, prompt):
+    # Read provenance even without tracing. Correct codes alone cannot
+    # distinguish an independent decode from an oracle-fed replay.
+    kind, route, policy, slots, seed, limit, *ids = result.with_suffix(".mode").read_text().split()
+    route, policy, slots = int(route), int(policy), int(slots)
+    routes = ("free", "locked", "point", "ids", "full")
+    policies = ("native", "both", "input", "middle", "fp", "tree", "fold",
+                "both-tree", "both-fold", "native-fold")
+    if (kind != ("free" if free else "forced") or (route == 0) != free or
+            route not in range(len(routes)) or policy not in range(len(policies)) or
+            slots not in (0, 11) or (slots and (route > 1 or policy))):
+        raise ValueError("inconsistent experiment mode")
+    if (int(seed) != meta["seed"] or int(limit) != meta["limit"] or
+            list(map(int, ids)) != prompt.tolist()):
+        raise ValueError("mismatched sampling inputs")
+    trace = result.with_suffix(".trace")
+    if trace.exists():
+        with trace.open() as f:
+            expected = "native" if route < 2 else "oracle"
+            if f.readline().split() != ["lab", f"feedback={kind}", f"route={expected}"]:
+                raise ValueError("inconsistent trace mode")
+    return dict(intervention=routes[route], arithmetic=policies[policy], slots=slots)
+
+
 def score(src, result, free):
     meta, prompt, codes = reference(src)
+    run = validate_run(result, free, meta, prompt)
     ref = [*codes.reshape(-1).tolist(), -1]
     chosen = list(map(int, result.with_suffix(".choices").read_text().split()))
     pcm = result.with_suffix(".pcm").read_bytes()
     n = len(chosen)//10
-    if len(chosen) != n*10+1 or len(pcm) != n*4096 or (not free and n != len(codes)):
+    if (not 0 < n < meta["limit"] or len(chosen) != n*10+1 or
+            len(pcm) != n*4096 or (not free and n != len(codes))):
         raise ValueError("wrong output length")
-    out = dict(reference_frames=len(codes), frames=n, free=free,
+    raw = result.with_suffix(".f32")
+    if raw.exists() and raw.stat().st_size != 4 * (n * (10*4096+1) + 4097):
+        raise ValueError("truncated or misaligned raw logits")
+    out = dict(**run, reference_frames=len(codes), frames=n, free=free,
                first=first_difference(ref, chosen), pcm=hashlib.sha256(pcm).hexdigest())
     if free:
         if chosen[-1] != -1 or min(chosen[:-1]) < 0 or max(chosen[:-1]) > 4095:
