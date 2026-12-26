@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import ctypes as c
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import IntEnum
+import math
+import os
+import threading
+import weakref
+from typing import Callable
+
+from . import _native as native
+
+
+class Finish(IntEnum):
+    EOS = 0
+    LIMIT = 1
+    CANCELLED = 2
+
+
+@dataclass(frozen=True)
+class Placement:
+    positions: int
+    sessions: int
+    vram_mib: int
+    compact_tower: bool
+    slots: int
+    scheduling: int
+    free_mib: int
+    estimated_mib: int
+
+
+def _int(name, n, low=0, high=2**32-1):
+    if type(n) is not int or not low <= n <= high:
+        raise ValueError(f"{name} must be an integer in [{low}, {high}]")
+    return n
+
+
+def _encode(text):
+    if not isinstance(text, str) or "\0" in text:
+        raise ValueError("Expected a string without embedded NULs")
+    return text.encode("utf-8")
+
+
+def _options(lib, *, seed=None, max_frames=None, sampling=None, temperature=None,
+             top_k=None, top_p=None, epsilon=None, trace_path=None):
+    opt = native.Options()
+    if lib.fd3_defaults(c.byref(opt), c.sizeof(opt)):
+        raise native.error(lib)
+    if seed is not None:
+        opt.seed = _int("seed", seed)
+    if max_frames is not None:
+        opt.max_frames = _int("max_frames", max_frames, 1, 4096)
+    if sampling is not None:
+        opt.sampling = ("standard", "argmax", "ras").index(sampling)
+    if top_k is not None:
+        opt.top_k = _int("top_k", top_k, 1, 2**31-1)
+    for name, value in (("temperature", temperature), ("top_p", top_p), ("epsilon", epsilon)):
+        if value is not None:
+            if type(value) not in (int, float) or not math.isfinite(c.c_float(value).value):
+                raise ValueError(f"Expected a finite number for {name}")
+            setattr(opt, name, value)
+    if trace_path is not None:
+        opt.trace_path = _encode(os.fspath(trace_path))
+    return opt
+
+
+class Session:
+    """One reusable decoder. Fork idle sessions for independent callers."""
+
+    def __init__(self, model, *, library=None, preload=False):
+        lib = native.load(library)
+        opener = lib.fd3_open_preloaded if preload else lib.fd3_open
+        self._attach(lib, opener(_encode(os.fspath(model))), None)
+
+    def _attach(self, lib, handle, placement):
+        if not handle:
+            raise native.error(lib)
+        self._release = weakref.finalize(self, lib.fd3_close, handle)
+        self._lib = lib
+        self._handle = handle
+        self._lock = threading.Lock()
+        self.placement = placement
+
+    def __enter__(self):
+        if not self._release.alive:
+            raise native.Error("Session is closed")
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @contextmanager
+    def _operation(self):
+        # A callback can re-enter Python while fd3_speak owns the handle.
+        # Failing immediately avoids a self-deadlock or closing a live decoder.
+        if not self._lock.acquire(blocking=False):
+            raise native.Error("Session is busy")
+        try:
+            if not self._release.alive:
+                raise native.Error("Session is closed")
+            yield self._handle
+        finally:
+            self._lock.release()
+
+    def close(self):
+        if not self._lock.acquire(blocking=False):
+            raise native.Error("Session is busy")
+        try:
+            self._release()
+        finally:
+            self._lock.release()
+
+    def prompt_rows(self, text: str) -> int:
+        with self._operation() as handle:
+            n = self._lib.fd3_prompt_rows(handle, _encode(text))
+            if not n:
+                raise native.error(self._lib)
+            return n
+
+    def cuda(self, *, positions: int, sessions: int = 1, vram_mib: int = 0,
+             compact_tower: bool = False) -> Placement:
+        """Reserve positions for the prompt and generation combined."""
+        if type(compact_tower) is not bool:
+            raise ValueError("compact_tower must be boolean")
+        plan = native.Plan(c.sizeof(native.Plan), _int("positions", positions, 1, 12288),
+                           _int("sessions", sessions, 1), _int("vram_mib", vram_mib),
+                           int(compact_tower))
+        with self._operation() as handle:
+            if self._lib.fd3_cuda_auto(handle, c.byref(plan)):
+                raise native.error(self._lib)
+            self.placement = Placement(plan.positions, sessions, vram_mib, compact_tower,
+                                       plan.slots, plan.scheduling, plan.free_mib,
+                                       plan.estimated_mib)
+            return self.placement
+
+    def fork(self) -> Session:
+        """Share weights after a warm-up of at least two generated frames."""
+        with self._operation() as handle:
+            sibling = Session.__new__(Session)
+            sibling._attach(self._lib, self._lib.fd3_fork(handle), self.placement)
+            return sibling
+
+    def speak(self, text: str, sink: Callable[[bytes], bool | None], **settings) -> Finish:
+        """Send PCM chunks to sink on this thread. Return False from sink to cancel."""
+        if not callable(sink):
+            raise TypeError("sink must be callable")
+        data = _encode(text)
+        with self._operation() as handle:
+            opt = _options(self._lib, **settings)
+            errors = []
+
+            @native.Sink
+            def receive(samples, count, context):
+                try:
+                    return int(sink(c.string_at(samples, count * 2)) is not False)
+                except BaseException as exc:
+                    errors.append(exc)
+                    return 0
+
+            result = self._lib.fd3_speak(handle, data, c.byref(opt), receive, None)
+            if errors:
+                raise errors[0]
+            if result < 0:
+                raise native.error(self._lib)
+            return Finish(result)
+
+    def stream(self, text: str, **settings):
+        """Use 'with session.stream(text) as chunks' to pull bounded PCM audio."""
+        from .stream import stream
+        return stream(self, text, settings)
