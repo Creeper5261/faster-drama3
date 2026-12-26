@@ -49,8 +49,10 @@ FD3_API fd3_model* fd3_open(const char* path);
 /* Eager host memory load, requires a known available RAM budget. */
 FD3_API fd3_model* fd3_open_preloaded(const char* path);
 /* Create a sibling with independent stream state over the same model.
-   For CUDA, first complete a warm-up request with 40 CPU layers. While
-   shared, prompt rows + max_frames cannot exceed that context capacity.
+   CUDA requires 40 CPU layers and a warm-up. For a calibrated pool let
+   the decoder feed back a generated frame (at least two PCM frames).
+   A shorter attempt may be retried. While shared, prompt rows plus
+   max_frames cannot exceed the warmed context capacity.
    Siblings may run concurrently and may be closed in either order. Each
    handle admits one operation at a time. Close only an idle handle.
    Keep the same CUDA device current on all participating threads. */

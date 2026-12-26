@@ -60,6 +60,14 @@ int main(int argc, char** argv) try {
                FD3_SHORT_PACKETS|FD3_PACED_PACKETS|FD3_ADAPTIVE_SLOTS;
     require(fd3_cuda_ex(a.get(),40,2,0,1,flags)==FD3_OK,"configure");
     require(!fd3_fork(a.get()),"fork before warmup");
+    fd3_options single{};
+    fd3_defaults(&single,sizeof single);
+    single.max_frames=1;
+    Buffer brief{a.get()};
+    brief.data.reserve(2048);
+    require(fd3_speak(a.get(),"We stopped for a moment.",&single,&Buffer::sink,&brief)==FD3_LIMIT &&
+            brief.data.size()==2048,"one-frame request");
+    require(!fd3_fork(a.get()) && *fd3_error(),"no feedback before second frame");
     request(a.get(),0);
     Model b(fd3_fork(a.get()),fd3_close);
     require(bool(b),"fork");

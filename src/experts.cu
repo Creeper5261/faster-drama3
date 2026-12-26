@@ -412,7 +412,7 @@ Experts::Experts(Experts& source, ShareWeights tag) {
     if (src.cpu!=40 || FD3_HOST_Q3_PERCENT)
         throw std::invalid_argument("shared sessions require a static Q4_K bank");
     src.freeze();
-    if (src.hot && !src.frozen) throw std::logic_error("warm up before sharing experts");
+    if (src.hot && !src.frozen) throw std::logic_error("warm up with at least two audio frames before sharing experts");
     impl_=std::make_unique<Impl>(src,tag);
 }
 Experts::~Experts() = default;
