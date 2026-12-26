@@ -90,6 +90,31 @@ int main(int argc, char** argv) try {
     auto cold=request(c.get(),0);
     Model d(fd3_fork(c.get()),fd3_close);
     require(d && request(d.get(),0)==cold,"shared model without hot experts");
+    c.reset();
+    d.reset();
+    Model automatic(fd3_open(path),fd3_close);
+    require(bool(automatic),"reopen");
+    auto rows=fd3_prompt_rows(automatic.get(),"One more test.");
+    require(rows>16 && rows<104 && !fd3_prompt_rows(automatic.get(),nullptr),"prompt sizing");
+    fd3_cuda_plan plan{};
+    plan.size=sizeof(plan);
+    plan.positions=rows+24;
+    plan.sessions=2;
+    plan.vram_mib=1;
+    plan.tower=FD3_COMPACT_TOWER;
+    require(fd3_cuda_auto(automatic.get(),&plan)==FD3_ERROR && *fd3_error(),"reject tiny budget");
+    plan.vram_mib=4096;
+    require(fd3_cuda_auto(automatic.get(),&plan)==FD3_OK && plan.positions==128 &&
+            plan.estimated_mib<=plan.vram_mib && plan.tower==FD3_COMPACT_TOWER &&
+            plan.scheduling & FD3_PACED_PACKETS,"fit two sessions");
+    Buffer rejected_audio{automatic.get()};
+    require(fd3_speak(automatic.get(),"Test",&oversized,&Buffer::sink,&rejected_audio)==FD3_ERROR &&
+            rejected_audio.data.empty(),
+            "enforce context before sharing");
+    request(automatic.get(),0);
+    Model peer(fd3_fork(automatic.get()),fd3_close);
+    require(peer && !fd3_fork(peer.get()) && *fd3_error(),"enforce planned count");
+    require(request(automatic.get(),1)==request(peer.get(),1),"planned shared replay");
     std::puts("Independent PCM replay passed");
     return 0;
 } catch (const std::exception&) { return 1; }

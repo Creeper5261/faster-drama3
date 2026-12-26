@@ -113,6 +113,31 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("CUDA configuration failed"); }
 
+uint32_t fd3_prompt_rows(const fd3_model* model, const char* text) try {
+    if (!model) throw std::invalid_argument("missing session");
+    Operation use(*model);
+    auto rows=model->resources->tokenizer.prompt(text).size();
+    error_text[0]=0;
+    return static_cast<uint32_t>(rows);
+} catch(const std::exception& e) { failed(e.what()); return 0; }
+  catch(...) { failed("tokenization failed"); return 0; }
+
+int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) try {
+    if (!model || !plan || plan->size!=sizeof(*plan) || plan->tower>1 ||
+        !plan->positions || plan->positions>12288 || !plan->sessions)
+        return failed("invalid automatic CUDA plan");
+#ifdef FD3_CUDA
+    Operation use(*model);
+    if (model->hybrid) return failed("automatic placement requires a fresh session");
+    model->hybrid=fd3::Hybrid::automatic(model->resources->weights,*plan);
+    error_text[0]=0;
+    return FD3_OK;
+#else
+    return failed("built without FD3_CUDA");
+#endif
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("automatic CUDA placement failed"); }
+
 int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
               fd3_sink sink, void* context) try {
     error_text[0] = 0;

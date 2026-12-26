@@ -50,6 +50,8 @@ int main(int argc, char** argv) {
         fd3_defaults(&opt, 1) != FD3_ERROR || !strlen(fd3_error()) ||
         fd3_defaults(&opt, sizeof opt) != FD3_OK || opt.top_k != 30 ||
         fd3_fork(NULL) || !strlen(fd3_error()) ||
+        fd3_prompt_rows(NULL, "a") || !strlen(fd3_error()) ||
+        fd3_cuda_auto(NULL, NULL) != FD3_ERROR || !strlen(fd3_error()) ||
         fd3_open(NULL) || !strlen(fd3_error()) ||
         fd3_open_preloaded(NULL) || !strlen(fd3_error()) ||
         fd3_cuda_ex(NULL,40,0,0,1,0)!=FD3_ERROR ||

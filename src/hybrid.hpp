@@ -1,5 +1,6 @@
 #pragma once
 #include "session.hpp"
+#include "../include/fd3.h"
 #include <mutex>
 namespace fd3 {
 // One bounded stream per model handle. CPU-only builds keep the same public ABI.
@@ -7,7 +8,8 @@ struct Hybrid {
     struct State;
     std::unique_ptr<State> state;
     int cpu, slots;
-    size_t mib;
+    size_t mib, fixed_context=0, session_limit=0;
+    static std::unique_ptr<Hybrid> automatic(const Model&, fd3_cuda_plan&);
     bool compact;
     uint32_t flags;
     bool invalid=false;

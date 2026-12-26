@@ -210,6 +210,17 @@ Finish generate(const Model& m, const Request& r, const Sink& sink, std::ostream
 #ifdef FD3_CUDA
 namespace {
 constexpr size_t unit=1u<<20, margin=384*unit;
+size_t rounded(size_t n) { return (n+127)/128*128; }
+size_t fixed_bytes(const Model& model,size_t n,bool compact) {
+    // Include context and allocator overhead once per physical model.
+    return 128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
+           CudaDac::budget(model,n);
+}
+size_t session_bytes(size_t n) {
+    // 30 recurrent matrices, DAC history and workspace, graph headroom,
+    // 10 Backbone and 13 Tower attention caches with 1024 floats per row.
+    return 224*unit+n*23*1024*sizeof(float);
+}
 size_t headroom(size_t& available) {
     size_t total;
     auto status=cudaMemGetInfo(&available,&total);
@@ -246,15 +257,41 @@ Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) 
         (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
+std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan) {
+    size_t free;
+    auto limit=headroom(free);
+    if (plan.vram_mib) limit=std::min(limit,size_t(plan.vram_mib)*unit);
+    const bool compact=plan.tower==FD3_COMPACT_TOWER;
+    auto n=rounded(plan.positions);
+    auto fixed=fixed_bytes(model,n,compact);
+    auto first=Experts::budget(model,40,1);
+    auto pool=fit_pool(limit,plan.sessions,fixed,session_bytes(n),first,
+                       Experts::budget(model,40,2)-first);
+    if (!pool) throw std::runtime_error("CUDA budget cannot fit requested tower, context and sessions");
+    uint32_t flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|FD3_SHORT_PACKETS;
+    if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS|FD3_L2_PREFETCH;
+    if (plan.sessions>1) flags|=FD3_PACED_PACKETS;
+    auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
+    engine->fixed_context=n;
+    engine->session_limit=plan.sessions;
+    plan.positions=uint32_t(n);
+    plan.slots=pool->slots;
+    plan.scheduling=flags;
+    plan.free_mib=uint32_t(free/unit);
+    plan.estimated_mib=uint32_t((pool->total+unit-1)/unit);
+    return engine;
+}
+
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
-    : cpu(source.cpu), slots(source.slots), mib(source.mib), compact(source.compact), flags(source.flags) {
+    : cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
+      session_limit(source.session_limit), compact(source.compact), flags(source.flags) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
     auto& src=*source.state;
     std::lock_guard guard(*src.group);
-    // 30 recurrent matrices, DAC history, workspace, graph headroom and
-    // 10 Backbone + 13 Tower attention caches with 1,024 floats per position.
-    const size_t extra=224*unit+src.capacity*23*1024*sizeof(float);
+    if (session_limit && size_t(src.group.use_count())>=session_limit)
+        throw std::length_error("CUDA session limit reached");
+    const size_t extra=session_bytes(src.capacity);
     size_t available;
     if (extra>headroom(available) || (mib && src.reservation+src.group.use_count()*extra>mib*unit))
         throw std::runtime_error("insufficient CUDA budget for another session");
@@ -265,18 +302,18 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
     validate(r);
     if (invalid) throw std::runtime_error("recreate the failed shared CUDA session");
     size_t n=r.prompt.size()+r.max_frames;
+    if (fixed_context && n>fixed_context)
+        throw std::length_error("prompt and frame limit exceed the planned CUDA context");
+    n=std::max(n,fixed_context);
     if (!state || state->capacity<n) {
         if (state && state->group.use_count()>1)
             throw std::length_error("request exceeds shared CUDA context, increase warmup capacity");
         state.reset();
-        n=(n+127)/128*128;
+        n=rounded(n);
         size_t available,total;
         size_t limit=headroom(available);
         if(mib) limit=std::min(limit,mib*unit);
-        // Allow for the context and driver allocations that are invisible
-        // to the tensor budget. Account for these once per physical model.
-        size_t fixed=128*unit+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
-                     CudaDac::budget(model,n);
+        size_t fixed=fixed_bytes(model,n,compact);
         size_t bank=Experts::budget(model,cpu,slots);
         if(fixed+bank>limit)
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+

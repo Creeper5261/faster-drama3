@@ -76,6 +76,31 @@ enum { FD3_CACHE_PREFIX=1, FD3_BATCH_PREFILL=2, FD3_PIPELINE=4, FD3_ASYNC_DAC=8,
        FD3_PACED_PACKETS=128 };
 FD3_API int fd3_cuda_ex(fd3_model*, uint32_t cpu_layers, uint32_t slots,
                        uint32_t mib, uint32_t compact_tower, uint32_t scheduling);
+/* Get the exact number of chat and text rows for a UTF-8 utterance.
+   Returns zero on error. The count excludes generated frames. */
+FD3_API uint32_t fd3_prompt_rows(const fd3_model*, const char* text);
+
+/* Zero-initialize, set size to sizeof(fd3_cuda_plan), specify the maximum
+   combined prompt rows and generated frames per session, maximum live
+   session count and tower format. A zero budget uses the current free device
+   memory minus a safety margin. The last four fields are outputs. */
+typedef struct fd3_cuda_plan {
+    uint32_t size;
+    uint32_t positions; /* rounded up to a multiple of 128 on success */
+    uint32_t sessions;
+    uint32_t vram_mib;
+    uint32_t tower;
+    uint32_t slots;
+    uint32_t scheduling;
+    uint32_t free_mib;
+    uint32_t estimated_mib;
+} fd3_cuda_plan;
+
+/* Configure a fresh handle for a frozen expert pool. Precision never
+   changes automatically. Warm up once before forking. An engine with
+   a fixed plan rejects requests exceeding its configured context. */
+FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
+
 /* One call per utterance. Use the same handle for consecutive calls.
    The caller owns options and context and must keep the handle alive. */
 FD3_API int fd3_speak(const fd3_model* model, const char* text,
