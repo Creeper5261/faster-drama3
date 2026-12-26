@@ -30,6 +30,7 @@ class Placement:
     scheduling: int
     free_mib: int
     estimated_mib: int
+    device: str = "cuda"
 
 
 def _int(name, n, low=0, high=2**32-1):

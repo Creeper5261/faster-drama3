@@ -10,7 +10,7 @@ from threading import Condition, Thread
 from time import monotonic, perf_counter
 
 from ._native import Error
-from .session import Session, _int
+from .session import Placement, Session, _int
 from .voices import Voices, voice_id
 
 
@@ -315,6 +315,24 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
         pool = Pool(create(), max_queue)
         try:
             pool._manage(host, create, idle_s)
+            yield pool
+        finally:
+            pool.close()
+
+
+@contextmanager
+def cpu_pool(model, *, positions, sessions=1, max_queue=0, library=None, preload=False):
+    """Reference CPU execution, with shared weights and per-request voice bindings."""
+    _int("positions", positions, 1, 12288)
+    _int("sessions", sessions, 1, 64)
+    _int("max_queue", max_queue)
+    with ExitStack() as stack:
+        first = stack.enter_context(Session(model, library=library, preload=preload))
+        first.placement = Placement(positions, sessions, 0, False, 0, 0, 0, 0, "cpu")
+        lanes = [first] + [stack.enter_context(first.fork()) for _ in range(sessions-1)]
+        pool = Pool(lanes, max_queue)
+        stack.pop_all()
+        try:
             yield pool
         finally:
             pool.close()

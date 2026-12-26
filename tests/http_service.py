@@ -22,7 +22,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Busy, Error, Finish, Placement, Pool
-from faster_drama3.server import Server, _parser
+from faster_drama3.server import Server, _open_pool, _parser
 
 
 SPEECH = "/v1/audio/speech"
@@ -176,9 +176,16 @@ class Protocol(unittest.TestCase):
     def test_cli(self):
         args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])
         self.assertEqual((args.model, args.vram_mib, args.cache_mib, args.voices_dir),
-                         ("model", 4096, 512, "voices"))
+                         ("model", 4096, None, "voices"))
         args = _parser().parse_args(["--model", "model", "--vram-mib", "6144"])
         self.assertEqual(args.vram_mib, 6144)
+        for options in (["--idle-seconds", "0"], ["--vram", "4G"],
+                        ["--cache-mib", "0"], ["--compact-tower"]):
+            cpu = _parser().parse_args(["-m", "model", "--device", "cpu", *options])
+            with self.assertRaises(ValueError):
+                _open_pool(vars(cpu))
+        idle = _parser().parse_args(["-m", "model", "--idle-seconds", "0"])
+        self.assertEqual((idle.device, idle.idle_s), ("cuda", 0))
 
     def test_discovery_and_loopback(self):
         status, _, state = self.call("GET", "/health")

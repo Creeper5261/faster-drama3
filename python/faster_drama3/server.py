@@ -17,7 +17,7 @@ from . import Finish
 from ._audio import Audio, CodecUnavailable
 from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, parse_json, registration,
                         speech, voice_name)
-from .pool import Busy, cuda_pool
+from .pool import Busy, cpu_pool, cuda_pool
 
 
 _VOICES = "/v1/audio/voices"
@@ -281,13 +281,16 @@ def _parser():
     parser = argparse.ArgumentParser(prog="fd3-server", description=__doc__)
     parser.add_argument("-m", "--model", required=True)
     parser.add_argument("--library")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--idle-seconds", dest="idle_s", type=float,
+                        help="Release CUDA after this many idle seconds. Zero releases after use")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--positions", type=int, default=384)
     parser.add_argument("--sessions", type=int, default=1)
     parser.add_argument("--max-queue", type=int, default=2)
     parser.add_argument("--vram-mib", "--vram", type=_vram, default=0,
                         help="Device budget in MiB, or use a G suffix for GiB")
-    parser.add_argument("--cache-mib", type=int, default=512)
+    parser.add_argument("--cache-mib", type=int, help="CUDA reference state budget in host MiB (default 512)")
     parser.add_argument("--voices-dir", help="Directory with paired .wav and .txt files")
     parser.add_argument("--exit-on-stdin-eof", action="store_true",
                         help="Stop accepting requests when the parent closes stdin")
@@ -295,6 +298,18 @@ def _parser():
     parser.add_argument("--preload", action="store_true")
     parser.add_argument("--warmup", help="Use this text for expert calibration")
     return parser
+
+
+def _open_pool(args):
+    if args.pop("device") == "cpu":
+        if args.pop("vram_mib") or args.pop("compact_tower") or any(
+                args.pop(name) is not None for name in ("idle_s", "cache_mib", "warmup")):
+            raise ValueError("CUDA options cannot be used with --device cpu")
+        return cpu_pool(**args)
+    for name in ("warmup", "cache_mib"):
+        if args[name] is None:
+            del args[name]
+    return cuda_pool(**args)
 
 
 def _run(args):
@@ -307,9 +322,7 @@ def _run(args):
         if sys.stdin is None:
             raise ValueError("Expected an open stdin pipe")
         owner = sys.stdin.fileno()
-    if args["warmup"] is None:
-        del args["warmup"]
-    with cuda_pool(**args) as pool, Server(pool, port) as server:
+    with _open_pool(args) as pool, Server(pool, port) as server:
         if voices:
             pool.load_voices(voices)
         if owner is not None:
