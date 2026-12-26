@@ -1,3 +1,6 @@
+#ifdef FD3_ROUTE_LAB
+#include "lab.hpp"
+#endif
 #include "numeric_trace.hpp"
 #include "cuda_backbone.hpp"
 #include "cuda_common.cuh"
@@ -474,7 +477,12 @@ struct CudaBackbone::Impl {
         int ids[chunk*8];
         float prob[chunk*8];
         try {
-            for(int k=0;k<count;++k) route_top8(h.logits+k*256,ids+k*8,prob+k*8);
+            for(int k=0;k<count;++k) {
+                route_top8(h.logits+k*256,ids+k*8,prob+k*8);
+#ifdef FD3_ROUTE_LAB
+                lab::route(position+k,i,h.logits+k*256,ids+k*8,prob+k*8,trace);
+#endif
+            }
         } catch(...) {
             if(early) cudaStreamSynchronize(io.stream);
             throw;

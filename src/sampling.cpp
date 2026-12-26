@@ -1,3 +1,6 @@
+#ifdef FD3_ROUTE_LAB
+#include "lab.hpp"
+#endif
 #include "sampling.hpp"
 #include "decision_trace.hpp"
 #include <ostream>
@@ -107,13 +110,20 @@ int Sampler::semantic(const Vec& logits) {
     bool repeated = (first != 0 || s.mode != Mode::standard) &&
         std::find(recent_.begin(), recent_.end(), first) != recent_.end();
     int chosen = repeated ? retry : first;
+#ifdef FD3_ROUTE_LAB
+    chosen = lab::feedback(true, chosen);
+#endif
     observe(chosen);
     return chosen;
 }
 
 int Sampler::residual(const Vec& logits) {
     const auto& s = options_;
-    return draw(logits, s.temperature, s.top_k, s.top_p, 0,
+    int choice = draw(logits, s.temperature, s.top_k, s.top_p, 0,
                 s.mode == Mode::standard ? logits.size() : 1024);
+#ifdef FD3_ROUTE_LAB
+    choice = lab::feedback(false, choice);
+#endif
+    return choice;
 }
 }
