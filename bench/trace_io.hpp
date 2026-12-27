@@ -48,6 +48,18 @@ struct Input {
         }
         if (in>>tag) throw std::invalid_argument("trailing data");
     }
+    void write_prefix(std::ostream& out) const {
+        if (!request.prefix_rows) return;
+        const auto& audio=request.audio;
+        auto count=std::count_if(audio.begin(),audio.end(),[](const auto& row){return row[0]>=0;});
+        out<<"prefix "<<request.prefix_rows<<' '<<count<<'\n';
+        for (size_t i=0;i<audio.size();++i) {
+            if (audio[i][0]<0) continue;
+            out<<"ref "<<i;
+            for (int id:audio[i]) out<<' '<<id;
+            out<<'\n';
+        }
+    }
 };
 
 inline std::ofstream output(const fs::path& file) {

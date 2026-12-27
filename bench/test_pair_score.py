@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pair_score import committed, fixed, verify_attempts, verify_windows
+from pair_score import committed, fixed, inspect, verify_attempts, verify_windows
 
 
 class PairTest(unittest.TestCase):
@@ -61,6 +61,17 @@ class PairTest(unittest.TestCase):
                 path.write_text(prefix + bad)
                 with self.assertRaises(ValueError):
                     fixed(path, request=True)
+
+    def test_recorded_reference_includes_residuals(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"frames.fixed"
+            path.write_text("17 320 7 248100 248046 198 248045 846 198 100 1 " + "2 "*10 +
+                            "prefix 6 1 ref 0 " + "1 "*10)
+            refs = {}
+            self.assertEqual(fixed(path, conditioning=refs)[3], [(2,)*10])
+            self.assertEqual(refs, {0: (1,)*10})
+            with self.assertRaisesRegex(ValueError, "archived reference"):
+                inspect(path.parent, 0, -1, 0, False, expected_refs={0: (1,)*9 + (3,)})
 
     def test_forged_results(self):
         for bad in (self.events[:2], self.events + self.events[-1:],

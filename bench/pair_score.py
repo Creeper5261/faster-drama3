@@ -13,7 +13,7 @@ from stream_metrics import measure, rollup
 def fixed(path, *, request=False, conditioning=None):
     fields = path.read_text().split()
     trailer = []
-    if request and "prefix" in fields:
+    if "prefix" in fields:
         i = fields.index("prefix")
         fields, trailer = fields[:i], fields[i:]
     data = list(map(int, fields))
@@ -118,8 +118,12 @@ def committed(path, miss_positions, end):
     yield "finish "+end
 
 
-def inspect(path, prompt_id, rate, phase, diagnostics, depth=1):
-    seed, limit, prompt, frames = fixed(path/"frames.fixed")
+def inspect(path, prompt_id, rate, phase, diagnostics, depth=1, *, expected_refs=None):
+    recorded_refs = {}
+    seed, limit, prompt, frames = fixed(path/"frames.fixed", conditioning=recorded_refs)
+    # Older recordings stored reference rows only in the original request and diagnostic trace.
+    if recorded_refs and expected_refs is not None and recorded_refs != expected_refs:
+        raise ValueError("archived reference differs from input")
     lines = (path/"events.tsv").read_text().splitlines()
     tag, slots, actual_rate, offset, finish, wall = lines[0].split()
     if (tag != "run" or int(actual_rate) != rate or int(offset) != phase or
@@ -152,7 +156,8 @@ def inspect(path, prompt_id, rate, phase, diagnostics, depth=1):
         if trace["frames"] != frames or trace["settings"][0] != list(map(str, prompt)):
             raise ValueError("codes or prompt differ from trace")
     return dict(name=path.name, question=prompt_id, slots=int(slots), rate=rate, end=end,
-                depth=depth, attempts=len(attempts), hits=sum(w[2] for w in windows),
+                archived_refs=len(recorded_refs), depth=depth, attempts=len(attempts),
+                hits=sum(w[2] for w in windows),
                 windows=len(windows), rejected_rows=len(misses),
                 prefixes=Counter(w[2] for w in windows), **timings,
                 pcm_sha256=hashlib.sha256(pcm).hexdigest()), (seed, limit, prompt, frames, pcm), trace
@@ -180,7 +185,8 @@ def score(root, inputs, rates, rounds):
                 if path.name in expected:
                     raise ValueError("duplicate policy")
                 expected.add(path.name)
-                sample, data, trace = inspect(path, i, rate, (r+i) % 4, rounds == 0, depth)
+                sample, data, trace = inspect(path, i, rate, (r+i) % 4, rounds == 0, depth,
+                                              expected_refs=refs)
                 if data[:3] != truth[:3] or (truth[-1] and data[3] != truth[-1]):
                     raise ValueError(f"{path.name} differs from input trajectory")
                 if baseline is None:

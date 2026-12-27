@@ -1,7 +1,8 @@
 // Replay a serial diagnostic captured by fd3-pair-lab (rounds=0, rate=-1).
 // Each draft file contains one pair of float32 logit vectors (4097,4096)
 // per transition. Row t must be produced from frames 0..t, to propose t+1.
-#include "sampling.hpp"
+#include "../trace_io.hpp"
+#include "prompt_audio.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -25,22 +26,16 @@ struct Heads {
 int main(int argc,char** argv) try {
     if (argc<2) throw std::invalid_argument("expected SERIAL_DIR [DRAFT.f32...]");
     fs::path root=argv[1];
-    std::ifstream codes(root/"frames.fixed"), teacher(root/"teacher.f32",std::ios::binary);
+    const bench::Input input((root/"frames.fixed").string().c_str(),true);
+    std::ifstream teacher(root/"teacher.f32",std::ios::binary);
     std::vector<std::ifstream> drafts;
     for (int i=2;i<argc;++i) drafts.emplace_back(argv[i],std::ios::binary);
-    uint32_t seed;
-    int limit, length, count;
-    if (!(codes>>seed>>limit>>length) || length<1 || length>8192 || limit<1 || limit>4096)
-        throw std::invalid_argument("invalid serial metadata");
-    Sampler random(seed,{});
-    for (int i=0,id;i<length;++i) {
-        if (!(codes>>id) || id<0 || id>=252288) throw std::invalid_argument("prompt");
-        random.observe(id==248046 ? 0 : -1);
-    }
-    if (!(codes>>count) || count<2 || count>limit) throw std::invalid_argument("frame count");
+    Sampler random(input.request.seed,{});
+    for (int id:input.request.prompt) random.observe(prompt_history(id));
+    if (input.reference.size()<2) throw std::invalid_argument("frame count");
     Heads heads;
     const Vec dummy(4096,0.f);
-    for (int t=0;t<count;++t) {
+    for (size_t t=0;t<input.reference.size();++t) {
         if (t) {
             // The eight remaining residual heads each consume a fixed number of
             // draws. Neither their actual values nor their logits are needed.
@@ -56,15 +51,12 @@ int main(int argc,char** argv) try {
         teacher.seekg(2048*sizeof(float),std::ios::cur);
         heads.read(teacher);
         auto [a,b]=heads.sample(random);
-        Codes actual{};
-        for (auto& id:actual)
-            if (!(codes>>id) || id<0 || id>=4096) throw std::invalid_argument("invalid reference");
+        const auto& actual=input.reference[t];
         if (actual[0]!=a || actual[1]!=b)
             throw std::runtime_error("sampler diverged at frame "+std::to_string(t));
         if (t) std::cout<<'\n';
     }
-    std::string extra;
-    if (codes>>extra || teacher.peek()!=EOF) throw std::invalid_argument("trailing reference");
+    if (teacher.peek()!=EOF) throw std::invalid_argument("trailing reference");
     for (auto& in:drafts)
         if (in.peek()!=EOF) throw std::invalid_argument("trailing predictions");
     return 0;

@@ -62,6 +62,7 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
         for(int c:f) codes<<c<<' ';
         codes<<'\n';
     }
+    item.write_prefix(codes);
     codes.close();
     auto data=output(dest/"audio.pcm");
     data.write(reinterpret_cast<const char*>(pcm.data()),std::streamsize(pcm.size()*sizeof(int16_t)));
