@@ -126,28 +126,62 @@ __global__ void attend(const float* qkv, const float* kv, float* y, int pos) {
     }
 }
 
+__device__ float snake_value(float v, float a) {
+    float s=sinf(a*v);
+    return v+s*s/(a+1e-9f);
+}
 __global__ void snake(const float* x, float* y, const half* alpha, int channels) {
     int i=blockIdx.x*blockDim.x + threadIdx.x;
-    float a=alpha[i%channels], v=x[i], s=sinf(a*v);
-    y[i]=v+s*s/(a+1e-9f);
+    y[i]=snake_value(x[i],float(alpha[i%channels]));
+}
+
+// One dilation phase per tile. Compute Snake once per source sample in the
+// tile (plus a six-row halo), rounding at the same point as im2col.
+constexpr int tile_rows=32;
+__global__ void pack_residual(const float* x, const float* history, half* packed, const half* alpha,
+                              int n, int channels, int d, int cursor) {
+    __shared__ half slab[(tile_rows+6)*32];
+    int c0=blockIdx.x*32;
+    int t0=blockIdx.y*tile_rows*d+blockIdx.z;
+    if (t0>=n) return;
+    for (int i=threadIdx.x;i<(tile_rows+6)*32;i+=blockDim.x) {
+        int c=c0+i%32;
+        int t=t0+(i/32-6)*d;
+        if (t>=n) continue;
+        float v=t<0 ? history[((cursor+t+6*d)%(6*d))*channels+c]
+                    : snake_value(x[t*channels+c],float(alpha[c]));
+        slab[i]=__float2half(v);
+    }
+    __syncthreads();
+    constexpr int row=32*7;
+    for (int i=threadIdx.x;i<tile_rows*row;i+=blockDim.x) {
+        int t=t0+i/row*d;
+        if (t<n) packed[(t*channels+c0)*7+i%row]=slab[(i/row+i%7)*32+i%row/7];
+    }
+}
+__global__ void pack_pointwise(const float* x, half* packed, const half* alpha, const half* bias, int channels) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    int c=i%channels;
+    packed[i]=__float2half(snake_value(x[i]+float(bias[c]),float(alpha[c])));
 }
 
 // im2col in GGUF's [input channel, kernel tap] order. For a transposed
 // convolution, each output phase is packed once as a separate output row.
 __global__ void columns(const float* x, const float* history, half* packed,
-                        int count, int channels, int taps, int dilation, int cursor, bool transposed) {
+                        int count, int channels, int taps, int cursor, bool transposed) {
     int i=blockIdx.x*blockDim.x + threadIdx.x;
     if (i>=count) return;
-    int row=i/taps, k=i%taps, past=(taps-1)*dilation;
-    int t=row/channels - (transposed ? k : taps-1-k)*dilation;
+    int row=i/taps, k=i%taps, past=taps-1;
+    int t=row/channels - (transposed ? k : taps-1-k);
     int c=row%channels;
     packed[i]=t<0 ? history[((cursor+t+past)%past)*channels+c] : x[t*channels+c];
 }
-__global__ void remember(const float* x, float* history, int n, int channels, int past, int cursor) {
+__global__ void remember(const float* x, float* history, int n, int channels, int past, int cursor, const half* alpha) {
     int i=blockIdx.x*blockDim.x + threadIdx.x;
     if (i>=min(n,past)*channels) return;
     int t=max(0,n-past)+i/channels;
-    history[((cursor+t)%past)*channels+i%channels]=x[t*channels+i%channels];
+    float v=x[t*channels+i%channels];
+    history[((cursor+t)%past)*channels+i%channels]=alpha ? snake_value(v,float(alpha[i%channels])) : v;
 }
 __global__ void depthwise(const float* x, float* y, const float* history, int cursor,
                           const half* w, const half* b) {
@@ -266,22 +300,37 @@ struct CudaDac::Impl {
         if (size) check(cudaMemsetAsync(h.data.get(),0,sizeof(float)*size,stream));
         return tails.emplace(p,std::move(h)).first->second;
     }
-    void retain(Tail& h, const float* x, int n, int channels) {
+    void retain(Tail& h, const float* x, int n, int channels, const half* alpha=nullptr) {
         int past=h.size/channels;
         if (!past) return;
-        remember<<<(std::min(n,past)*channels+255)/256,256,0,stream>>>(x,h.data.get(),n,channels,past,h.cursor);
+        remember<<<(std::min(n,past)*channels+255)/256,256,0,stream>>>(x,h.data.get(),n,channels,past,h.cursor,alpha);
         h.cursor=(h.cursor+n)%past;
     }
 
     void conv(const string& p, const float* x, float* y, int n, int in, int out,
-              int taps, int stride=1, int dilation=1, const float* skip=nullptr) {
+              int taps, int stride=1) {
         int count=n*in*taps;
-        Tail& h=history(p,in*(taps-1)*dilation);
-        columns<<<(count+255)/256,256,0,stream>>>(x,h.data.get(),packed.get(),count,in,taps,dilation,h.cursor,stride>1);
+        Tail& h=history(p,in*(taps-1));
+        columns<<<(count+255)/256,256,0,stream>>>(x,h.data.get(),packed.get(),count,in,taps,h.cursor,stride>1);
         retain(h,x,n,in);
         auto w=weight(p+".conv.weight",in*taps*out*stride,stride,out,taps);
         project(w,y,n,in*taps,out*stride);
-        finish<<<n*stride*out/256,256,0,stream>>>(y,weight(p+".conv.bias",out),out,skip);
+        finish<<<n*stride*out/256,256,0,stream>>>(y,weight(p+".conv.bias",out),out,nullptr);
+    }
+
+    void residual_block(const string& q, const float* x, float* y, float* z, int n, int channels, int d) {
+        string first=q+"1", second=q+"3";
+        auto alpha=weight(q+"0.alpha",channels);
+        Tail& h=history(first,channels*6*d);
+        // All four residual stages (768, 384, 192, 96 channels) have full tiles.
+        dim3 grid(channels/32,(n+tile_rows*d-1)/(tile_rows*d),d);
+        pack_residual<<<grid,256,0,stream>>>(x,h.data.get(),packed.get(),alpha,n,channels,d,h.cursor);
+        retain(h,x,n,channels,alpha);
+        project(weight(first+".conv.weight",channels*channels*7),z,n,channels*7,channels);
+        pack_pointwise<<<n*channels/256,256,0,stream>>>(
+            z,packed.get(),weight(q+"2.alpha",channels),weight(first+".conv.bias",channels),channels);
+        project(weight(second+".conv.weight",channels*channels),y,n,channels,channels);
+        finish<<<n*channels/256,256,0,stream>>>(y,weight(second+".conv.bias",channels),channels,x);
     }
 
     void upsample(const string& p, int n) {
@@ -328,10 +377,7 @@ struct CudaDac::Impl {
             int block=1;
             for (int d : {1,3,9}) {
                 string q=p+to_string(++block)+".block.";
-                snake<<<n*channels/256,256,0,stream>>>(x,y,weight(q+"0.alpha",channels),channels);
-                conv(q+"1",y,z,n,channels,channels,7,1,d);
-                snake<<<n*channels/256,256,0,stream>>>(z,z,weight(q+"2.alpha",channels),channels);
-                conv(q+"3",z,y,n,channels,channels,1,1,1,x);
+                residual_block(q,x,y,z,n,channels,d);
                 std::swap(x,y);
             }
         }
