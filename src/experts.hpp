@@ -11,6 +11,7 @@ class ExpertTeam;
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
 public:
+    static constexpr size_t max_prompt_pairs = 32*8;
     Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
@@ -51,9 +52,16 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     static std::unique_ptr<unsigned char[]> prepare(const unsigned char* const*);
-    static void host_batch(ExpertTeam&, const unsigned char* const* weights, int count, const float* inputs,
-                           const int* ids, const float* probs, float* residuals,
-                           float* partial=nullptr, const int* slots=nullptr);
+    // One scratch area per executor. With a slot map, only the missing
+    // ranks of the returned array are valid, until the next batch.
+    struct HostBatch {
+        struct Buffers;
+        std::unique_ptr<Buffers> buffers;
+        HostBatch();
+        ~HostBatch();
+        const float* run(ExpertTeam&, const unsigned char* const* weights, int count, const float* inputs,
+                         const int* ids, const float* probs, float* residuals, const int* slots=nullptr);
+    };
     static void merge(const std::array<const float*,8>& rows,const float* probs,float* residual);
     static void host_split(ExpertTeam&, const unsigned char* const* weights, const float* input, const int* ids,
                            unsigned mask, float* outputs);

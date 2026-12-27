@@ -167,33 +167,40 @@ void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,c
     run<false>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
 }
 
+struct Experts::HostBatch::Buffers {
+    Block<use_int8> x[3*max_prompt_pairs];
+    float mid[512*max_prompt_pairs];
+    float out[2048*max_prompt_pairs];
+};
+
+Experts::HostBatch::HostBatch() = default;
+Experts::HostBatch::~HostBatch() = default;
+
 // Group token/rank pairs by expert. Each weight tile stays hot across all
 // its tokens. Scatter into rank order before doing the original reduction.
-void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float* input,const int* ids,
-                         const float* probs,float* residual,float* partial,const int* slots) {
+const float* Experts::HostBatch::run(ExpertTeam& team,const Byte* const* w,int n,const float* input,
+                                     const int* ids,const float* probs,float* residual,const int* slots) {
 #ifdef FD3_ROUTE_LAB
     if (!lab::native_dot()) {
-        if (partial || slots) throw std::logic_error("FP32 diagnostics require no GPU experts");
+        if (slots) throw std::logic_error("FP32 diagnostics require no GPU experts");
         for(int i=0;i<n;++i)
             lab::expert(team,w,input+i*2048,ids+i*8,probs+i*8,residual+i*2048);
-        return;
+        return nullptr;
     }
 #endif
     const int pairs=n*8;
     std::vector<int> order(pairs), boundaries{0};
     std::iota(order.begin(),order.end(),0);
     if (slots) std::erase_if(order,[&](int i){return slots[ids[i]]>=0;});
-    if (order.empty()) return;
+    if (order.empty()) return nullptr;
     std::sort(order.begin(),order.end(),[&](int a,int b){ return ids[a]<ids[b]; });
     for (size_t i=1;i<order.size();++i)
         if (ids[order[i]]!=ids[order[i-1]]) boundaries.push_back(i);
     const int groups=int(boundaries.size());
     boundaries.push_back(int(order.size()));
-    auto x=std::make_unique_for_overwrite<Block<use_int8>[]>(pairs*3);
-    auto mid=std::make_unique_for_overwrite<float[]>(pairs*512);
-    auto owned=partial ? nullptr : std::make_unique_for_overwrite<float[]>(pairs*2048);
-    auto out=partial ? partial : owned.get();
-    auto packed=x.get()+pairs;
+    if (!buffers) buffers=std::make_unique_for_overwrite<Buffers>();
+    auto& [x,mid,out]=*buffers;
+    auto packed=x+pairs;
     auto compute=[&]<bool v>() {
         team.run(pairs,[&](int i) noexcept { pack(x[i],input+i*256); });
         team.run(groups*8,[&](int k) noexcept {
@@ -202,7 +209,7 @@ void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float
             for (int j=start;j<start+64;++j) {
                 size_t p=offset+j*8*144;
                 prompt_pairs(order.data()+a,order.data()+b,
-                    [&](int r) -> const auto* { return x.get()+(r/8)*8; },
+                    [&](int r) -> const auto* { return x+(r/8)*8; },
                     [&](const int* rows,const auto& in) {
                         auto gate=prompt_dot<v,8>(w[0]+p,in);
                         auto up=prompt_dot<v,8>(w[1]+p,in);
@@ -215,7 +222,7 @@ void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float
         });
         team.run(int(order.size()),[&](int i) noexcept {
             int r=order[i];
-            for(int j=0;j<2;++j) pack(packed[2*r+j],mid.get()+r*512+j*256);
+            for(int j=0;j<2;++j) pack(packed[2*r+j],mid+r*512+j*256);
         });
         team.run(groups*32,[&](int k) noexcept {
             int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
@@ -228,13 +235,15 @@ void Experts::host_batch(ExpertTeam& team,const Byte* const* w,int n,const float
                         for(size_t k=0;k<in.size();++k) out[rows[k]*2048+j]=y[k];
                     });
         });
-        if (!partial) team.run(n,[&](int i) noexcept {
+        if (!slots) team.run(n,[&](int i) noexcept {
             fold([&](int k){ return out+(i*8+k)*2048; },probs+i*8,residual+i*2048);
         });
     };
 #if defined(__GNUC__) && __GNUC__ >= 12
-    if (__builtin_cpu_supports("avxvnni")) return compute.template operator()<true>();
+    if (__builtin_cpu_supports("avxvnni")) compute.template operator()<true>();
+    else
 #endif
-    compute.template operator()<false>();
+        compute.template operator()<false>();
+    return out;
 }
 } // namespace fd3

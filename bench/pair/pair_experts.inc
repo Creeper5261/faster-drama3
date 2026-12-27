@@ -23,10 +23,9 @@ void Experts::add_pair(int layer,int n,const float* input,const int* ids,const f
     auto& h=*impl_;
     const auto& b=h.banks[layer];
     if (!h.frozen) throw std::logic_error("uncalibrated pair");
-    alignas(64) float outputs[4*8*2048];
     if (n<2 || n>4) throw std::logic_error("invalid expert window");
     auto t=timing ? Clock::now() : Clock::time_point{};
-    host_batch(h.team,b.weights,n,input,ids,probs,residual,outputs,b.slot);
+    auto outputs=h.host_batch.run(h.team,b.weights,n,input,ids,probs,residual,b.slot);
     if (timing) timing->host_ms+=lap(t);
     check(cudaStreamSynchronize(queue));
     if (timing) timing->join_ms+=lap(t);

@@ -169,7 +169,7 @@ struct Bank {
         std::fill_n(resident,256,-1);
     }
 };
-constexpr size_t max_pairs=32*8;
+constexpr size_t max_pairs=Experts::max_prompt_pairs;
 constexpr size_t prompt_rows=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
 constexpr size_t packed_words=sizeof(Activation)/sizeof(float);
 static_assert(sizeof(Activation)%sizeof(float)==0);
@@ -198,6 +198,7 @@ struct Experts::Impl {
     int cpu, capacity;
     bool hot, adaptive, frozen=false;
     ExpertTeam team{1};
+    HostBatch host_batch;
     HotOffsets offsets{};
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
@@ -338,7 +339,7 @@ struct Experts::Impl {
         }
         b.prompt_pairs+=n*8;
         if (!count) {
-            Experts::host_batch(team,b.weights,n,inputs,ids,probs,residual);
+            host_batch.run(team,b.weights,n,inputs,ids,probs,residual);
             if (timing) timing->host_ms+=lap(t);
             return;
         }
@@ -351,12 +352,11 @@ struct Experts::Impl {
         project(bank,routes,device_inputs,mid,device_out,work.get()+prompt_rows,n,count,nullptr,stream);
         check(cudaGetLastError());
         check(cudaMemcpyAsync(results,device_out,count*2048*sizeof(float),cudaMemcpyDeviceToHost,stream));
-        auto other=std::make_unique_for_overwrite<float[]>(n*8*2048);
         if (timing) {
             timing->hits+=count;
             timing->enqueue_ms+=lap(t);
         }
-        Experts::host_batch(team,b.weights,n,inputs,ids,probs,residual,other.get(),b.slot);
+        auto other=host_batch.run(team,b.weights,n,inputs,ids,probs,residual,b.slot);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(stream));
         if (timing) timing->join_ms+=lap(t);
@@ -365,7 +365,7 @@ struct Experts::Impl {
             std::array<const float*,8> rows;
             for (int j=0;j<8;++j) {
                 int r=i*8+j;
-                rows[j]=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other.get()+r*2048;
+                rows[j]=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other+r*2048;
             }
             Experts::merge(rows,probs+i*8,residual+i*2048);
         }
@@ -623,7 +623,7 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
     if (count && impl_->frozen && device_inputs)
         return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs,timing);
     auto t=timing ? Clock::now() : Clock::time_point{};
-    if (count) host_batch(impl_->team,impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
+    if (count) impl_->host_batch.run(impl_->team,impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
     if (timing) timing->host_ms+=lap(t);
 }
 
