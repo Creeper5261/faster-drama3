@@ -14,6 +14,7 @@ public:
     Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
+    void rank_experts(std::span<const uint32_t> counts);
     static size_t budget(const Model&, int cpu_layers, int slots);
     // Wall time visible to the dispatch thread. Device work can overlap
     // host_ms. join_ms measures only the uncovered tail of that work.

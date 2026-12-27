@@ -418,6 +418,24 @@ Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
         throw std::runtime_error("insufficient CUDA budget for another session");
     state=std::make_unique<State>(src,tag);
 }
+void Hybrid::rank_experts(std::span<const uint32_t> counts) {
+    if (state || cpu!=40 || !slots || invalid)
+        throw std::logic_error("expert profile requires a fresh CUDA plan with resident slots");
+    if (counts.size()!=40*256) throw std::invalid_argument("expected 40 x 256 expert counts");
+    uint64_t expected=0;
+    for (unsigned i=0; i<counts.size(); i+=256) {
+        uint64_t total=0;
+        uint32_t peak=0;
+        for (unsigned j=i; j<i+256; ++j) {
+            total+=counts[j];
+            peak=std::max(peak,counts[j]);
+        }
+        if (!total || total%8 || peak>total/8 || (i && total!=expected))
+            throw std::invalid_argument("inconsistent top-8 expert counts");
+        expected=total;
+    }
+    expert_profile.assign(counts.begin(),counts.end());
+}
 Hybrid::~Hybrid()=default;
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
     validate(r);
@@ -441,6 +459,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
         state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank);
+        state->backbone.rank_experts(expert_profile);
         if (trace) {
             size_t after;
             if (cudaMemGetInfo(&after,&total)==cudaSuccess)

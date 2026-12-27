@@ -674,6 +674,9 @@ void CudaBackbone::dac_active(bool active) { impl_->experts.dac_active(active); 
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
+void CudaBackbone::rank_experts(std::span<const uint32_t> counts) {
+    impl_->experts.rank_experts(counts);
+}
 CudaBackbone::Activity CudaBackbone::begin(std::ostream* trace) {
     auto& b=*impl_;
     b.experts.freeze_hot();

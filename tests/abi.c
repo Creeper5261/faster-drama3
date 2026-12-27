@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
         fd3_prefix_cache_reset(NULL,0)!=FD3_ERROR ||
         fd3_prefix_cache_stats(NULL,NULL)!=FD3_ERROR ||
         fd3_cuda_auto(NULL, NULL) != FD3_ERROR || !strlen(fd3_error()) ||
+        fd3_cuda_expert_profile(NULL, NULL, 0)!=FD3_ERROR ||
         fd3_open(NULL) || !strlen(fd3_error()) ||
         fd3_open_preloaded(NULL) || !strlen(fd3_error()) ||
         fd3_cuda_ex(NULL,40,0,0,1,0)!=FD3_ERROR ||

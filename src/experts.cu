@@ -202,6 +202,7 @@ struct Experts::Impl {
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
     int uploaded=0;
+    std::vector<uint32_t> profile;
     Bank banks[40];
     std::shared_ptr<gpu::Device<Byte>> cache;
     gpu::Device<int> routes;
@@ -292,7 +293,9 @@ struct Experts::Impl {
             int count=slots_in(layer);
             std::iota(b.resident,b.resident+256,0);
             std::partial_sort(b.resident,b.resident+count,b.resident+256,[&](int a,int c) {
-                return b.age[a]==b.age[c] ? a<c : b.age[a]>b.age[c];
+                auto score=[&](int id) { return profile.empty() ? b.age[id] : profile[layer*256+id]; };
+                auto left=score(a), right=score(c);
+                return left==right ? a<c : left>right;
             });
             for (int k=0; k<count; ++k) {
                 int id=b.resident[k];
@@ -481,6 +484,11 @@ Experts::Experts(Experts& source, ShareWeights tag) {
     impl_=std::make_unique<Impl>(src,tag);
 }
 Experts::~Experts() = default;
+void Experts::rank_experts(std::span<const uint32_t> counts) {
+    if (counts.empty()) return;
+    if (counts.size()!=40*256 || impl_->uploaded) throw std::invalid_argument("invalid expert ranking");
+    impl_->profile.assign(counts.begin(),counts.end());
+}
 
 void Experts::capture(int layer,const float* logits,const float* input,const Dispatch* decision,cudaStream_t stream,
                       const Byte* next,int bytes) {

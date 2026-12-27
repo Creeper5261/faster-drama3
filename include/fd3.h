@@ -149,6 +149,11 @@ enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, F
    attention rows for expert weights until the live history reaches them. */
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);
 
+/* Optional layer-major top-8 counts [40][256] from a matching model.
+ * Copies the table after placement and before warmup. Changes residency
+ * ranking only. The plan and live calibration still determine layer quotas. */
+FD3_API int fd3_cuda_expert_profile(fd3_model*, const uint32_t* counts, uint32_t length);
+
 /* One call per utterance. Use the same handle for consecutive calls.
    The caller owns options and context and must keep the handle alive. */
 FD3_API int fd3_speak(const fd3_model* model, const char* text,

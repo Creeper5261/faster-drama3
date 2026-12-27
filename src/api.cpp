@@ -232,6 +232,20 @@ int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) t
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("automatic CUDA placement failed"); }
 
+int fd3_cuda_expert_profile(fd3_model* model, const uint32_t* counts, uint32_t length) try {
+    if (!model || !counts || length!=40*256) return failed("expected 40 x 256 expert counts");
+#ifdef FD3_CUDA
+    Operation use(*model);
+    if (!model->hybrid) return failed("configure CUDA before ranking experts");
+    model->hybrid->rank_experts({counts,length});
+    error_text[0]=0;
+    return FD3_OK;
+#else
+    return failed("built without FD3_CUDA");
+#endif
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("expert profile setup failed"); }
+
 int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
               fd3_sink sink, void* context) try {
     error_text[0] = 0;

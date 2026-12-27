@@ -10,6 +10,7 @@ public:
     CudaBackbone(const Model&, size_t positions, int cpu_layers, int slots, bool adaptive, bool prefetch, uint32_t flags);
     CudaBackbone(CudaBackbone& source, ShareWeights);
     ~CudaBackbone();
+    void rank_experts(std::span<const uint32_t> counts);
     class Activity {
         std::atomic<unsigned>& active;
     public:
