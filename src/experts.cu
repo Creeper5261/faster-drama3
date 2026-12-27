@@ -360,15 +360,15 @@ struct Experts::Impl {
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(stream));
         if (timing) timing->join_ms+=lap(t);
+        // GPU results are compacted in rank order. Resolve their offsets
+        // once before workers combine independent prompt positions.
+        std::array<const float*,8> rows[max_pairs/8];
         int hit=0;
-        for (int i=0;i<n;++i) {
-            std::array<const float*,8> rows;
-            for (int j=0;j<8;++j) {
-                int r=i*8+j;
-                rows[j]=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other+r*2048;
-            }
-            Experts::merge(rows,probs+i*8,residual+i*2048);
-        }
+        for (int r=0;r<n*8;++r)
+            rows[r/8][r%8]=b.slot[ids[r]]>=0 ? results+(hit++)*2048 : other+r*2048;
+        team.run(n,[&](int i) noexcept {
+            Experts::merge(rows[i],probs+i*8,residual+i*2048);
+        });
         b.prompt_hits+=count;
     } catch (...) {
         // Host scratch allocation can fail after the first copy is queued.

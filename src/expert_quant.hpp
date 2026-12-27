@@ -7,6 +7,30 @@
 
 namespace fd3::expert_quant {
 using Byte = unsigned char;
+
+// Keep four independent vectors live across all eight ranks. The probabilities
+// and expert rows can start at arbitrary offsets in the host staging buffer.
+template<class Lookup>
+inline void accumulate_ranks(Lookup row, const float* probs, float* residual) {
+    const float* values[8];
+    __m256 weights[8];
+    for (int k=0;k<8;++k) {
+        values[k]=row(k);
+        weights[k]=_mm256_set1_ps(probs[k]);
+    }
+    for (int i=0;i<2048;i+=32) {
+        __m256 v[4];
+        for (int t=0;t<4;++t) v[t]=_mm256_loadu_ps(residual+i+t*8);
+#if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC unroll 8
+#endif
+        for (int k=0;k<8;++k)
+            for (int t=0;t<4;++t)
+                v[t]=_mm256_fmadd_ps(weights[k],_mm256_loadu_ps(values[k]+i+t*8),v[t]);
+        for (int t=0;t<4;++t) _mm256_storeu_ps(residual+i+t*8,v[t]);
+    }
+}
+
 template<bool narrow>
 struct alignas(32) Block {
     __m256i groups[8];

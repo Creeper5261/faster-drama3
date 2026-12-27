@@ -66,7 +66,24 @@ void test(const Byte* a,const Byte* b,const float* x) {
     verify<n,true,true>(a,b,x);
 }
 
+void test_merge() {
+    std::mt19937 rng(901);
+    std::vector<float> values(8*2048+8), residual(2048+2);
+    for (auto& v:values) v=float(int(rng()%2001)-1000)/113;
+    for (auto& v:residual) v=float(int(rng()%2001)-1000)/79;
+    const float weights[]={.318f,.251f,.173f,.122f,.081f,.033f,.018f,.004f};
+    auto row=[&](int k){ return values.data()+k*2049; };
+    auto expected=residual;
+    for (int k=0;k<8;++k)
+        for (int i=0;i<2048;++i)
+            expected[i+1]=std::fma(weights[k],row(k)[i],expected[i+1]);
+    accumulate_ranks(row,weights,residual.data()+1);
+    if (std::memcmp(expected.data(),residual.data(),expected.size()*sizeof(float)))
+        throw std::runtime_error("expert merge changed the ordered FMA result");
+}
+
 int main() {
+    test_merge();
     std::mt19937 rng(17);
     std::vector<Byte> raw(blocks_per_matrix*144), packed(q3_bytes);
     for (auto& b:raw) b=Byte(rng());

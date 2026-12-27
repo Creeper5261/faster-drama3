@@ -71,11 +71,7 @@ inline void fold(Lookup row, const float* probs, float* residual) {
 #ifdef FD3_ROUTE_LAB
     if (lab::math==lab::Math::native_fold) return lab::shared_last(row,probs,residual);
 #endif
-    for (int k=0; k<8; ++k) {
-        const float* values=row(k);
-        for (int j=0; j<2048; ++j)
-            residual[j]=std::fma(probs[k],values[j],residual[j]);
-    }
+    accumulate_ranks(row,probs,residual);
 }
 
 template<bool use_vnni>
