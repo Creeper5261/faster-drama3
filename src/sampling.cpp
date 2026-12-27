@@ -98,18 +98,24 @@ void Sampler::observe(int id) {
 int Sampler::semantic(const Vec& logits) {
     const auto& s = options_;
     int first = draw(logits, s.temperature, s.top_k, s.top_p, s.epsilon, logits.size());
-    int retry = s.mode == Mode::argmax
-        ? static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin())
-        : draw(logits, 1.f, 30, .95f, 0.f, logits.size());
-    if (tracing_ && s.mode == Mode::argmax) {
-        // A deterministic retry has one candidate and consumes no RNG.
-        Signature only;
-        only.append(retry);
-        decisions_.push_back({decisions_.back().logits, only.bits, only.bits, 1, retry});
-    }
     bool repeated = (first != 0 || s.mode != Mode::standard) &&
         std::find(recent_.begin(), recent_.end(), first) != recent_.end();
-    int chosen = repeated ? retry : first;
+    int chosen = first;
+    if (repeated || tracing_) {
+        int retry = s.mode == Mode::argmax
+            ? static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin())
+            : draw(logits, 1.f, 30, .95f, 0.f, logits.size());
+        if (tracing_ && s.mode == Mode::argmax) {
+            Signature only;
+            only.append(retry);
+            decisions_.push_back({decisions_.back().logits, only.bits, only.bits, 1, retry});
+        }
+        if (repeated) chosen = retry;
+    } else if (s.mode != Mode::argmax) {
+        // draw consumes two MT words per column, including masked ranks.
+        // Reserve the unused retry's entire stream before sampling C1.
+        rng_.discard(2 * logits.size());
+    }
 #ifdef FD3_ROUTE_LAB
     chosen = lab::feedback(true, chosen, logits);
 #endif

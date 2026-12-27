@@ -2,7 +2,30 @@
 #include <sstream>
 #include <stdexcept>
 
+namespace {
+void check_retry_stream(fd3::Mode mode) {
+    fd3::Sampler plain(901, {mode}), traced(901, {mode});
+    traced.trace(true);
+    fd3::Vec semantic(4097), residual(4096);
+    for (int i=0;i<4096;++i) residual[i]=-.01f*(i%97);
+    for (int step=0;step<24;++step) {
+        // Alternate fresh winners, forced repeats and EOS. Tracing always
+        // materializes the second draw even when its result is unused.
+        int peak=step%6<2 ? 0 : 1+step/2;
+        semantic.assign(semantic.size(),-80.f);
+        semantic[peak]=20.f;
+        if (plain.semantic(semantic)!=traced.semantic(semantic))
+            throw std::runtime_error("semantic retry drift");
+        for (int book=1;book<10;++book)
+            if (plain.residual(residual)!=traced.residual(residual))
+                throw std::runtime_error("residual stream shifted after retry");
+    }
+}
+}
+
 int main() {
+    for (auto mode : {fd3::Mode::standard,fd3::Mode::argmax,fd3::Mode::ras})
+        check_retry_stream(mode);
     fd3::Vec x(4096);
     for (int i = 0; i < 4096; ++i) x[i] = -.02f*i;
     fd3::Sampler standard(17, {});
