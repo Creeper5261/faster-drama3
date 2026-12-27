@@ -408,8 +408,8 @@ struct Channel {
     cudaStream_t stream{};
     cudaEvent_t ready{};
     explicit Channel(bool hot) {
-        check(cudaHostAlloc(&host,sizeof(Exchange),cudaHostAllocMapped));
-        host->header={};
+        check(cudaHostAlloc(&host,2*sizeof(Exchange),cudaHostAllocMapped));
+        host[0].header=host[1].header={};
         auto r=cudaHostGetDevicePointer(&mapped,host,0);
         // Keep the serial layer chain ahead of asynchronous DAC and C2..C9.
         int priority=0;
@@ -432,7 +432,7 @@ struct Channel {
 } // namespace
 struct CudaBackbone::Impl {
     Channel io;
-    Device<Exchange> buffer{1};
+    Device<Exchange> buffer{2};
     Device<float> scratch;
     std::shared_ptr<LayerBank> bank;
     Device<float> history_storage;
@@ -517,23 +517,36 @@ struct CudaBackbone::Impl {
         for(int j=0;j<8;++j) total+=(prob[j]=rounded_exp(p[ids[j]]-p[ids[0]]));
         for(int j=0;j<8;++j) prob[j]/=total;
     }
-    void layer(int i,int count=1,bool prompt=false,bool use_hot=false) {
-        // Restored prefixes overwrite the recurrent state. At position zero
-        // only the delta history needs clearing; attention reads up to t.
-        if (!position && !bank->layers[i].query.get())
+    void clear_history(int i) {
+        if (!bank->layers[i].query.get())
             check(cudaMemsetAsync(history[i].state,0,bank->layers[i].state_count*sizeof(float),io.stream));
-        auto& h=*io.host;
+    }
+    struct Tile { int index, rows; };
+    void submit(int i,Tile tile) {
+        if (!io.host[tile.index].header.position) clear_history(i);
+        bank->layers[i].forward(history[i],io.stream,io.mapped+tile.index,buffer.get()+tile.index,
+                                scratch.get(),cap,tile.rows);
+    }
+    // For paired prompt tiles the first submission starts the pipeline.
+    // All later dense work is queued by its predecessor on the same stream.
+    void layer(int i,int count=1,bool use_hot=false,int slot=-1,int other_rows=0) try {
+        bool prompt=slot>=0;
+        auto& h=io.host[prompt ? slot : 0];
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
+        if (prompt) {
+            if (!other_rows || (!i && !slot)) submit(i,{slot,count});
+        } else {
+            if (!position) clear_history(i);
 #ifdef FD3_PAIR_LAB
-        if(count>1 && !prompt) history[i].window[count-2].launch(io.stream);
-        else
+            if(count>1) history[i].window[count-2].launch(io.stream);
+            else
 #endif
-        if(count==1 && !prompt) {
-            experts.plan(position,trace,h.header.plan);
-            history[i].graph.launch(io.stream);
+            {
+                experts.plan(position,trace,h.header.plan);
+                history[i].graph.launch(io.stream);
+            }
         }
-        else bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),cap,count);
         // An external graph event exposes logits while the shared expert
         // still runs. Logits and the normalized input precede the residual.
         bool early=!prompt && io.ready;
@@ -544,19 +557,17 @@ struct CudaBackbone::Impl {
             check(cudaEventSynchronize(io.ready));
 #endif
         } else check(cudaStreamSynchronize(io.stream));
+        // A(i) frees the stream for B(i), then B(i) for A(i+1).
+        // Charge submission and uncovered waiting to dense time, not top-8.
+        if (other_rows && i+slot<40) submit(i+slot,{1-slot,other_rows});
         auto routed=trace ? Clock::now() : Clock::time_point{};
         int ids[chunk*8];
         float prob[chunk*8];
-        try {
-            for(int k=0;k<count;++k) {
-                route_top8(h.logits+k*256,ids+k*8,prob+k*8);
+        for(int k=0;k<count;++k) {
+            route_top8(h.logits+k*256,ids+k*8,prob+k*8);
 #ifdef FD3_ROUTE_LAB
-                lab::route(position+k,i,h.logits+k*256,ids+k*8,prob+k*8,trace);
+            lab::route(h.header.position+k,i,h.logits+k*256,ids+k*8,prob+k*8,trace);
 #endif
-            }
-        } catch(...) {
-            if(early) cudaStreamSynchronize(io.stream);
-            throw;
         }
         auto split=trace ? Clock::now() : Clock::time_point{};
         auto& stat=prompt ? profile.prefill[i] : profile.decode[i];
@@ -567,7 +578,7 @@ struct CudaBackbone::Impl {
         else
 #endif
         if(!prompt) experts.add(i,h.input,ids,prob,h.residual,early?io.stream:nullptr,timing);
-        else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()->input:nullptr,timing);
+        else experts.batch(i,count,h.input,ids,prob,h.residual,use_hot?buffer.get()[slot].input:nullptr,timing);
 #ifdef FD3_PREFETCH_LAB
         if(!prompt) routing::observe(i,ids);
 #endif
@@ -587,16 +598,20 @@ struct CudaBackbone::Impl {
         }
         if(trace) for(int k=0;k<count;++k) {
 #ifdef FD3_NUMERIC_TRACE
-            numeric_row(*trace, "bb", position+k, i, {h.residual+k*width, width});
-            numeric_row(*trace, "router", position+k, i, {h.logits+k*256, 256});
+            numeric_row(*trace, "bb", h.header.position+k, i, {h.residual+k*width, width});
+            numeric_row(*trace, "router", h.header.position+k, i, {h.logits+k*256, 256});
 #endif
-            *trace<<"layer_bits "<<position+k<<' '<<i<<' '
+            *trace<<"layer_bits "<<h.header.position+k<<' '<<i<<' '
                   <<signature({h.input+k*width,width})<<' '
                   <<signature({h.residual+k*width,width})<<'\n';
-            *trace<<"route "<<position+k<<' '<<i;
+            *trace<<"route "<<h.header.position+k<<' '<<i;
             for(int j=0;j<8;++j) *trace<<' '<<ids[k*8+j]<<' '<<prob[k*8+j];
             *trace<<'\n';
         }
+    } catch (...) {
+        // A decode graph or the next prompt tile may still own the exchange.
+        cudaStreamSynchronize(io.stream);
+        throw;
     }
     Vec finish(const float* residual) const {
         float ss=0;
@@ -644,7 +659,7 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     constexpr size_t router = 40*256*width*sizeof(half);
     constexpr size_t recurrent = 30*(4096*128+history_rows*8192);
     const size_t scratch = chunk*(16448+std::max<size_t>(n*16,512));
-    return LayerBank::q8_bytes + router + (24u<<20) + sizeof(Exchange)
+    return LayerBank::q8_bytes + router + (24u<<20) + 2*sizeof(Exchange)
 #ifdef FD3_PAIR_LAB
            + 30*sizeof(Journal)
 #endif
@@ -750,15 +765,31 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
     std::vector<Vec> result;
     result.reserve(inputs.size());
     while(!inputs.empty()) {
-        int count=int(std::min<size_t>(chunk,inputs.size()));
-        auto& h=*b.io.host;
-        h.header.position=b.position;
-        for(int k=0;k<count;++k)
-            std::copy_n(inputs[k].data(),width,h.residual+k*width);
-        for(int i=0;i<40;++i) b.layer(i,count,true,use_hot);
-        for(int k=0;k<count;++k) result.push_back(b.finish(h.residual+k*width));
-        b.position+=count;
-        inputs=inputs.subspan(count);
+        // Keep a full eight-position projection tile per half. Preserve
+        // one dense stream and strict A0 B0 A1 B1 order for GDN and KV.
+        bool split=use_hot && b.io.ready && inputs.size()>=16;
+        int n=int(std::min<size_t>(split ? 2*chunk : chunk,inputs.size()));
+        int second=split ? n/2 : 0;
+        int first=n-second;
+        auto fill=[&](int slot,int offset,int rows) {
+            auto& h=b.io.host[slot];
+            h.header={};
+            h.header.position=b.position+offset;
+            for (int k=0;k<rows;++k)
+                std::copy_n(inputs[offset+k].data(),width,h.residual+k*width);
+        };
+        fill(0,0,first);
+        if (second) fill(1,first,second);
+        for (int i=0;i<40;++i) {
+            b.layer(i,first,use_hot,0,second);
+            if (second) b.layer(i,second,use_hot,1,first);
+        }
+        for (int k=0;k<n;++k) {
+            int slot=k>=first;
+            result.push_back(b.finish(b.io.host[slot].residual+(k-slot*first)*width));
+        }
+        b.position+=n;
+        inputs=inputs.subspan(n);
     }
     return result;
 }

@@ -328,7 +328,7 @@ struct Experts::Impl {
     // Reuse the same resident Q4_K rows across all causal prompt positions.
     // The CUDA stream gathers hits while CPU workers compute the complement.
     void prompt(int layer,int n,const float* inputs,const int* ids,const float* probs,
-                float* residual,const float* device_inputs,Timing* timing) {
+                float* residual,const float* device_inputs,Timing* timing) try {
         auto t=timing ? Clock::now() : Clock::time_point{};
         Bank& b=banks[layer];
         auto pairs=reinterpret_cast<Pair*>(stage.ptr);
@@ -370,6 +370,11 @@ struct Experts::Impl {
             Experts::merge(rows,probs+i*8,residual+i*2048);
         }
         b.prompt_hits+=count;
+    } catch (...) {
+        // Host scratch allocation can fail after the first copy is queued.
+        // Release the caller's input tile and our staging buffer together.
+        cudaStreamSynchronize(stream);
+        throw;
     }
 
     void split(int layer, const float* input, const int* ids, const float* probs, float* residual,
