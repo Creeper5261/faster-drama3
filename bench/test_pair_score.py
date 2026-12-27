@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pair_score import committed, fixed, verify_attempts
+from pair_score import committed, fixed, verify_attempts, verify_windows
 
 
 class PairTest(unittest.TestCase):
@@ -26,6 +26,41 @@ class PairTest(unittest.TestCase):
             verify_attempts(self.frames, 15, -2, 0, events[:-1])
         with self.assertRaises(ValueError):
             verify_attempts(self.frames, 15, -3, 0, events[:-1]+[(9, 1, 1, 1)])
+
+    def test_partial_accept_then_overlapping_rejection(self):
+        # Row 6 is rejected twice and finally recomputed as a real anchor.
+        events = [(4, 4, 5, 1), (5, 8, 5, 0), (6, 6, 4, 0),
+                  (7, 7, 5, 1), (8, 8, 5, 1), (9, 1, 2, 0)]
+        missed, windows = verify_windows(self.frames, 15, -3, 0, events, 3)
+        self.assertEqual(windows, [(3, 3, 1), (5, 3, 0), (6, 3, 2)])
+        self.assertEqual(missed, [5, 6, 6, 7, 8, 9])
+        with self.assertRaises(ValueError):
+            verify_windows(self.frames, 15, -3, 0, events[:-1], 3)
+        with self.assertRaises(ValueError):
+            verify_windows(self.frames, 15, -3, 0, events+[(10, 1, 2, 0)], 3)
+
+    def test_truncated_window_and_gate(self):
+        events = [(4, 4, 5, 1), (5, 5, 5, 1), (6, 6, 5, 1)]
+        self.assertEqual(verify_windows(self.frames[:8], 8, 100, 0, events, 3)[1], [(3, 3, 3)])
+        self.assertEqual(verify_windows(self.frames[:7], 7, 100, 0, events[:2], 3)[1], [(3, 2, 2)])
+        self.assertEqual(verify_windows(self.frames, 15, -4, 0, [], 3), ([], []))
+        with self.assertRaises(ValueError):
+            verify_windows([self.frames[0]]*6, 15, -4, 0, [], 3)
+        with self.assertRaises(ValueError):
+            verify_windows(self.frames, 15, -4, 0, [], 4)
+
+    def test_icl_without_oracle(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"in"
+            prefix = "17 320 7 248100 248046 198 248045 846 198 100 0 prefix 6 1 "
+            path.write_text(prefix + "ref 0 " + "1 "*10)
+            refs = {}
+            self.assertEqual(fixed(path, request=True, conditioning=refs)[3], [])
+            self.assertEqual(refs, {0: (1,)*10})
+            for bad in ("ref 0 "+"2 "*10, "ref 1 "+"1 "*10, "ref 0 "+"1 "*9):
+                path.write_text(prefix + bad)
+                with self.assertRaises(ValueError):
+                    fixed(path, request=True)
 
     def test_forged_results(self):
         for bad in (self.events[:2], self.events + self.events[-1:],
