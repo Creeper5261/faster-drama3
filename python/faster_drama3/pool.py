@@ -313,12 +313,14 @@ class Pool:
                 self.suspend()
 
 
-def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup):
+def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
     with ExitStack() as stack:
         first = stack.enter_context(host.fork())
         rows = first.prompt_rows(warmup)
         plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
                           compact_tower=compact_tower)
+        if expert_profile is not None:
+            first.rank_experts(expert_profile)
         frames = min(64, plan.positions-rows)
         if frames < 2:
             raise ValueError("Not enough positions for the warm-up prompt")
@@ -343,17 +345,19 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup):
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
-              warmup="Can we take a short break?"):
+              warmup="Can we take a short break?", expert_profile=None):
     """A resident model by default. idle_s=0 releases lanes after the last borrower."""
     _int("max_queue", max_queue)
     if idle_s is not None and (type(idle_s) not in (int, float) or not 0 <= idle_s <= 86400):
         raise ValueError("Expected an idle delay between 0 and 86400 seconds")
+    if expert_profile is not None:
+        expert_profile = tuple(expert_profile)
     with Session(model, library=library, preload=preload) as host:
         if hasattr(host._lib, "fd3_prefix_cache_reset") or cache_mib != 512:
             host.reset_cache(cache_mib)
 
         def create():
-            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup)
+            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
 
         pool = Pool(create(), max_queue)
         try:

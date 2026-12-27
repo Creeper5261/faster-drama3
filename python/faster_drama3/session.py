@@ -231,6 +231,17 @@ class Session:
                                        plan.estimated_mib)
             return self.placement
 
+    def rank_experts(self, counts):
+        """Set flat layer-major top-8 counts for this model between cuda() and warmup."""
+        if len(counts) != 40 * 256:
+            raise ValueError("Expected 40 x 256 expert counts")
+        values = (c.c_uint32 * (40 * 256))(*(_int("count", n) for n in counts))
+        with self._operation() as handle:
+            if not hasattr(self._lib, "fd3_cuda_expert_profile"):
+                raise native.Error("Library does not support expert profiles")
+            if self._lib.fd3_cuda_expert_profile(handle, values, len(values)):
+                raise native.error(self._lib)
+
     def fork(self) -> Session:
         """Share weights after a warm-up of at least two generated frames."""
         with self._operation() as handle:

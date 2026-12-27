@@ -67,6 +67,8 @@ def load(path=None):
         declare("set_references", c.c_int, P, c.POINTER(Reference), U32)
     declare("prompt_rows", U32, P, c.c_char_p)
     declare("cuda_auto", c.c_int, P, c.POINTER(Plan))
+    if hasattr(lib, "fd3_cuda_expert_profile"):
+        declare("cuda_expert_profile", c.c_int, P, c.POINTER(U32), U32)
     if hasattr(lib, "fd3_cuda_auto_ex"):
         declare("cuda_auto_ex", c.c_int, P, c.POINTER(Plan), U32)
     declare("defaults", c.c_int, c.POINTER(Options), U32)

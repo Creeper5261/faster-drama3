@@ -59,6 +59,25 @@ class Binding(unittest.TestCase):
 
 @unittest.skipUnless(MODEL, "set FD3_TEST_MODEL with CUDA to exercise real audio")
 class Speech(unittest.TestCase):
+    def test_expert_profile(self):
+        counts = ([1]*8 + [0]*248)*40
+        with Session(MODEL, library=LIBRARY) as session:
+            with self.assertRaises(Error):
+                session.rank_experts(counts)
+            plan = session.cuda(positions=256, vram_mib=4096, compact_tower=True)
+            self.assertGreater(plan.slots, 0)
+            for invalid in [[], counts[:-1], [True]+counts[1:], [-1]+counts[1:]]:
+                with self.assertRaises(ValueError):
+                    session.rank_experts(invalid)
+            for bad in [[0]*len(counts), [2, 0]+counts[2:], counts[:-1]+[1],
+                        [2*x for x in counts[:256]]+counts[256:]]:
+                with self.assertRaises(Error):
+                    session.rank_experts(bad)
+            session.rank_experts(counts)
+            session.speak(TEXT, lambda _: None, max_frames=2)
+            with self.assertRaises(Error):
+                session.rank_experts(counts)
+
     def test_references(self):
         with Session(MODEL, library=LIBRARY) as s:
             base = s.prompt_rows(TEXT)
