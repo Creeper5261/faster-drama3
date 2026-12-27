@@ -51,16 +51,21 @@ template<int blocks>
 __device__ float row_dot(const unsigned char* p, const Activation* x) {
     int lane=threadIdx.x%32, col=lane%8;
     float acc=0;
+    #pragma unroll 2
     for (int i=0;i<blocks;++i,p+=144) {
-        float2 dm=__half22float2(*reinterpret_cast<const half2*>(p));
-        auto s=p+4;
-        int minimum=col<4 ? s[col+4]&63 : (s[col+4]>>4)|((s[col]>>6)<<4);
+        // Each Q4_K block starts with four aligned words. Extract all
+        // scale/min selectors by register shifts, even for groups 4..7.
+        uint4 header=*reinterpret_cast<const uint4*>(p);
+        float2 dm=__half22float2(*reinterpret_cast<const half2*>(&header.x));
+        unsigned upper_scale=(header.w&0x0f0f0f0fu)|((header.y>>2)&0x30303030u);
+        unsigned upper_min=((header.w>>4)&0x0f0f0f0fu)|((header.z>>2)&0x30303030u);
+        int minimum=((col<4 ? header.z : upper_min)>>(8*(col%4)))&63;
         unsigned w=reinterpret_cast<const unsigned*>(p+16)[lane];
         int product=0;
         #pragma unroll
         for (int j=0;j<2;++j) {
             int g=lane/8*2+j;
-            int scale=g<4 ? s[g]&63 : (s[g+4]&15)|((s[g-4]>>6)<<4);
+            int scale=((g<4 ? header.y : upper_scale)>>(8*(g%4)))&63;
             int v=int((w>>(j*4))&0x0f0f0f0fu);
             int at=g*8+col;
             int dot=128*__dp4a(v,x[i].high[at],0)+__dp4a(v,x[i].low[at],0);
