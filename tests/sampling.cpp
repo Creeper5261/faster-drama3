@@ -3,6 +3,21 @@
 #include <stdexcept>
 
 namespace {
+void check_retry_choice(fd3::Mode mode, uint32_t seed, int base, int first, int retry) {
+    // Three tied columns. With these seeds the second draw (or argmax)
+    // differs from the first. Standard sampling exempts a repeated EOS.
+    fd3::Vec logits(4097, -80.f);
+    logits[base] = logits[base+1] = logits[base+2] = 0.f;
+    for (bool trace : {false, true}) {
+        fd3::Sampler fresh(seed, {mode}), repeated(seed, {mode});
+        fresh.trace(trace);
+        repeated.trace(trace);
+        repeated.observe(first);
+        if (fresh.semantic(logits) != first || repeated.semantic(logits) != retry)
+            throw std::runtime_error("semantic retry choice");
+    }
+}
+
 void check_retry_stream(fd3::Mode mode) {
     fd3::Sampler plain(901, {mode}), traced(901, {mode});
     traced.trace(true);
@@ -24,6 +39,11 @@ void check_retry_stream(fd3::Mode mode) {
 }
 
 int main() {
+    check_retry_choice(fd3::Mode::standard, 17, 1, 1, 2);
+    check_retry_choice(fd3::Mode::ras, 17, 1, 1, 2);
+    check_retry_choice(fd3::Mode::standard, 17, 0, 0, 0);
+    check_retry_choice(fd3::Mode::ras, 17, 0, 0, 1);
+    check_retry_choice(fd3::Mode::argmax, 901, 1, 2, 1);
     for (auto mode : {fd3::Mode::standard,fd3::Mode::argmax,fd3::Mode::ras})
         check_retry_stream(mode);
     fd3::Vec x(4096);
