@@ -58,30 +58,41 @@ struct Matrix {
     }
     void run(const float* x,float* out,cudaStream_t stream,int count) const;
 };
-// All lanes accumulate in the same order as decode. One warp shares
-// each Q8 weight block across up to eight independent prompt positions.
-template<int Tile>
+// The warp reduction and the order of FP32 additions are identical for
+// every shape. On prefill each input is shared across Rows outputs, and
+// each unpacked Q8 weight across Tile consecutive prompt positions.
+template<int Tile, int Rows=1>
 __global__ void project(const char4* w,const half* scale,const float4* input,float* out,int n,int count) {
-    int row=blockIdx.x*4+threadIdx.x/32;
+    int row=(blockIdx.x*4+threadIdx.x/32)*Rows;
     int lane=threadIdx.x%32;
     int start=blockIdx.y*Tile;
-    float acc[Tile]={};
+    float acc[Rows][Tile]={};
     for (int j=lane;j<n;j+=32) {
-        int idx=row*n+j;
-        char4 a=w[idx];
-        float d=__half2float(scale[idx/8]);
+        char4 a[Rows];
+        float d[Rows];
+        #pragma unroll
+        for(int r=0;r<Rows;++r) {
+            int idx=(row+r)*n+j;
+            a[r]=w[idx];
+            d[r]=__half2float(scale[idx/8]);
+        }
         #pragma unroll
         for(int k=0;k<Tile;++k) {
-            if(Tile>1 && start+k>=count) break;
-            float4 b=input[(start+k)*n+j];
-            acc[k]+=(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)*d;
+            // Pad the final tile by re-reading its last valid position.
+            int token=Tile==1 ? 0 : min(start+k,count-1);
+            float4 b=input[token*n+j];
+            #pragma unroll
+            for(int r=0;r<Rows;++r)
+                acc[r][k]+=(a[r].x*b.x+a[r].y*b.y+a[r].z*b.z+a[r].w*b.w)*d[r];
         }
     }
     #pragma unroll
-    for(int k=0;k<Tile;++k) {
-        if(Tile>1 && start+k>=count) break;
-        float v=sum(acc[k]);
-        if (!lane) out[(start+k)*gridDim.x*4+row]=v;
+    for(int r=0;r<Rows;++r) {
+        #pragma unroll
+        for(int k=0;k<Tile;++k) {
+            float v=sum(acc[r][k]);
+            if (!lane && (Tile==1 || start+k<count)) out[(start+k)*gridDim.x*4*Rows+row+r]=v;
+        }
     }
 }
 void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const {
@@ -89,11 +100,9 @@ void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const 
     auto d=reinterpret_cast<const half*>(bytes+rows*cols);
     auto v=reinterpret_cast<const float4*>(x);
     if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
-#ifdef FD3_PAIR_LAB
     else if(count==2) project<2><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
     else if(count<=4) project<4><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
-#endif
-    else project<8><<<dim3(rows/4,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
+    else project<8,4><<<dim3(rows/16,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
 }
 __global__ void route(const half* weights,const float* x,float* scores,float* publish,float* device) {
     int row=blockIdx.x*4+threadIdx.x/32;

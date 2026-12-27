@@ -133,8 +133,73 @@ __global__ void compact_project(Matrix w, const float* x, float* y, Matrix up) {
     }
 }
 
+// A warp reuses each packed weight across several prompt positions, and
+// each input over a small row tile. Keep the original dot4 and group order.
+template<int cols, bool gated, bool residual, int tile, int rows>
+__global__ void compact_prompt(Matrix w, const float* x, float* y, Matrix up, int count) {
+    int row = ((blockIdx.z * gridDim.x + blockIdx.x) * 4 + threadIdx.x / 32) * rows;
+    int lane = threadIdx.x % 32;
+    int start = blockIdx.y * tile;
+    float a[rows][tile] = {}, b[rows][tile] = {};
+    #pragma unroll 1
+    for(int i = lane * 4; i < cols / 4; i += 128) {
+        int4 wa[rows], wb[rows];
+        float sa[rows], sb[rows];
+        #pragma unroll
+        for(int r=0; r<rows; ++r) {
+            int j=(row+r)*(cols/4)+i;
+            wa[r]=*reinterpret_cast<const int4*>(w.packed+j);
+            sa[r]=w.scales[j/32];
+            if constexpr(gated) {
+                wb[r]=*reinterpret_cast<const int4*>(up.packed+j);
+                sb[r]=up.scales[j/32];
+            }
+        }
+        #pragma unroll
+        for(int k=0; k<tile; ++k) {
+            // A partial tile reads only valid activations and masks its stores.
+            int t=min(start+k,count-1);
+            float p[rows]={}, q[rows]={};
+            #pragma unroll
+            for(int h=0; h<4; ++h) {
+                float4 v=reinterpret_cast<const float4*>(x+t*stride)[i+h];
+                #pragma unroll
+                for(int r=0; r<rows; ++r) {
+                    p[r]+=dot4(reinterpret_cast<const char4*>(&wa[r])[h],v);
+                    if constexpr(gated)
+                        q[r]+=dot4(reinterpret_cast<const char4*>(&wb[r])[h],v);
+                }
+            }
+            #pragma unroll
+            for(int r=0; r<rows; ++r) {
+                a[r][k]+=p[r]*sa[r];
+                if constexpr(gated) b[r][k]+=q[r]*sb[r];
+            }
+        }
+    }
+    #pragma unroll
+    for(int r=0;r<rows;++r) {
+        #pragma unroll
+        for(int k=0;k<tile;++k) {
+            float value=warp_sum(a[r][k]);
+            if constexpr (gated) value=value*warp_sum(b[r][k])/(1.f+expf(-value));
+            if(!lane && start+k<count) {
+                float* dst=y+(start+k)*stride+row+r;
+                if constexpr(residual) value+=*dst;
+                *dst=value;
+            }
+        }
+    }
+}
+
 template<int cols, bool gated = false, bool residual = false>
 void multiply(cudaStream_t stream, int rows, Matrix w, const float* x, float* y, Matrix up = {}, int count = 1) {
+    if (w.packed && count >= 4) {
+        constexpr int tile = 4, outputs = 4;
+        const dim3 grid(64/outputs, (count+tile-1)/tile, rows/256);
+        compact_prompt<cols,gated,residual,tile,outputs><<<grid,128,0,stream>>>(w,x,y,up,count);
+        return;
+    }
     // Adjacent groups of CTAs revisit the same 256 output rows in L2.
     const dim3 grid(64, count, rows / 256);
     if (w.packed)
