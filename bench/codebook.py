@@ -9,6 +9,16 @@ import math
 from pathlib import Path
 
 
+def target_start(tokens, refs):
+    """First target position after the tokenizer's system and user header."""
+    header = [248046, 198, 248045, 846, 198]
+    start = max(refs)+1 if refs else next((i for i, t in enumerate(tokens) if t == header[0]), -1)
+    boundary = start + len(header)
+    if start < 0 or tokens[start:boundary] != header or boundary >= len(tokens):
+        raise ValueError("invalid reference boundary" if refs else "invalid plain user header")
+    return boundary
+
+
 def read(lines, allow_limit=False):
     meta, frames, steps = {}, [], []
     layers, routes, draws = {}, {}, {}
@@ -87,18 +97,7 @@ def read(lines, allow_limit=False):
         raise ValueError("reference rows disagree with semantic tokens")
     # The cached envelope ends after the user header, before the first
     # target token. Reject a trace that skips even one extra position.
-    header = [248046, 198, 248045, 846, 198]
-    boundary = 0
-    if refs:
-        start = max(refs)+1
-        boundary = start + len(header)
-        if tokens[start:boundary] != header or boundary >= prompt:
-            raise ValueError("invalid reference boundary")
-    elif reused:
-        start = next((i for i, t in enumerate(tokens) if t == header[0]), -1)
-        boundary = start + len(header)
-        if start < 0 or tokens[start:boundary] != header:
-            raise ValueError("invalid plain user header")
+    boundary = target_start(tokens, refs) if refs or reused else 0
     if (schedule[1] != "reused" or reused not in (0, boundary) or reused >= prompt
             or (reused and not int(schedule[0]) & 1)):
         raise ValueError("invalid prefix")

@@ -1,7 +1,9 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from expert_profile import histogram, positions
+from test_codebook import example
 
 
 class Sampling(unittest.TestCase):
@@ -23,3 +25,36 @@ class Sampling(unittest.TestCase):
                 positions(sizes, budget)
         with self.assertRaises(ValueError):
             histogram([Path("one"), Path("one")])
+
+    def test_target_only_with_and_without_cached_reference(self):
+        # Use distinct IDs for the envelope, target prefill and feedback.
+        def fixture(icl, cached):
+            rows = example()
+            header = "248132" if icl else "10"
+            rows[2] = f"prompt {header} 248046 198 248045 846 198 100"
+            rows[3] = f"schedule 1 reused {6 if cached else 0} prefix_s 0"
+            if icl:
+                rows.insert(4, "ref 0 33 3 4 5 6 7 8 9 10 11")
+            records = []
+            for t in range(6 if cached else 0, 8):
+                first = 0 if t < 6 else 8 if t == 6 else 16
+                for i in range(40):
+                    records.append(f"layer_bits {t} {i} 123 456")
+                    records.append(f"route {t} {i}" + "".join(
+                        f" {j} 0.125" for j in range(first, first+8)))
+            return records + [r for r in rows if not r.startswith(("layer_bits ", "route "))]
+
+        with TemporaryDirectory() as temp:
+            paths = []
+            for icl in (False, True):
+                for cached in (False, True):
+                    path = Path(temp) / f"{icl}-{cached}"
+                    path.write_text("\n".join(fixture(icl, cached)))
+                    paths.append(path)
+            for row in histogram(paths):
+                self.assertEqual(row, [0]*16 + [4]*8 + [0]*232)
+            for row in histogram(paths, 2, prefill_weight=3):
+                self.assertEqual(row, [0]*8 + [12]*8 + [2]*8 + [0]*232)
+            for weight in (-1, 1.5, 2**31):
+                with self.assertRaises(ValueError):
+                    histogram(paths, prefill_weight=weight)
