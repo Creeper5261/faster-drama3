@@ -2,7 +2,9 @@
 // Usage: fd3-pair-lab MODEL NEW_DIR SLOTS ROUNDS RATES INPUT...
 // Each input contains seed, frame limit, prompt length, text token IDs,
 // then N followed by N full rows of ten codebook IDs (N=0 to record).
-// Rates: -3 previous logits with shared RNG, -2 repeat, -1 serial, or
+// Optional suffix: prefix PREFIX_ROWS N followed by N "ref POSITION C0 ... C9".
+// Use RATE:K for K draft frames (1..3, default 1).
+// Rates: -4 repeat after a run of three, -3 previous logits with shared RNG, -2 repeat, -1 serial, or
 // 0/25/50/75/100 controlled hit percentages, comma-separated.
 // Rounds=0 runs one diagnostic pass with numeric fingerprints and routes.
 #include "hybrid.hpp"
@@ -24,10 +26,14 @@ namespace {
 using bench::Input;
 using bench::output;
 void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& dest,
-         int rate,unsigned phase,bool tracing) {
+         int rate,unsigned phase,bool tracing,int depth=1) {
     if (!fs::create_directory(dest)) throw std::runtime_error("duplicate run");
     const auto& request=item.request;
-    Trial trial(item.reference,rate,phase);
+    Trial trial(item.reference,rate,phase,depth);
+    trial.profile=tracing;
+    trial.frames.reserve(request.max_frames);
+    trial.attempts.reserve(request.max_frames);
+    trial.windows.reserve(request.max_frames);
     trial.capture=tracing && rate==-1;
     if (trial.capture) trial.teacher.reserve(request.max_frames*(2048+4097+4096));
     if (rate>=0 && item.reference.empty()) throw std::invalid_argument("missing proposal source");
@@ -77,6 +83,15 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
         meta<<"try\t"<<a.frame<<'\t'<<a.c0<<'\t'<<a.c1<<'\t'<<a.hit<<'\n';
     }
     meta.close();
+    auto blocks=output(dest/"windows.tsv");
+    for (auto w:trial.windows) blocks<<w.anchor<<'\t'<<w.count<<'\t'<<w.accepted<<'\n';
+    blocks.close();
+    if (tracing) {
+        auto times=output(dest/"profile.tsv");
+        for (auto w:trial.windows)
+            times<<w.anchor<<'\t'<<w.draft_ms<<'\t'<<w.verify_ms<<'\n';
+        times.close();
+    }
     std::cout<<dest.filename().string()<<" frames="<<trial.frames.size()<<" hit="<<hits
              <<'/'<<trial.attempts.size()<<" ms="<<wall<<std::endl;
     if (!trial.tentative.empty() || pcm.empty() || pcm.size()!=2048*trial.frames.size() ||
@@ -94,17 +109,25 @@ int main(int argc,char** argv) try {
     fs::path root(argv[2]);
     int slots=std::stoi(argv[3]), rounds=std::stoi(argv[4]);
     if (slots<=0 || slots>256 || rounds<0 || rounds>100) throw std::invalid_argument("slots or rounds");
-    std::vector<int> rates;
+    std::vector<std::pair<int,int>> rates;
     std::istringstream opts(argv[5]);
     for(std::string s;std::getline(opts,s,',');) {
-        int p=std::stoi(s);
-        if ((p<Trial::stale || p>100 || (p>0 && p%25)) || std::to_string(p)!=s ||
-            std::find(rates.begin(),rates.end(),p)!=rates.end()) throw std::invalid_argument("rate");
-        rates.push_back(p);
+        auto pos=s.find(':');
+        int p=std::stoi(s), depth=1;
+        if (pos!=s.npos) {
+            auto suffix=s.substr(pos+1);
+            depth=std::stoi(suffix);
+            if (depth<1 || depth>CudaBackbone::max_drafts || std::to_string(depth)!=suffix ||
+                (p==-1 && depth!=1)) throw std::invalid_argument("draft depth");
+        }
+        auto entry=std::pair{p,depth};
+        if (p<Trial::gated || p>100 || (p>0 && p%25) || std::to_string(p)!=s.substr(0,pos) ||
+            std::find(rates.begin(),rates.end(),entry)!=rates.end()) throw std::invalid_argument("rate");
+        rates.push_back(entry);
     }
     if (rates.empty()) throw std::invalid_argument("no rates");
     std::vector<Input> inputs;
-    for (int i=6;i<argc;++i) inputs.emplace_back(argv[i]);
+    for (int i=6;i<argc;++i) inputs.emplace_back(argv[i],true);
     if (!fs::create_directory(root)) throw std::runtime_error("use a fresh output directory");
     Model model(argv[1]);
     constexpr unsigned flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|
@@ -114,13 +137,35 @@ int main(int argc,char** argv) try {
     for (const auto& x:inputs)
         engine.fixed_context=std::max(engine.fixed_context,x.request.max_frames+x.request.prompt.size());
     run(engine,model,inputs[0],root/"warm",-1,0,false);
+    // Exercise abandonment with live speculative state before a fresh run.
+    // The next diagnostic must still match the independently supplied codes.
+    if (!rounds && inputs.front().reference.size()>=8 &&
+        std::any_of(rates.begin(),rates.end(),[](auto r) { return r.second>1; })) {
+        Trial abort(inputs.front().reference,100,0,3);
+        current=&abort;
+        auto result=engine.run(model,inputs.front().request,[&](auto) {
+            return abort.tentative.empty() || !abort.windows.back().accepted;
+        },nullptr);
+        current=nullptr;
+        if (result!=Finish::cancelled || abort.tentative.empty())
+            throw std::runtime_error("missing mid-window cancellation");
+        output(root/"cancelled")<<abort.frames.size()<<' '<<abort.windows.back().accepted<<'\n';
+    }
     for(int r=0;r<std::max(1,rounds);++r) {
         for(size_t i=0;i<inputs.size();++i) {
+            // Charge prefix creation to neither side of a hot comparison.
+            if (inputs[i].request.prefix_rows) {
+                auto prime=inputs[i].request;
+                prime.max_frames=1;
+                auto result=engine.run(model,prime,[](auto){return true;},nullptr);
+                if (result!=Finish::limit) throw std::runtime_error("prefix warmup failed");
+            }
             for(size_t j=0;j<rates.size();++j) {
                 size_t index=(j+i)%rates.size();
-                int rate=rates[r%2 ? rates.size()-1-index : index];
+                auto [rate,depth]=rates[r%2 ? rates.size()-1-index : index];
                 auto name="r"+std::to_string(r)+"-q"+std::to_string(i)+"-p"+std::to_string(rate);
-                run(engine,model,inputs[i],root/name,rate,(r+i)%4,rounds==0);
+                if (depth>1) name+="-d"+std::to_string(depth);
+                run(engine,model,inputs[i],root/name,rate,(r+i)%4,rounds==0,depth);
             }
         }
     }

@@ -27,9 +27,9 @@ public:
     void capture(int layer, const float* logits, const float* input, const Dispatch*, CUstream_st* stream,
                  const unsigned char* next, int bytes);
 #ifdef FD3_PAIR_LAB
-    void capture_pair(int layer, const float* logits, const float* inputs, CUstream_st*,
+    void capture_pair(int layer,int n, const float* logits, const float* inputs, CUstream_st*,
                       const unsigned char* next, int bytes);
-    void add_pair(int layer, const float* inputs, const int* ids, const float* probs, float* residuals,
+    void add_pair(int layer,int n, const float* inputs, const int* ids, const float* probs, float* residuals,
                   CUstream_st*, Timing*);
 #endif
     void resize_team(unsigned active);

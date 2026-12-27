@@ -319,13 +319,7 @@ size_t driver_allowance() {
 }
 size_t fixed_bytes(const Model& model,size_t n,bool compact) {
     // Include context and allocator overhead once per physical model.
-    // The benchmark reserves a second 30-layer recurrent matrix bank.
-#ifdef FD3_PAIR_LAB
-    constexpr size_t extra=30u*4096*128*sizeof(float);
-#else
-    constexpr size_t extra=0;
-#endif
-    return extra+driver_allowance()+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
+    return driver_allowance()+CudaBackbone::budget(model,n)+CudaSpeech::budget(model,n,compact)+
            CudaDac::budget(model,n);
 }
 size_t session_bytes(size_t n) {

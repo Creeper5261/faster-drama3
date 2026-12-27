@@ -1,9 +1,10 @@
 #pragma once
 #include "cuda_backbone.hpp"
 #include "cuda_speech.hpp"
+#include <algorithm>
+#include <chrono>
 #include <optional>
 #include <stdexcept>
-#include <utility>
 
 // Private to the benchmark. Only proposals see the oracle. No interception
 // of router, sampler, RNG, EOS, residual history or packet delivery.
@@ -14,14 +15,23 @@ struct Attempt {
     bool hit=false;
 };
 
+struct Window {
+    size_t anchor;
+    int count, accepted=0;
+    double draft_ms=0, verify_ms=0;
+};
+
 struct Trial {
     std::span<const Codes> oracle;
     int percent;
     unsigned phase;
     std::vector<Attempt> attempts;
     std::vector<Codes> frames;
-    Vec tentative;
-    static constexpr int repeat=-2, stale=-3;
+    int depth;
+    std::vector<Window> windows;
+    std::vector<Vec> tentative;
+    std::vector<Attempt> drafts;
+    static constexpr int repeat=-2, stale=-3, gated=-4;
     Vec semantic, residual;
     std::optional<Sampler> next_rng;
     // Snapshot only the head pair available before the tail worker starts.
@@ -38,25 +48,28 @@ struct Trial {
         // EOS has no feedback embedding. Use a real code as the fallback.
         if (c0>=0) last[0]=c0;
         last[1]=next_rng->residual(residual);
-        next_rng.reset();
         return last;
     }
     void end(CudaBackbone& backbone,size_t frame) {
         if (tentative.empty()) return;
-        if (percent>=-1 || attempts.back().frame!=frame)
+        auto& w=windows.back();
+        if (percent>=-1 || drafts[w.accepted].frame!=frame)
             throw std::logic_error("unexpected termination during verification");
-        backbone.resolve(false);
+        attempts.push_back(drafts[w.accepted]);
+        backbone.resolve(w.accepted);
         tentative.clear();
     }
     // Offline predictor input. Serial diagnostics only, never a live lookahead.
-    bool capture=false;
+    bool capture=false, profile=false;
     Vec teacher;
     void record(const Vec& v) { teacher.insert(teacher.end(),v.begin(),v.end()); }
 
-    Trial(std::span<const Codes> expected,int rate,unsigned offset)
-        : oracle(expected),percent(rate),phase(offset) {
-        attempts.reserve(expected.size());
-        frames.reserve(expected.size());
+    Trial(std::span<const Codes> expected,int rate,unsigned offset,int lookahead)
+        : oracle(rate>=0 ? expected : std::span<const Codes>{}),
+          percent(rate),phase(offset),depth(lookahead) {
+        if (depth<1 || depth>CudaBackbone::max_drafts)
+            throw std::invalid_argument("draft depth");
+        drafts.reserve(depth);
     }
 
     // Called after begin_frame(i), before any unverified hidden vector
@@ -64,33 +77,62 @@ struct Trial {
     void advance(CudaBackbone& backbone,const CudaSpeech& speech,size_t i,
                  const Codes& actual,Vec next,Vec& hidden,size_t limit) {
         if (!tentative.empty()) {
-            auto& a=attempts.back();
+            auto& w=windows.back();
+            auto a=drafts[w.accepted];
             if (a.frame!=i) throw std::logic_error("skipped the verification point");
             a.hit=a.c0==actual[0] && a.c1==actual[1];
-            backbone.resolve(a.hit);
-            if (a.hit) {
-                hidden=std::exchange(tentative,{});
-                return;
+            attempts.push_back(a);
+            if (a.hit) hidden=std::move(tentative[++w.accepted]);
+            if (!a.hit || w.accepted==w.count) {
+                backbone.resolve(w.accepted);
+                tentative.clear();
             }
-            tentative.clear();
+            if (a.hit) return;
         }
-        if (percent==-1 || i+2>=limit || (percent>=0 && i+1>=oracle.size())) {
+        // The online path knows only the request's frame budget. Leave a
+        // target sampling step for each proposed feedback embedding.
+        size_t count=std::min<size_t>(depth,limit-i-2);
+        if (percent>=0) {
+            if (i>=oracle.size()) throw std::logic_error("short proposal source");
+            count=std::min(count,oracle.size()-i-1);
+        }
+        if (percent==gated) {
+            auto matches=[&](const Codes& old) {
+                return old[0]==actual[0] && old[1]==actual[1];
+            };
+            if (frames.size()<2 || !matches(frames[i-1]) || !matches(frames[i-2]))
+                count=0;
+        }
+        if (percent==-1 || !count) {
             hidden=backbone.step(std::move(next));
             return;
         }
-        // Exactly one stratum per quarter of the attempts, rotating the
-        // phase so the same frame isn't always the first rejection.
-        Codes draft=percent==repeat ? actual : (percent==stale ? forecast(actual) : oracle[i+1]);
-        const size_t n=attempts.size()+phase;
-        if (percent>=0 && int(n%4)*25>=percent) {
-            // Alternate C0-only and C1-only failure, including ring wrap.
-            int& changed=draft[(n/4+n)%2];
-            changed=(changed+1)%4096;
+        using Clock=std::chrono::steady_clock;
+        auto start=profile ? Clock::now() : Clock::time_point{};
+        std::array<Vec,CudaBackbone::max_drafts+1> rows;
+        rows[0]=std::move(next);
+        drafts.clear();
+        // Rotate the first rejected position. At depth one keep the
+        // original 0/25/50/75/100 interleaving for existing baselines.
+        const size_t n=windows.size()+phase;
+        for (size_t j=0;j<count;++j) {
+            Codes draft=percent>=0 ? oracle[i+1+j] : (percent==stale ? forecast(actual) : actual);
+            if (percent>=0 && int((n+j)%4)*25>=percent) {
+                int& changed=draft[(n/4+n+j)%2];
+                changed=(changed+1)%4096;
+            }
+            drafts.push_back({i+1+j,draft[0],draft[1]});
+            rows[j+1]=speech.feedback(draft);
         }
-        attempts.push_back({i+1,draft[0],draft[1]});
-        auto rows=backbone.propose(next,speech.feedback(draft));
-        hidden=std::move(rows[0]);
-        tentative=std::move(rows[1]);
+        windows.push_back({i,int(count)});
+        auto split=profile ? Clock::now() : Clock::time_point{};
+        tentative=backbone.propose(std::span<const Vec>(rows).first(count+1));
+        hidden=std::move(tentative[0]);
+        if (profile) {
+            using Ms=std::chrono::duration<double,std::milli>;
+            windows.back().draft_ms=Ms(split-start).count();
+            windows.back().verify_ms=Ms(Clock::now()-split).count();
+        }
     }
 };
 

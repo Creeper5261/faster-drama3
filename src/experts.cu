@@ -41,7 +41,7 @@ using gpu::row_dot;
 
 struct Pair { int slot, rank; };
 #ifdef FD3_PAIR_LAB
-struct TwoRows { int* slots; };
+struct WindowRows { int* slots; };
 #endif
 
 // Page addresses live in unused decode scratch. Graphs retain the address
@@ -69,7 +69,7 @@ __global__ void gated(const Byte* bank, Routes selection, const Activation* inpu
         slot=selection[blockIdx.y];
         if (slot<0) return;
 #ifdef FD3_PAIR_LAB
-    } else if constexpr (std::is_same_v<Routes,TwoRows>) {
+    } else if constexpr (std::is_same_v<Routes,WindowRows>) {
         slot=selection.slots[blockIdx.y];
         if (slot<0) return;
         input+=(blockIdx.y/8)*8;
@@ -96,7 +96,7 @@ __global__ void down(const Byte* bank, Routes selection, const Activation* mid, 
         slot=selection[blockIdx.y];
         if (slot<0) return;
 #ifdef FD3_PAIR_LAB
-    } else if constexpr (std::is_same_v<Routes,TwoRows>) {
+    } else if constexpr (std::is_same_v<Routes,WindowRows>) {
         slot=selection.slots[blockIdx.y];
         if (slot<0) return;
 #endif

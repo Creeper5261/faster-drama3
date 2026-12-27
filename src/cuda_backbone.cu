@@ -91,6 +91,7 @@ void Matrix::run(const float* x,float* out,cudaStream_t stream,int count) const 
     if(count==1) project<1><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
 #ifdef FD3_PAIR_LAB
     else if(count==2) project<2><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
+    else if(count<=4) project<4><<<rows/4,128,0,stream>>>(w,d,v,out,cols/4,count);
 #endif
     else project<8><<<dim3(rows/4,(count+7)/8),128,0,stream>>>(w,d,v,out,cols/4,count);
 }
@@ -117,7 +118,11 @@ __global__ void route(const half* weights,const float* x,float* scores,float* pu
 struct alignas(16) LayerHeader {
     int position;
     Dispatch plan;
+#ifdef FD3_PAIR_LAB
+    int accepted, source;
+#else
     int reserved;
+#endif
 };
 __global__ void norm(float* x,const float* add,const float* scale,float* out,
                      const float* source=nullptr,LayerHeader* pos=nullptr,const LayerHeader* time=nullptr) {
@@ -141,6 +146,20 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
     v=rsqrtf(sum(lane%32<8?s[lane%32]:0.f)/width+1.e-6f);
     for(int i=lane;i<width;i+=256) out[i]=x[i]*v*(1+scale[i]);
 }
+#ifdef FD3_PAIR_LAB
+// Keep the three pre-anchor convolution rows needed after rejection.
+// Distinct read/write logs avoid cross-CTA races when windows abut.
+constexpr int history_rows=8;
+static_assert(history_rows>=3+CudaBackbone::max_drafts);
+struct Journal {
+    struct Update {
+        float decay[32], correction[4096];
+        float4 key[2048/4];
+    } bank[2][CudaBackbone::max_drafts];
+};
+#else
+constexpr int history_rows=4;
+#endif
 // Recurrence stays serial in time. One CTA owns a whole normalized
 // head and never reads a neighbor's history, including at ring wrap.
 __global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int count,const float* bias,const float* rate) {
@@ -154,9 +173,9 @@ __global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int
             qkv[8224+i]=sig(qkv[8224+i]);
         }
         int t=*pos+k;
-        history[(t%4)*8192+i]=qkv[i];
+        history[(t%history_rows)*8192+i]=qkv[i];
         float x=0;
-        for(int j=0;j<4;++j) x+=history[((t+4-j)%4)*8192+i]*coeff[i*4+3-j];
+        for(int j=0;j<4;++j) x+=history[((t+history_rows-j)%history_rows)*8192+i]*coeff[i*4+3-j];
         x*=sig(x);
         if(i<4096) {
             float s=sum(x*x);
@@ -170,38 +189,45 @@ __global__ void filter(float* history,const float* coeff,float* qkv,int* pos,int
 }
 __global__ void delta(float* state,const float* qkv,float* y,int count
 #ifdef FD3_PAIR_LAB
-                      ,float* alternate,const int* bank
+                      ,Journal* log,const LayerHeader* header
 #endif
 ) {
     int row=blockIdx.x*4+threadIdx.x/32, h=row/128, lane=threadIdx.x%32;
     int base=(h/2)*128;
     auto s=reinterpret_cast<float4*>(state+row*128);
+    float4 v=s[lane];
 #ifdef FD3_PAIR_LAB
-    auto other=alternate ? reinterpret_cast<float4*>(alternate+row*128) : nullptr;
-    if (other && *bank) {
-        auto temp=s;
-        s=other;
-        other=temp;
+    // Advance only the verified prefix, in original FP32 operation order.
+    // This is fused into the next real layer call, including after a miss.
+    int source=log ? header->source : 0;
+    if (log) for (int j=0;j<header->accepted;++j) {
+        const auto& u=log->bank[source][j];
+        float decay=u.decay[h], d=u.correction[row];
+        float4 k=u.key[base/4+lane];
+        v={v.x*decay+d*k.x,v.y*decay+d*k.y,v.z*decay+d*k.z,v.w*decay+d*k.w};
     }
 #endif
-    float4 v=s[lane];
     for(int step=0;step<count;++step,qkv+=12352,y+=4096) {
-#ifdef FD3_PAIR_LAB
-        // Commit the causal first position in-place. Only the second
-        // position advances the other bank. Prompt tiles have no fork.
-        if (step && other) {
-            s[lane]=v;
-            s=other;
-        }
-#endif
         float decay=qkv[8192+h];
         float4 k=reinterpret_cast<const float4*>(qkv+base+2048)[lane];
         float4 q=reinterpret_cast<const float4*>(qkv+base)[lane];
         float d=qkv[8224+h]*(qkv[4096+row]-decay*sum(v.x*k.x+v.y*k.y+v.z*k.z+v.w*k.w));
         v={v.x*decay+d*k.x,v.y*decay+d*k.y,v.z*decay+d*k.z,v.w*decay+d*k.w};
+#ifdef FD3_PAIR_LAB
+        if (log && step) {
+            auto& u=log->bank[1-source][step-1];
+            if (!lane) u.correction[row]=d;
+            if (!(row%128) && !lane) u.decay[h]=decay;
+            if (!(row%256)) u.key[base/4+lane]=k;
+        }
+        if (log && !step) s[lane]=v;
+#endif
         float z=sum(v.x*q.x+v.y*q.y+v.z*q.z+v.w*q.w);
         if(!lane) y[row]=z*rsqrtf(128.f);
     }
+#ifdef FD3_PAIR_LAB
+    if (log) return;
+#endif
     s[lane]=v;
 }
 __global__ void gate_delta(float* y,const float* z,const float* gain) {
@@ -293,8 +319,8 @@ struct History {
     float* state{};
     Graph graph;
 #ifdef FD3_PAIR_LAB
-    float* alternate{};
-    Graph paired;
+    Journal* log{};
+    Graph window[CudaBackbone::max_drafts];
 #endif
 };
 struct Layer {
@@ -337,7 +363,7 @@ struct Layer {
             inputs.load(arena,model,p,width,{{"in_proj_qkv",8192},{"in_proj_a",32},
                                        {"in_proj_b",32},{"in_proj_z",4096}});
             output.load(arena,model,p,4096,{{"out_proj",width}});
-            state_count=4096*128+4*8192;
+            state_count=4096*128+history_rows*8192;
         }
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
@@ -356,7 +382,7 @@ struct Layer {
             filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->header.position,count,bias.get(),rate.get());
             delta<<<1024,128,0,s>>>(state,scratch,y,count
 #ifdef FD3_PAIR_LAB
-                                     ,ready ? h.alternate : nullptr,&d->header.reserved
+                                     ,ready ? h.log : nullptr,&d->header
 #endif
             );
             gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
@@ -429,8 +455,8 @@ struct CudaBackbone::Impl {
     std::shared_ptr<LayerBank> bank;
     Device<float> history_storage;
 #ifdef FD3_PAIR_LAB
-    Device<float> alternate{30*4096*128};
-    bool pending=false;
+    Device<Journal> logs{30};
+    int pending=0;
 #endif
     Experts experts;
     std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
@@ -483,14 +509,16 @@ struct CudaBackbone::Impl {
             const Matrix* next=i<39 ? &bank->layers[i+1].inputs : nullptr;
 #ifdef FD3_PAIR_LAB
             if (!bank->layers[i].query.get())
-                history[i].alternate=alternate.get()+(i-i/4)*4096*128;
-            if (io.ready) history[i].paired.capture(io.stream,[&] {
-                bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),
-                                        scratch.get(),cap,2,io.ready);
-                experts.capture_pair(i,buffer.get()->logits,buffer.get()->input,io.stream,
-                                     next ? next->bytes : nullptr,
-                                     next ? std::min(lookahead,next->cols*next->rows) : 0);
-            });
+                history[i].log=logs.get()+(i-i/4);
+            if (io.ready) for (int n=2;n<=max_drafts+1;++n) {
+                history[i].window[n-2].capture(io.stream,[&] {
+                    bank->layers[i].forward(history[i],io.stream,io.mapped,buffer.get(),
+                                            scratch.get(),cap,n,io.ready);
+                    experts.capture_pair(i,n,buffer.get()->logits,buffer.get()->input,io.stream,
+                                         next ? next->bytes : nullptr,
+                                         next ? std::min(lookahead,next->cols*next->rows) : 0);
+                });
+            }
 #endif
             bank->layers[i].capture(history[i],io.stream,io.mapped,buffer.get(),scratch.get(),
                                  cap,io.ready,experts,i,next,lookahead);
@@ -516,7 +544,7 @@ struct CudaBackbone::Impl {
         using Clock=std::chrono::steady_clock;
         auto start=trace ? Clock::now() : Clock::time_point{};
 #ifdef FD3_PAIR_LAB
-        if(count==2 && !prompt) history[i].paired.launch(io.stream);
+        if(count>1 && !prompt) history[i].window[count-2].launch(io.stream);
         else
 #endif
         if(count==1 && !prompt) {
@@ -552,8 +580,8 @@ struct CudaBackbone::Impl {
         auto& stat=prompt ? profile.prefill[i] : profile.decode[i];
         auto timing=trace ? &stat.times : nullptr;
 #ifdef FD3_PAIR_LAB
-        if(!prompt && count==2)
-            experts.add_pair(i,h.input,ids,prob,h.residual,io.stream,timing);
+        if(!prompt && count>1)
+            experts.add_pair(i,count,h.input,ids,prob,h.residual,io.stream,timing);
         else
 #endif
         if(!prompt) experts.add(i,h.input,ids,prob,h.residual,early?io.stream:nullptr,timing);
@@ -632,9 +660,12 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     // FP32 recurrence and scales, plus graph and scratch headroom.
     // Only the live KV cache is device-resident.
     constexpr size_t router = 40*256*width*sizeof(half);
-    constexpr size_t recurrent = 30*(4096*128+4*8192);
+    constexpr size_t recurrent = 30*(4096*128+history_rows*8192);
     const size_t scratch = chunk*(16448+std::max<size_t>(n*16,512));
     return LayerBank::q8_bytes + router + (24u<<20) + sizeof(Exchange)
+#ifdef FD3_PAIR_LAB
+           + 30*sizeof(Journal)
+#endif
            + sizeof(float)*(recurrent+n*10*1024+scratch);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch,uint32_t flags)
@@ -648,8 +679,9 @@ CudaBackbone::Activity CudaBackbone::begin(std::ostream* trace) {
     b.experts.freeze_hot();
     b.position=0;
 #ifdef FD3_PAIR_LAB
-    b.io.host->header.reserved=0;
-    b.pending=false;
+    b.io.host->header.accepted=0;
+    b.io.host->header.source=0;
+    b.pending=0;
 #endif
     b.trace=trace;
     b.dense_ms=b.moe_ms=0;
@@ -672,32 +704,37 @@ void CudaBackbone::lease(const std::array<float*,13>& tower) {
     b.reclaim=b.experts.borrow(pages,b.cap,b.position,b.trace);
 }
 #ifdef FD3_PAIR_LAB
-std::array<Vec,2> CudaBackbone::propose(const Vec& actual,const Vec& trial) {
+std::vector<Vec> CudaBackbone::propose(std::span<const Vec> inputs) {
     auto& b=*impl_;
-    if (b.pending || !b.io.ready || b.reclaim || b.position+2>b.cap ||
-        actual.size()!=width || trial.size()!=width)
-        throw std::logic_error("invalid pair proposal");
+    if (b.pending || !b.io.ready || b.reclaim || inputs.size()<2 ||
+        inputs.size()>max_drafts+1 || b.position+int(inputs.size())>b.cap)
+        throw std::logic_error("invalid verification window");
     b.rebalance();
     auto& h=*b.io.host;
-    std::copy(actual.begin(),actual.end(),h.residual);
-    std::copy(trial.begin(),trial.end(),h.residual+width);
+    for (size_t j=0;j<inputs.size();++j) {
+        if (inputs[j].size()!=width) throw std::logic_error("invalid embedding");
+        std::copy_n(inputs[j].data(),width,h.residual+j*width);
+    }
     h.header.position=b.position;
-    for (int i=0;i<40;++i) b.layer(i,2);
+    for (int i=0;i<40;++i) b.layer(i,int(inputs.size()));
     ++b.position;
-    b.pending=true;
-    return {b.finish(h.residual),b.finish(h.residual+width)};
+    b.pending=int(inputs.size())-1;
+    std::vector<Vec> rows;
+    rows.reserve(inputs.size());
+    for (size_t j=0;j<inputs.size();++j) rows.push_back(b.finish(h.residual+j*width));
+    return rows;
 }
 
-void CudaBackbone::resolve(bool hit) {
+void CudaBackbone::resolve(int accepted) {
     auto& b=*impl_;
-    if (!b.pending) throw std::logic_error("no pair proposal");
-    // On rejection the speculative KV row is past the causal end.
-    // filter() overwrites this position's ring cell before its first read.
-    if (hit) {
-        b.io.host->header.reserved^=1;
-        ++b.position;
-    }
-    b.pending=false;
+    if (!b.pending || accepted<0 || accepted>b.pending)
+        throw std::logic_error("invalid verification prefix");
+    // Attention is position bounded. The next anchor overwrites the
+    // rejected suffix in KV and folds only accepted recurrent updates.
+    b.io.host->header.source^=1;
+    b.io.host->header.accepted=accepted;
+    b.position+=accepted;
+    b.pending=0;
 }
 #endif
 Vec CudaBackbone::step(Vec x) {
@@ -710,6 +747,9 @@ Vec CudaBackbone::step(Vec x) {
     std::copy(x.begin(),x.end(),h.residual);
     h.header.position=b.position;
     for(int i=0;i<40;++i) b.layer(i);
+#ifdef FD3_PAIR_LAB
+    b.io.host->header.accepted=0;
+#endif
     ++b.position;
     return b.finish(h.residual);
 }

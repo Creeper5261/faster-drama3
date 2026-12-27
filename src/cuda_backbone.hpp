@@ -27,8 +27,9 @@ public:
     std::vector<Vec> prefill(std::span<const Vec> inputs, bool use_hot=true);
     Vec step(Vec);
 #ifdef FD3_PAIR_LAB
-    std::array<Vec,2> propose(const Vec& actual, const Vec& trial);
-    void resolve(bool hit);
+    static constexpr int max_drafts=3;
+    std::vector<Vec> propose(std::span<const Vec> inputs);
+    void resolve(int accepted);
 #endif
     void report(std::ostream&) const;
 private:
