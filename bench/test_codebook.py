@@ -37,6 +37,21 @@ class CodebookTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read([ref, ref]+rows)
 
+    def test_plain_prefix_excludes_the_speaker_tag(self):
+        prompt = "prompt " + "11 "*9 + "248046 198 248045 846 198 248083 220 100"
+        rows = []
+        for line in example():
+            if line.startswith(("layer_bits 0 ", "route 0 ")):
+                rows.extend(line.replace(" 0 ", f" {pos} ", 1) for pos in range(14, 17))
+            elif line.startswith(("layer_bits 1 ", "route 1 ")):
+                rows.append(line.replace(" 1 ", " 17 ", 1))
+            else:
+                rows.append(line.replace("prompt 100", prompt)
+                            .replace("schedule 0 reused 0", "schedule 1 reused 14"))
+        self.assertEqual(read(rows)["reused"], 14)
+        with self.assertRaisesRegex(ValueError, "invalid prefix"):
+            read([r.replace("reused 14", "reused 16") for r in rows])
+
     def test_last_book(self):
         left = read(example())
         right = read([line.replace(" 11 0.01", " 22 0.01").replace(" 4 11", " 4 22")
