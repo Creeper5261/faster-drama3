@@ -1,5 +1,5 @@
 // Offline timing only. No oracle codes are fed to the real sampler.
-// Usage: fd3-pair-lab MODEL NEW_DIR SLOTS ROUNDS RATES INPUT...
+// Usage: fd3-pair-lab MODEL NEW_DIR SLOTS ROUNDS RATES [--profile COUNTS] INPUT...
 // Each input contains seed, frame limit, prompt length, text token IDs,
 // then N followed by N full rows of ten codebook IDs (N=0 to record).
 // Optional suffix: prefix PREFIX_ROWS N followed by N "ref POSITION C0 ... C9".
@@ -106,7 +106,7 @@ void run(Hybrid& engine,const Model& model,const Input& item,const fs::path& des
 } // namespace
 
 int main(int argc,char** argv) try {
-    if (argc<7) throw std::invalid_argument("expected MODEL NEW_DIR SLOTS ROUNDS RATES INPUT...");
+    if (argc<7) throw std::invalid_argument("expected MODEL NEW_DIR SLOTS ROUNDS RATES [--profile COUNTS] INPUT...");
     fs::path root(argv[2]);
     int slots=std::stoi(argv[3]), rounds=std::stoi(argv[4]);
     if (slots<=0 || slots>256 || rounds<0 || rounds>100) throw std::invalid_argument("slots or rounds");
@@ -128,12 +128,25 @@ int main(int argc,char** argv) try {
     }
     if (rates.empty()) throw std::invalid_argument("no rates");
     std::vector<Input> inputs;
-    for (int i=6;i<argc;++i) inputs.emplace_back(argv[i],true);
+    const bool ranked=std::string(argv[6])=="--profile";
+    if (ranked && argc<9) throw std::invalid_argument("expected profile and input");
+    for (int i=ranked?8:6;i<argc;++i) inputs.emplace_back(argv[i],true);
     if (!fs::create_directory(root)) throw std::runtime_error("use a fresh output directory");
     Model model(argv[1]);
     constexpr unsigned flags=FD3_CACHE_PREFIX|FD3_BATCH_PREFILL|FD3_PIPELINE|FD3_ASYNC_DAC|
                              FD3_SHORT_PACKETS|FD3_L2_PREFETCH|FD3_ADAPTIVE_SLOTS;
     Hybrid engine(40,slots,0,true,flags);
+    if (ranked) {
+        std::ifstream profile(argv[7]);
+        std::vector<uint32_t> counts(40*256);
+        for (auto& n:counts) {
+            uint64_t value;
+            if (!(profile>>value) || value>UINT32_MAX) throw std::invalid_argument("invalid expert profile");
+            n=uint32_t(value);
+        }
+        if (!(profile>>std::ws).eof()) throw std::invalid_argument("unexpected profile data");
+        engine.rank_experts(counts);
+    }
     engine.fixed_context=384;
     for (const auto& x:inputs)
         engine.fixed_context=std::max(engine.fixed_context,x.request.max_frames+x.request.prompt.size());
