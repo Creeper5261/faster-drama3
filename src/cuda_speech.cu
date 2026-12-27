@@ -5,6 +5,7 @@
 #include "cuda_speech.hpp"
 #include "prompt_audio.hpp"
 #include "cuda_common.cuh"
+#include "cuda_attention.cuh"
 
 #include <cuda_fp16.h>
 #include <math_constants.h>
@@ -230,24 +231,7 @@ __global__ void semantic_head(const unsigned char* w, const float* x, float* y) 
     if (!lane) y[row] = sum;
 }
 
-template<bool maximum = false>
-__device__ float reduce(float value) {
-    __shared__ float scratch[8];
-    int lane = threadIdx.x % 32;
-    for (int delta = 16; delta; delta /= 2) {
-        float v = __shfl_down_sync(0xffffffff, value, delta);
-        value = maximum ? fmaxf(value, v) : value + v;
-    }
-    if (!lane) scratch[threadIdx.x / 32] = value;
-    __syncthreads();
-    float out = lane < 8 ? scratch[lane] : (maximum ? -CUDART_INF_F : 0.f);
-    for (int delta = 4; delta; delta /= 2) {
-        float v = __shfl_xor_sync(0xffffffff, out, delta);
-        out = maximum ? fmaxf(out, v) : out + v;
-    }
-    __syncthreads();
-    return __shfl_sync(0xffffffff, out, 0);
-}
+using gpu::reduce;
 
 __global__ void norm(const float* x, const float* scale, float* y) {
     x += blockIdx.x * width + blockIdx.y * stride;
@@ -279,42 +263,6 @@ __global__ void rotate(float* packed, const float* scale, float* cache, int pos,
         entry[512 + i] = src[512 + i];
     } else src[i] = v;
 }
-
-// One block per query head. Scores use bounded workspace for long prompts.
-__global__ void attend(const float* packed, const float* cache, float* tmp, float* out, int length, const int* frame) {
-    if (frame) length=*frame+1;
-    packed += blockIdx.y * stride;
-    out += blockIdx.y * stride;
-    tmp += blockIdx.y * heads * (length + gridDim.y - 1);
-    length += blockIdx.y;
-    int h = blockIdx.x, d = threadIdx.x;
-    int lane = d % 32;
-    cache += h / 8 * dim;
-    float* scores = tmp + h * length;
-    float peak = -CUDART_INF_F;
-    for (int t = d / 32; t < length; t += 8) {
-        float z = 0;
-        for (int i = lane; i < dim; i += 32)
-            z += packed[h * dim + i] * cache[t * kv_stride + i];
-        float s = warp_sum(z) / 16.f;
-        if (!lane) {
-            scores[t] = s;
-            peak = fmaxf(peak, s);
-        }
-    }
-    peak = reduce<true>(peak);
-    float sum = 0;
-    for (int t = d; t < length; t += 256) {
-        scores[t] = expf(scores[t] - peak);
-        sum += scores[t];
-    }
-    float inv = 1.f / reduce(sum);
-    float v = 0;
-    for (int t = 0; t < length; ++t)
-        v += scores[t] * cache[t * kv_stride + 512 + d];
-    out[h * dim + d] = v * inv / (1.f + expf(-packed[vocab + h * dim + d]));
-}
-
 
 const Tensor& tensor(const Model& m, const std::string& name, std::vector<size_t> shape) {
     const auto& t = m["model_weights/" + name + ".weight"];
@@ -521,7 +469,8 @@ struct CudaSpeech::Impl {
         rotate<<<dim3(18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos), frame);
         // No later text layer consumes the final hidden state.
         if (kv_only) return;
-        attend<<<dim3(heads, count), 256, 0, stream>>>(packed, l.cache, scores.get(), context, int(pos + 1), frame);
+        gpu::attention<true>({packed, l.cache, scores.get(), context, frame,
+                             int(pos), 0, stride, stride}, count, stream);
         multiply<4096, false, true>(stream, width, l.out, context, x, {}, count);
         norm<<<single, 256, 0, stream>>>(x, l.scale + 4 * width, hidden);
         multiply<width, true>(stream, 6144, l.gate, hidden, gate, l.up, count);

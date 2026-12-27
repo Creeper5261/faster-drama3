@@ -7,6 +7,7 @@
 #include "probe.hpp"
 #endif
 #include "cuda_common.cuh"
+#include "cuda_attention.cuh"
 #include "experts.hpp"
 #include "expert_math.hpp"
 #include "decision_trace.hpp"
@@ -272,33 +273,6 @@ __global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,int*
         kv[t*1024+512+j]=qkv[8704+j];
     }
 }
-__global__ void scores(const float* q,const float* kv,int* pos,float* logits,int cap) {
-    int h=blockIdx.x, lane=threadIdx.x%32;
-    q+=blockIdx.y*9216;
-    logits+=blockIdx.y*cap*16;
-    int last=*pos+blockIdx.y;
-    for(int t=threadIdx.x/32;t<=last;t+=8) {
-        float v=0;
-        for(int j=lane;j<256;j+=32) v+=q[h*512+j]*kv[t*1024+h/8*256+j];
-        v=sum(v);
-        if(!lane) logits[h*cap+t]=v/16;
-    }
-}
-__global__ void attend(const float* q,const float* kv,int* pos,const float* logits,int cap,float* y) {
-    int h=blockIdx.x, i=threadIdx.x;
-    q+=blockIdx.y*9216;
-    y+=blockIdx.y*4096;
-    int last=*pos+blockIdx.y;
-    const float* a=logits+(blockIdx.y*16+h)*cap;
-    float peak=-INFINITY, total=0, v=0;
-    for(int t=0;t<=last;++t) peak=fmaxf(peak,a[t]);
-    for(int t=0;t<=last;++t) {
-        float p=__expf(a[t]-peak);
-        v+=p*kv[t*1024+512+h/8*256+i];
-        total+=p;
-    }
-    y[h*256+i]=v/total*sig(q[h*512+256+i]);
-}
 __global__ void activate(float* gate,float* activated) {
     gate+=blockIdx.y*1024;
     activated+=blockIdx.y*512;
@@ -385,8 +359,7 @@ struct Layer {
         inputs.run(u,scratch,s,count);
         if(query.get()) {
             rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->header.position);
-            scores<<<dim3(16,count),256,0,s>>>(scratch,state,&d->header.position,tmp,cap);
-            attend<<<dim3(16,count),256,0,s>>>(scratch,state,&d->header.position,tmp,cap,y);
+            gpu::attention<false>({scratch,state,tmp,y,&d->header.position,0,cap,9216,4096},count,s);
         } else {
             filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->header.position,count,bias.get(),rate.get());
             delta<<<1024,128,0,s>>>(state,scratch,y,count
