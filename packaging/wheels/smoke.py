@@ -42,7 +42,7 @@ def smoke(model, folder, reference):
                     "--max-frames", "192"], check=True, timeout=240)
     pcm = read(out)
     print("CLI", hashlib.sha256(pcm).hexdigest(), flush=True)
-    with Session(model) as session:
+    with Session(model, library=str(_bundle.library())) as session:
         session.cuda(positions=512, vram_mib=4096, compact_tower=True)
         with session.stream(TEXT, seed=17, max_frames=192, trace_path=folder / "sdk.trace") as stream:
             packets = list(stream)

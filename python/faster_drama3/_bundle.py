@@ -12,7 +12,7 @@ def library():
 
 
 def load(loader, name):
-    if os.name == "nt" and name == library() and CUDA.is_dir():
+    if os.name == "nt" and Path(os.fsdecode(name)).resolve() == library() and CUDA.is_dir():
         with os.add_dll_directory(str(CUDA)):
             return loader(os.fspath(name))
     return loader(os.fspath(name))
