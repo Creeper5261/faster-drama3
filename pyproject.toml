@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "faster-drama3"
-version = "0.1.0rc3"
+version = "0.1.0rc4"
 description = "Local Drama-3 speech synthesis with native streaming, voice references and an optional HTTP server"
 readme = "README.md"
 requires-python = ">=3.10"
