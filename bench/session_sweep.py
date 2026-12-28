@@ -30,7 +30,7 @@ VARIED = CASES + (
 )
 
 
-def trial(pool, case, barrier=None, trace=None, cases=CASES):
+def trial(pool, case, barrier=None, trace=None, cases=CASES, *, voice="default", max_frames=420):
     text, seed = cases[case]
     packets = []
     audio = bytearray()
@@ -42,7 +42,7 @@ def trial(pool, case, barrier=None, trace=None, cases=CASES):
     if barrier:
         barrier.wait(timeout=60)
     start = perf_counter()
-    finish = pool.speak(text, receive, seed=seed, max_frames=420, temperature=0.7,
+    finish = pool.speak(text, receive, seed=seed, voice=voice, max_frames=max_frames, temperature=0.7,
                         top_p=0.7, top_k=30, trace_path=trace)
     end = perf_counter()
     if finish.name != "EOS" or not packets or not any(audio):
