@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     native += bytes((-len(native)) % 32 + 8)
     for data, message in [
         (native, b"missing tensor"),
+        (native.replace(s("drama3.version")+u(4)+u(1), s("drama3.version")+u(8)+s("1")), b"missing drama3.version"),
         (native.replace(b"drama3.version", b"drama3.missing"), b"missing drama3.version"),
         (native.replace(b"drama3.tokenizer", b"drama3.no_tokens"), b"missing drama3.tokenizer"),
         (native.replace(b"_fd3.0", b"_fd3.1"), b"invalid alias"),

@@ -205,7 +205,8 @@ Model::Model(const std::filesystem::path& path, bool preload) {
                 if (key == "drama3.tokenizer" && el == 0) tokenizer_ = bytes;
             }
         } else if (key == "drama3.version") {
-            require(t == 4 && r.read<uint32_t>() == 1, "expected drama3.version=1");
+            version = t == 4 && r.read<uint32_t>() == 1;
+            require(version, "expected drama3.version=1");
         } else if (key == "audiocpp.model_spec.version") {
             version = t == 4 && r.read<uint32_t>() == 1;
             require(version, "expected audiocpp.model_spec.version=1");
@@ -218,7 +219,7 @@ Model::Model(const std::filesystem::path& path, bool preload) {
         require(!key.starts_with(legacy ? "drama3." : "audiocpp."), "mixed architecture metadata");
     require(names.size() == n, "expected one logical name per tensor");
     if (native) {
-        require(keys.contains("drama3.version"), "missing drama3.version");
+        require(version, "missing drama3.version");
         require(!tokenizer_.empty(), "missing drama3.tokenizer");
     } else {
         require(drama, "expected audiocpp.model_spec.family=fish_drama3");
