@@ -47,10 +47,11 @@ __global__ void pack_activation(const float* src, Activation* dst, const int* sl
 // One warp per Q4_K row. Each quarter handles two 32-element groups.
 // Reunite integer partial products before conversion. Eight float lanes
 // then perform exactly the AVX2 scale/min FMAs and 4,2,1 reduction.
-template<int blocks>
-__device__ float row_dot(const unsigned char* p, const Activation* x) {
+template<int blocks,bool paired=false>
+__device__ float row_dot(const unsigned char* p,const Activation* x,
+                         const Activation* other=nullptr,float* second=nullptr) {
     int lane=threadIdx.x%32, col=lane%8;
-    float acc=0;
+    float acc=0,acc2=0;
     #pragma unroll 2
     for (int i=0;i<blocks;++i,p+=144) {
         // Each Q4_K block starts with four aligned words. Extract all
@@ -61,7 +62,7 @@ __device__ float row_dot(const unsigned char* p, const Activation* x) {
         unsigned upper_min=((header.w>>4)&0x0f0f0f0fu)|((header.z>>2)&0x30303030u);
         int minimum=((col<4 ? header.z : upper_min)>>(8*(col%4)))&63;
         unsigned w=reinterpret_cast<const unsigned*>(p+16)[lane];
-        int product=0;
+        int product=0,product2=0;
         #pragma unroll
         for (int j=0;j<2;++j) {
             int g=lane/8*2+j;
@@ -70,14 +71,27 @@ __device__ float row_dot(const unsigned char* p, const Activation* x) {
             int at=g*8+col;
             int dot=128*__dp4a(v,x[i].high[at],0)+__dp4a(v,x[i].low[at],0);
             product+=scale*dot;
+            if constexpr (paired)
+                product2+=scale*(128*__dp4a(v,other[i].high[at],0)+__dp4a(v,other[i].low[at],0));
         }
         product+=__shfl_xor_sync(0xffffffff,product,16);
         product+=__shfl_xor_sync(0xffffffff,product,8);
         float offset=__fmul_rn(x[i].sums[col],float(minimum));
         acc=__fmaf_rn(float(product),__fmul_rn(dm.x,x[i].scale),acc);
         acc=__fmaf_rn(-offset,__fmul_rn(dm.y,x[i].scale),acc);
+        if constexpr (paired) {
+            product2+=__shfl_xor_sync(0xffffffff,product2,16);
+            product2+=__shfl_xor_sync(0xffffffff,product2,8);
+            float offset2=__fmul_rn(other[i].sums[col],float(minimum));
+            acc2=__fmaf_rn(float(product2),__fmul_rn(dm.x,other[i].scale),acc2);
+            acc2=__fmaf_rn(-offset2,__fmul_rn(dm.y,other[i].scale),acc2);
+        }
     }
     for (int j=4;j;j/=2) acc+=__shfl_xor_sync(0xffffffff,acc,j);
+    if constexpr (paired) {
+        for (int j=4;j;j/=2) acc2+=__shfl_xor_sync(0xffffffff,acc2,j);
+        *second=acc2;
+    }
     return acc;
 }
 } // namespace fd3::gpu

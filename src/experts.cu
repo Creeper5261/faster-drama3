@@ -542,6 +542,53 @@ const unsigned char* Experts::resident_bank(int* table,cudaStream_t stream) {
 }
 
 namespace {
+// Pair equal resident offsets across rows. Keep output indexed by original
+// rank so that both quantization and the eight ordered FMAs stay unchanged.
+__global__ void pair_rows(const int* slots,Pair* pairs,unsigned* stats) {
+    int i=threadIdx.x;
+    __shared__ int ids[64];
+    ids[i]=slots[i];
+    __syncthreads();
+    int before=0, next=-1;
+    for (int j=0;j<int(blockDim.x);++j) {
+        if (ids[i]==ids[j]) {
+            before+=j<i;
+            if (j>i && next<0) next=j;
+        }
+    }
+    pairs[i]={before%2 ? -1 : ids[i],next};
+    if (stats && before%2) atomicAdd(stats,1u);
+}
+
+template<bool up>
+__global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activation* input,
+                                   float* output) {
+    int i=blockIdx.y;
+    auto [slot,other]=pairs[i];
+    if (slot<0) return;
+    constexpr int blocks=up ? 8 : 2;
+    constexpr int rows=up ? 512 : 2048;
+    int j=blockIdx.x*4+threadIdx.x/32;
+    auto w=bank+size_t(slot)*stride+(up ? 0 : 2*projection)+j*blocks*144;
+    auto x=input+(up ? i/8 : i)*blocks;
+    float a,b;
+    if (other<0) {
+        a=row_dot<blocks>(w,x);
+        if constexpr (up) a=expert_activation(a,row_dot<blocks>(w+projection,x));
+    } else {
+        auto y=input+(up ? other/8 : other)*blocks;
+        a=row_dot<blocks,true>(w,x,y,&b);
+        if constexpr (up) {
+            float v;
+            float u=row_dot<blocks,true>(w+projection,x,y,&v);
+            a=expert_activation(a,u);
+            b=expert_activation(b,v);
+        }
+        if (threadIdx.x%32==0) output[other*rows+j]=b;
+    }
+    if (threadIdx.x%32==0) output[i*rows+j]=a;
+}
+
 __global__ void index_rows(const int* slots,Pair* pairs) {
     int i=threadIdx.x;
     pairs[i]={slots[i],i};
@@ -549,7 +596,8 @@ __global__ void index_rows(const int* slots,Pair* pairs) {
 }
 
 void Experts::capture_group(const Byte* bank,const int* table,int count,const float* logits,
-                            const float* input,float* residual,float* work,cudaStream_t stream) {
+                            const float* input,float* residual,float* work,cudaStream_t stream,bool paired,unsigned* stats) {
+    static_assert(4+512+2048+3*packed_words<=group_words);
     const int ranks=count*8;
     auto slots=reinterpret_cast<int*>(work);
     auto pairs=reinterpret_cast<Pair*>(slots+ranks);
@@ -558,8 +606,19 @@ void Experts::capture_group(const Byte* bank,const int* table,int count,const fl
     float* out=mid+ranks*512;
     gpu::resident_slots<false,true><<<count,32,0,stream>>>(logits,table,slots,
                                                          nullptr,nullptr,nullptr,probs);
-    index_rows<<<1,ranks,0,stream>>>(slots,pairs);
-    project(bank,pairs,input,mid,out,out+ranks*2048,count,ranks,nullptr,stream);
+    float* scratch=out+ranks*2048;
+    if (paired) {
+        pair_rows<<<1,ranks,0,stream>>>(slots,pairs,stats);
+        auto x=reinterpret_cast<Activation*>(scratch);
+        auto hidden=x+8*count;
+        gpu::pack_activation<<<8*count,64,0,stream>>>(input,x,nullptr);
+        paired_projection<true><<<dim3(128,ranks),128,0,stream>>>(bank,pairs,x,mid);
+        gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
+        paired_projection<false><<<dim3(512,ranks),128,0,stream>>>(bank,pairs,hidden,out);
+    } else {
+        index_rows<<<1,ranks,0,stream>>>(slots,pairs);
+        project(bank,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);
+    }
     fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual);
 }
 

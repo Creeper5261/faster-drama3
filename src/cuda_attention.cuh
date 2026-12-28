@@ -41,12 +41,10 @@ struct AttentionRows {
     __device__ const float* keys() const {
         return batch ? batch[blockIdx.y].history+offset : kv;
     }
-    // Child B is stored after A, but occupies A's logical time slot.
-    // Keep the original softmax length and reduction order.
-    __device__ int skip() const {
-        return 0;
+    __device__ int first() const { return position ? *position : start; }
+    __device__ int last() const {
+        return batch ? batch[blockIdx.y].position : first()+int(blockIdx.y);
     }
-    __device__ int first() const { return batch ? batch[blockIdx.y].position-int(blockIdx.y) : position ? *position : start; }
     __device__ float* row(int first) const {
         // The Tower scratch is sized for the current batch, not the whole KV.
         int cols = pitch ? pitch : first + gridDim.y;
@@ -58,7 +56,7 @@ struct AttentionRows {
 // than 16 blocks. Each score is still a single warp's ordered FP32 dot.
 template<bool tower>
 __global__ void score_rows(AttentionRows a) {
-    int skip = a.skip(), first = a.first(), last = first + blockIdx.y - skip;
+    int first = a.first(), last = a.last();
     int head = blockIdx.x, lane = threadIdx.x % 32;
     auto q = a.q + blockIdx.y * a.input_stride + head * (tower ? 256 : 512);
     auto k = a.keys() + head / 8 * 256;
@@ -67,7 +65,7 @@ __global__ void score_rows(AttentionRows a) {
     #pragma unroll
     for (int i = 0; i < 8; ++i) query[i] = q[lane + i * 32];
     for (int t = threadIdx.x / 32 + blockIdx.z * 8; t <= last; t += 8 * gridDim.z) {
-        int source = t + (t == last ? skip : 0);
+        int source = t;
         float value = 0;
         #pragma unroll
         for (int i = 0; i < 8; ++i)
@@ -79,7 +77,7 @@ __global__ void score_rows(AttentionRows a) {
 
 template<bool tower, int unroll_count>
 __global__ void apply_rows(AttentionRows a) {
-    int skip = a.skip(), first = a.first(), last = first + blockIdx.y - skip;
+    int first = a.first(), last = a.last();
     int head = blockIdx.x, lane = threadIdx.x;
     float* scores = a.row(first);
     __shared__ float local[1024];
@@ -107,7 +105,7 @@ __global__ void apply_rows(AttentionRows a) {
     #pragma unroll unroll_count
     for (int t = 0; t <= last; ++t) {
         float p = weights[t];
-        int source = t + (t == last ? skip : 0);
+        int source = t;
         result += p * v[source * 1024];
         if constexpr (!tower) total += p;
     }

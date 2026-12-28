@@ -346,17 +346,16 @@ struct Layer {
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
-    void forward(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
+    void forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
                  cudaEvent_t ready=nullptr,bool resident=false,
                  const DecodeRow* batch=nullptr,size_t offset=0) const {
-        auto* state=h.state;
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host==d ? nullptr : host->residual,
                                   &d->header,&host->header);
         inputs.run(u,scratch,s,count);
         if(query.get()) {
             rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->header,batch,offset);
-            gpu::AttentionRows rows{scratch,state,tmp,y,&d->header.position,0,cap,9216,4096,batch,offset};
+            gpu::AttentionRows rows{scratch,state,tmp,y,batch ? nullptr : &d->header.position,0,cap,9216,4096,batch,offset};
             gpu::attention<false>(rows,count,s);
         } else {
             dim3 grid(64,batch ? count : 1);
@@ -385,7 +384,7 @@ struct Layer {
     void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
         h.graph.capture(s,[&] {
-            forward(h,s,host,d,scratch,cap,1,ready);
+            forward(h.state,s,host,d,scratch,cap,1,ready);
             if(ready) experts.capture(layer,d->logits,d->input,&d->header.plan,s,next ? next->bytes : nullptr,
                                       next ? std::min(limit,next->cols*next->rows) : 0);
         });
@@ -453,12 +452,32 @@ struct GroupGraph {
     Device<int> table{40*256};
     Device<float> scratch;
     const unsigned char* weights;
+    const bool paired=[] {
+        auto v=std::getenv("FD3_PAIR_EXPERTS");
+        return v && v[0]=='1' && !v[1];
+    }();
+    Device<unsigned> stats;
     Graph graphs[max_group+1];
     bool built[max_group+1]{};
 
     GroupGraph(int cap,Experts& experts)
-        : scratch(max_group*(16448+std::max(cap*16,512)+8*3200)),
-          weights(experts.resident_bank(table.get(),io.stream)) {}
+        : scratch(max_group*(16448+std::max(cap*16,512)+8*Experts::group_words)),
+          weights(experts.resident_bank(table.get(),io.stream)) {
+#ifdef FD3_BATCH_BENCH
+        if (paired) {
+            stats=Device<unsigned>(1);
+            check(cudaMemsetAsync(stats.get(),0,sizeof(unsigned),io.stream));
+            check(cudaStreamSynchronize(io.stream));
+        }
+#endif
+    }
+#ifdef FD3_BATCH_BENCH
+    ~GroupGraph() {
+        unsigned n;
+        if (stats.get() && cudaMemcpy(&n,stats.get(),sizeof(n),cudaMemcpyDeviceToHost)==cudaSuccess)
+            std::fprintf(stderr,"paired rows=%u\n",n);
+    }
+#endif
 
     void run(std::span<Participant> group,LayerBank& bank,int cap) {
         int n=int(group.size());
@@ -470,12 +489,11 @@ struct GroupGraph {
                 auto* work=scratch.get()+n*(16448+std::max(cap*16,512));
                 gather_rows<<<n,256,0,stream>>>(io.mapped->group,rows.get(),d->residual);
                 size_t offset=0;
-                History unused;
                 for (int i=0;i<40;++i) {
                     auto& layer=bank.layers[i];
-                    layer.forward(unused,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
+                    layer.forward(nullptr,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
                     Experts::capture_group(weights,table.get()+i*256,n,d->logits,d->input,
-                                           d->residual,work,stream);
+                                           d->residual,work,stream,paired,stats.get());
                     offset+=layer.state_count;
                 }
                 scatter_rows<<<n,256,0,stream>>>(d->residual,io.mapped->group);
@@ -487,13 +505,14 @@ struct GroupGraph {
     }
 };
 
+int decode_limit() {
+    auto v=std::getenv("FD3_DECODE_BATCH");
+    return v && v[0]>='2' && v[0]<='8' && !v[1] ? v[0]-'0' : 1;
+}
 struct Scheduler {
     ReadyBatch<Participant,max_group> queue;
     std::unique_ptr<GroupGraph> graph;
-    int limit=[] {
-        auto v=std::getenv("FD3_DECODE_BATCH");
-        return v && v[0]>='2' && v[0]<='8' && !v[1] ? v[0]-'0' : 1;
-    }();
+    const int limit=decode_limit();
 #ifdef FD3_BATCH_BENCH
     unsigned calls[max_group+1]{};
     ~Scheduler() {
@@ -534,7 +553,7 @@ struct CudaBackbone::Impl {
             auto* d=buffer.get();
             segments[i].graph.capture(io.stream,[&] {
                 for (int j=i;j<end;++j) {
-                    bank->layers[j].forward(history[j],io.stream,j==i ? io.mapped : d,
+                    bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
                                             d,scratch.get(),cap,1,nullptr,true);
                     experts.capture_resident(j,d->logits,d->input,d->residual,
                                              j+1==end ? io.mapped->residual : d->residual,io.stream);
@@ -606,7 +625,7 @@ struct CudaBackbone::Impl {
     struct Tile { int index, rows; };
     void submit(int i,Tile tile) {
         if (!io.host[tile.index].header.position) clear_history(i);
-        bank->layers[i].forward(history[i],io.stream,io.mapped+tile.index,buffer.get()+tile.index,
+        bank->layers[i].forward(history[i].state,io.stream,io.mapped+tile.index,buffer.get()+tile.index,
                                 scratch.get(),cap,tile.rows);
     }
     // For paired prompt tiles the first submission starts the pipeline.
@@ -718,7 +737,10 @@ size_t CudaBackbone::budget(const Model&,size_t n) {
     constexpr size_t router = 40*256*width*sizeof(half);
     constexpr size_t recurrent = 30*(4096*128+history_rows*8192);
     const size_t scratch = chunk*(16448+std::max<size_t>(n*16,512));
-    return LayerBank::q8_bytes + router + (24u<<20) + 2*sizeof(Exchange)
+    // One extra graph workspace per shared model, including executable headroom.
+    const size_t group=decode_limit()>1 ? sizeof(Exchange)+(16u<<20)+
+        max_group*(scratch/chunk+8*Experts::group_words)*sizeof(float) : 0;
+    return group + LayerBank::q8_bytes + router + (24u<<20) + 2*sizeof(Exchange)
            + sizeof(float)*(recurrent+n*10*1024+scratch);
 }
 CudaBackbone::CudaBackbone(const Model& m,size_t n,int cpu,int slots,bool adaptive,bool prefetch,uint32_t flags)
