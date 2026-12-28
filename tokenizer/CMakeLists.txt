@@ -1,13 +1,3 @@
-find_program(CARGO cargo REQUIRED)
-set(rust_cmd "${CARGO}")
-if(MINGW)
-    # rustup may default to the MSVC toolchain on a MinGW host.
-    find_program(RUSTUP rustup)
-    if(RUSTUP)
-        set(rust_cmd "${RUSTUP}" run stable-gnu cargo)
-    endif()
-endif()
-
 set(archive "${CMAKE_BINARY_DIR}/cargo/release/${CMAKE_STATIC_LIBRARY_PREFIX}fd3_tokenizer${CMAKE_STATIC_LIBRARY_SUFFIX}")
 add_custom_command(OUTPUT "${archive}"
     COMMAND ${rust_cmd} build --locked --release --target-dir "${CMAKE_BINARY_DIR}/cargo"

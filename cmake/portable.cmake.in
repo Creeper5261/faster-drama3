@@ -14,16 +14,17 @@ endforeach()
 # cargo metadata (which contains absolute paths).
 set(cargo "@rust_cmd@")
 set(rustc "@rustc_cmd@")
+function(install_rust_notices directory)
 execute_process(COMMAND ${cargo} metadata --locked --offline --format-version 1
     --filter-platform x86_64-pc-windows-gnu
-    WORKING_DIRECTORY "@CMAKE_CURRENT_SOURCE_DIR@"
+    WORKING_DIRECTORY "${directory}"
     OUTPUT_VARIABLE metadata COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${metadata}" packages)
 math(EXPR last "${count} - 1")
 foreach(i RANGE ${last})
     string(JSON item GET "${metadata}" packages ${i})
     string(JSON name GET "${item}" name)
-    if(name STREQUAL "fd3_tokenizer")
+    if(name STREQUAL "fd3_tokenizer" OR name STREQUAL "fd3-convert")
         continue()
     endif()
     string(JSON manifest GET "${item}" manifest_path)
@@ -41,6 +42,11 @@ foreach(i RANGE ${last})
         file(INSTALL "${src}/oniguruma/COPYING" DESTINATION "${dest}/oniguruma")
     endif()
 endforeach()
+endfunction()
+install_rust_notices("@CMAKE_CURRENT_SOURCE_DIR@")
+if("@FD3_BUILD_CONVERTER@" STREQUAL "ON")
+    install_rust_notices("@PROJECT_SOURCE_DIR@/tools")
+endif()
 execute_process(COMMAND ${rustc} --print sysroot OUTPUT_VARIABLE sysroot
     OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 file(INSTALL "${sysroot}/share/doc/rust/COPYRIGHT-library.html"
