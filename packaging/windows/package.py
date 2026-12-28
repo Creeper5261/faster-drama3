@@ -1,5 +1,7 @@
 """Build a runtime-free Windows ZIP from native products and audited notices."""
 import argparse
+import json
+import subprocess
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -23,7 +25,15 @@ To repair an installation close all FD3 processes and run Setup.cmd -Force.
 """
 
 
-def package(native, notices, output):
+def package(native, notices, output, static_mingw=False):
+    lock = (HERE / "runtime.lock.json").read_bytes()
+    if static_mingw:
+        for name in NATIVE:
+            deps = subprocess.check_output(["objdump", "-p", str(native / name)])
+            for line in deps.lower().splitlines():
+                if b"dll name: lib" in line:
+                    raise ValueError(f"Unexpected dynamic runtime in {name}: {line!r}")
+        lock = json.dumps([item for item in json.loads(lock) if item["kind"] != "gcc"], indent=2).encode()
     for name in ("ARM-optimized-routines.txt", "fd3-convert/ggml-LICENSE", "gcc", "mingw-w64", "winpthreads"):
         if not (notices / name).exists():
             raise ValueError(f"Missing notice: {name}")
@@ -34,7 +44,8 @@ def package(native, notices, output):
             archive.write(ROOT / "cmake" / name, "bin/" + name)
         for source in sorted((ROOT / "python/faster_drama3").glob("*.py")):
             archive.write(source, "bin/runtime/faster_drama3/" + source.name)
-        for name in ("Setup.cmd", "setup.ps1", "runtime.lock.json"):
+        archive.writestr("runtime.lock.json", lock)
+        for name in ("Setup.cmd", "setup.ps1"):
             archive.write(HERE / name, name)
         archive.write(ROOT / "LICENSE", "LICENSE")
         archive.writestr("NOTICES.txt", NOTICE)
@@ -53,4 +64,5 @@ if __name__ == "__main__":
     parser.add_argument("native", type=Path)
     parser.add_argument("notices", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--static-mingw", action="store_true")
     package(**vars(parser.parse_args()))
