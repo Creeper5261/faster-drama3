@@ -470,9 +470,16 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
     if(trace) *trace<<"cuda cpu_layers="<<cpu<<" slots="<<slots<<" compact="<<compact<<'\n';
     auto& s=*state;
     try {
+        // Code-only benchmark traces must exercise the same resident graphs as production.
+#ifdef FD3_BATCH_BENCH
+        auto activity=s.backbone.begin(nullptr);
+#else
         auto activity=s.backbone.begin(trace);
+#endif
         s.speech.reset(r.seed,r.sampling,r.prompt);
+#ifndef FD3_BATCH_BENCH
         s.speech.sampler().trace(trace!=nullptr);
+#endif
         s.dac.reset();
         int device{};
         if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
