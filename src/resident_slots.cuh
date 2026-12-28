@@ -12,6 +12,11 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
                                       const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr,
                                       float* probs=nullptr) {
     static_assert(!resident || !feedback);
+    if constexpr (resident) {
+        logits+=blockIdx.x*256;
+        slots+=blockIdx.x*8;
+        probs+=blockIdx.x*8;
+    }
     unsigned mask=0;
     int remaining=8;
     if constexpr (feedback) {

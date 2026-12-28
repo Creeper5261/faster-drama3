@@ -47,6 +47,11 @@ public:
     void freeze_hot();
     bool frozen() const;
     bool resident(int layer) const;
+    // Copy the frozen table once. The bank itself belongs to the shared model.
+    const unsigned char* resident_bank(int* table, CUstream_st*);
+    static void capture_group(const unsigned char* bank, const int* table, int count,
+                              const float* logits, const float* input, float* residual,
+                              float* workspace, CUstream_st*);
     void capture_resident(int layer, const float* logits, const float* input,
                           float* residual, float* destination, CUstream_st*);
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,

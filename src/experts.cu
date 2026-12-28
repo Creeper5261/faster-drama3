@@ -109,6 +109,10 @@ void project(const Byte* bank, Routes routes, const float* x, float* mid, float*
 // The ordered FMA chain mirrors expert_quant::accumulate_ranks.
 __global__ void fold_resident(const float* rows,const float* probs,const float* x,float* y) {
     int j=blockIdx.x*128+threadIdx.x;
+    x+=blockIdx.y*2048;
+    y+=blockIdx.y*2048;
+    rows+=blockIdx.y*8*2048;
+    probs+=blockIdx.y*8;
     float v=x[j];
     #pragma unroll
     for (int k=0;k<8;++k) v=__fmaf_rn(probs[k],rows[k*2048+j],v);
@@ -529,6 +533,34 @@ bool Experts::frozen() const { return impl_->frozen; }
 bool Experts::resident(int layer) const {
     auto& h=*impl_;
     return h.hot && h.frozen && !h.feedback && h.slots_in(layer)==256;
+}
+
+const unsigned char* Experts::resident_bank(int* table,cudaStream_t stream) {
+    check(cudaMemcpyAsync(table,impl_->routes.get(),40*256*sizeof(int),cudaMemcpyDeviceToDevice,stream));
+    check(cudaStreamSynchronize(stream));
+    return impl_->cache->get();
+}
+
+namespace {
+__global__ void index_rows(const int* slots,Pair* pairs) {
+    int i=threadIdx.x;
+    pairs[i]={slots[i],i};
+}
+}
+
+void Experts::capture_group(const Byte* bank,const int* table,int count,const float* logits,
+                            const float* input,float* residual,float* work,cudaStream_t stream) {
+    const int ranks=count*8;
+    auto slots=reinterpret_cast<int*>(work);
+    auto pairs=reinterpret_cast<Pair*>(slots+ranks);
+    float* probs=reinterpret_cast<float*>(pairs+ranks);
+    float* mid=probs+ranks;
+    float* out=mid+ranks*512;
+    gpu::resident_slots<false,true><<<count,32,0,stream>>>(logits,table,slots,
+                                                         nullptr,nullptr,nullptr,probs);
+    index_rows<<<1,ranks,0,stream>>>(slots,pairs);
+    project(bank,pairs,input,mid,out,out+ranks*2048,count,ranks,nullptr,stream);
+    fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual);
 }
 
 void Experts::capture_resident(int layer,const float* logits,const float* input,

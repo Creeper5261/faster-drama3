@@ -25,6 +25,10 @@ __device__ inline float reduce(float value) {
 
 // Sixteen query heads share two KV heads. Backbone interleaves each query
 // with its gate. The speech tower stores all queries and then all gates.
+struct DecodeRow {
+    float* history;
+    int position;
+};
 struct AttentionRows {
     const float* q;
     const float* kv;
@@ -32,12 +36,17 @@ struct AttentionRows {
     float* output;
     const int* position;
     int start, pitch, input_stride, output_stride;
+    const DecodeRow* batch=nullptr;
+    size_t offset=0;
+    __device__ const float* keys() const {
+        return batch ? batch[blockIdx.y].history+offset : kv;
+    }
     // Child B is stored after A, but occupies A's logical time slot.
     // Keep the original softmax length and reduction order.
     __device__ int skip() const {
         return 0;
     }
-    __device__ int first() const { return position ? *position : start; }
+    __device__ int first() const { return batch ? batch[blockIdx.y].position-int(blockIdx.y) : position ? *position : start; }
     __device__ float* row(int first) const {
         // The Tower scratch is sized for the current batch, not the whole KV.
         int cols = pitch ? pitch : first + gridDim.y;
@@ -52,7 +61,7 @@ __global__ void score_rows(AttentionRows a) {
     int skip = a.skip(), first = a.first(), last = first + blockIdx.y - skip;
     int head = blockIdx.x, lane = threadIdx.x % 32;
     auto q = a.q + blockIdx.y * a.input_stride + head * (tower ? 256 : 512);
-    auto k = a.kv + head / 8 * 256;
+    auto k = a.keys() + head / 8 * 256;
     float* scores = a.row(first);
     float query[8];
     #pragma unroll
@@ -93,7 +102,7 @@ __global__ void apply_rows(AttentionRows a) {
 
     // Keep the two denominators and their original accumulation orders.
     // Independent KV reads may overlap, but no partial sums are reassociated.
-    const float* v = a.kv + head / 8 * 256 + 512 + lane;
+    const float* v = a.keys() + head / 8 * 256 + 512 + lane;
     float result = 0;
     #pragma unroll unroll_count
     for (int t = 0; t <= last; ++t) {
@@ -113,7 +122,7 @@ __global__ void apply_rows(AttentionRows a) {
 template<bool tower>
 inline void attention(AttentionRows a, int count, cudaStream_t stream) {
     score_rows<tower><<<dim3(16, count, count == 1 ? 16 : 4), 256, 0, stream>>>(a);
-    if (count == 1) apply_rows<tower, 16><<<16, 256, 0, stream>>>(a);
+    if (count == 1 || a.batch) apply_rows<tower, 16><<<dim3(16,count), 256, 0, stream>>>(a);
     else apply_rows<tower, 8><<<dim3(16, count), 256, 0, stream>>>(a);
 }
 } // namespace fd3::gpu

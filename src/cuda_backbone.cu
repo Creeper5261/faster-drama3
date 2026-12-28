@@ -2,6 +2,9 @@
 #include "cuda_backbone.hpp"
 #include <utility>
 #include "cuda_common.cuh"
+#include "ready_batch.hpp"
+#include <cstdio>
+#include <cstdlib>
 #include "cuda_attention.cuh"
 #include "experts.hpp"
 #include "expert_math.hpp"
@@ -165,7 +168,15 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
 constexpr int history_rows=4;
 // Recurrence stays serial in time. One CTA owns a whole normalized
 // head and never reads a neighbor's history, including at ring wrap.
-__global__ void filter(float* history,const float* coeff,float* qkv,const LayerHeader* header,int count,const float* bias,const float* rate) {
+__global__ void filter(float* history,const float* coeff,float* qkv,const LayerHeader* header,int count,const float* bias,const float* rate,
+                       const DecodeRow* batch=nullptr,size_t offset=0) {
+    int position;
+    if (batch) {
+        auto row=batch[blockIdx.y];
+        position=row.position;
+        history=row.history+offset+4096*128;
+        qkv+=blockIdx.y*12352;
+    } else position=header->position;
     int i=blockIdx.x*128+threadIdx.x;
     __shared__ float tmp[4];
     for(int k=0;k<count;++k,qkv+=12352) {
@@ -175,7 +186,7 @@ __global__ void filter(float* history,const float* coeff,float* qkv,const LayerH
             qkv[8192+i]=expf(-rate[i]*(fmaxf(t,0)+log1pf(expf(-fabsf(t)))));
             qkv[8224+i]=sig(qkv[8224+i]);
         }
-        int t=header->position+k;
+        int t=position+k;
         history[(t%history_rows)*8192+i]=qkv[i];
         int prior=t;
         float x=0;
@@ -194,8 +205,13 @@ __global__ void filter(float* history,const float* coeff,float* qkv,const LayerH
         qkv[i]=x;
     }
 }
-__global__ void delta(float* state,const float* qkv,float* y,int count
-) {
+__global__ void delta(float* state,const float* qkv,float* y,int count,
+                      const DecodeRow* batch=nullptr,size_t offset=0) {
+    if (batch) {
+        state=batch[blockIdx.y].history+offset;
+        qkv+=blockIdx.y*12352;
+        y+=blockIdx.y*4096;
+    }
     int row=blockIdx.x*4+threadIdx.x/32, h=row/128, lane=threadIdx.x%32;
     int base=(h/2)*128;
     auto s=reinterpret_cast<float4*>(state+row*128);
@@ -221,8 +237,10 @@ __global__ void gate_delta(float* y,const float* z,const float* gain) {
     __syncthreads();
     y[i]=x*rsqrtf(sum(i%32<4?tmp[i%32]:0.f)/128+1.e-6f)*gain[threadIdx.x]*z[i]*sig(z[i]);
 }
-__global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,const LayerHeader* header) {
-    int h=blockIdx.x, i=threadIdx.x, t=header->position+blockIdx.y;
+__global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,const LayerHeader* header,
+                       const DecodeRow* batch=nullptr,size_t offset=0) {
+    int h=blockIdx.x, i=threadIdx.x, t=batch ? batch[blockIdx.y].position : header->position+blockIdx.y;
+    if (batch) kv=batch[blockIdx.y].history+offset;
     int logical=t;
     qkv+=blockIdx.y*9216;
     float* head=qkv+(h<16?h*512:8192+(h-16)*256);
@@ -266,9 +284,15 @@ __global__ void shared_add(float* x,const float* y,const float* input,const floa
     if (host_input) host_input[offset+j]=input[j];
 }
 
+constexpr int max_group=8;
+struct Participant {
+    DecodeRow row;
+    float* mapped;
+};
 struct Exchange {
     float residual[chunk*width], input[chunk*width], logits[chunk*256];
     LayerHeader header;
+    Participant group[max_group];
 };
 struct History {
     float* state{};
@@ -323,20 +347,24 @@ struct Layer {
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
     void forward(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
-                 cudaEvent_t ready=nullptr,bool resident=false) const {
+                 cudaEvent_t ready=nullptr,bool resident=false,
+                 const DecodeRow* batch=nullptr,size_t offset=0) const {
         auto* state=h.state;
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host==d ? nullptr : host->residual,
                                   &d->header,&host->header);
         inputs.run(u,scratch,s,count);
         if(query.get()) {
-            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->header);
-            gpu::AttentionRows rows{scratch,state,tmp,y,&d->header.position,0,cap,9216,4096};
+            rotary<<<dim3(18,count),256,0,s>>>(scratch,query.get(),key.get(),state,&d->header,batch,offset);
+            gpu::AttentionRows rows{scratch,state,tmp,y,&d->header.position,0,cap,9216,4096,batch,offset};
             gpu::attention<false>(rows,count,s);
         } else {
-            filter<<<64,128,0,s>>>(state+4096*128,filter_w.get(),scratch,&d->header,count,bias.get(),rate.get());
-            delta<<<1024,128,0,s>>>(state,scratch,y,count
-            );
+            dim3 grid(64,batch ? count : 1);
+            int steps=batch ? 1 : count;
+            filter<<<grid,128,0,s>>>(batch ? nullptr : state+4096*128,filter_w.get(),scratch,
+                                     &d->header,steps,bias.get(),rate.get(),batch,offset);
+            grid.x=1024;
+            delta<<<grid,128,0,s>>>(state,scratch,y,steps,batch,offset);
             gate_delta<<<dim3(32,count),128,0,s>>>(y,scratch+8256,gain.get());
         }
         output.run(y,scratch,s,count);
@@ -405,8 +433,78 @@ struct Channel {
         cudaFreeHost(host);
     }
 };
+
+// The graph never captures another session's addresses. Only these descriptors
+// change between replays, including when a shorter request leaves the group.
+__global__ void gather_rows(const Participant* src,DecodeRow* rows,float* x) {
+    int k=blockIdx.x;
+    if (!threadIdx.x) rows[k]=src[k].row;
+    for (int j=threadIdx.x;j<width;j+=256) x[k*width+j]=src[k].mapped[j];
+}
+__global__ void scatter_rows(const float* x,const Participant* dst) {
+    int k=blockIdx.x;
+    for (int j=threadIdx.x;j<width;j+=256) dst[k].mapped[j]=x[k*width+j];
+}
+
+struct GroupGraph {
+    Channel io{true};
+    Device<Exchange> buffer{1};
+    Device<DecodeRow> rows{max_group};
+    Device<int> table{40*256};
+    Device<float> scratch;
+    const unsigned char* weights;
+    Graph graphs[max_group+1];
+    bool built[max_group+1]{};
+
+    GroupGraph(int cap,Experts& experts)
+        : scratch(max_group*(16448+std::max(cap*16,512)+8*3200)),
+          weights(experts.resident_bank(table.get(),io.stream)) {}
+
+    void run(std::span<Participant> group,LayerBank& bank,int cap) {
+        int n=int(group.size());
+        std::copy(group.begin(),group.end(),io.host->group);
+        auto stream=io.stream;
+        if (!built[n]) {
+            graphs[n].capture(stream,[&] {
+                auto* d=buffer.get();
+                auto* work=scratch.get()+n*(16448+std::max(cap*16,512));
+                gather_rows<<<n,256,0,stream>>>(io.mapped->group,rows.get(),d->residual);
+                size_t offset=0;
+                History unused;
+                for (int i=0;i<40;++i) {
+                    auto& layer=bank.layers[i];
+                    layer.forward(unused,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
+                    Experts::capture_group(weights,table.get()+i*256,n,d->logits,d->input,
+                                           d->residual,work,stream);
+                    offset+=layer.state_count;
+                }
+                scatter_rows<<<n,256,0,stream>>>(d->residual,io.mapped->group);
+            });
+            built[n]=true;
+        }
+        graphs[n].launch(stream);
+        check(cudaStreamSynchronize(stream));
+    }
+};
+
+struct Scheduler {
+    ReadyBatch<Participant,max_group> queue;
+    std::unique_ptr<GroupGraph> graph;
+    int limit=[] {
+        auto v=std::getenv("FD3_DECODE_BATCH");
+        return v && v[0]>='2' && v[0]<='8' && !v[1] ? v[0]-'0' : 1;
+    }();
+#ifdef FD3_BATCH_BENCH
+    unsigned calls[max_group+1]{};
+    ~Scheduler() {
+        for (int n=1;n<=max_group;++n) if (calls[n])
+            std::fprintf(stderr,"decode width=%d launches=%u\n",n,calls[n]);
+    }
+#endif
+};
 } // namespace
 struct CudaBackbone::Impl {
+    std::shared_ptr<Scheduler> scheduler=std::make_shared<Scheduler>();
     Channel io;
     Device<Exchange> buffer{2};
     Device<float> scratch;
@@ -472,7 +570,7 @@ struct CudaBackbone::Impl {
         capture();
     }
     Impl(Impl& src, ShareWeights tag)
-        : io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
+        : scheduler(src.scheduler),io(src.io.ready!=nullptr), scratch(chunk*(16448+std::max(src.cap*16,512))),
           bank(src.bank),
           experts(src.experts,tag), active(src.active), gain(src.gain), cap(src.cap), lookahead(src.lookahead) {
         capture();
@@ -668,6 +766,24 @@ Vec CudaBackbone::step(Vec x) {
     h.header.position=b.position;
     bool direct=!first && b.position && !b.trace;
     if (direct && !b.segmented) b.prepare_segments();
+    auto& scheduler=*b.scheduler;
+    if (direct && scheduler.limit>1 && b.segments[0].end==40) {
+        scheduler.queue.submit({{b.history_storage.get(),b.position},b.io.mapped->residual},
+                               scheduler.limit,[&](std::span<Participant> group) {
+#ifdef FD3_BATCH_BENCH
+            ++scheduler.calls[group.size()];
+#endif
+            if (group.size()==1) {
+                b.segments[0].graph.launch(b.io.stream);
+                check(cudaStreamSynchronize(b.io.stream));
+            } else {
+                if (!scheduler.graph) scheduler.graph=std::make_unique<GroupGraph>(b.cap,b.experts);
+                scheduler.graph->run(group,*b.bank,b.cap);
+            }
+        });
+        ++b.position;
+        return b.finish(h.residual);
+    }
     for (int i=first;i<40;) {
         if (direct && b.segments[i].end) {
             b.segments[i].graph.launch(b.io.stream);
