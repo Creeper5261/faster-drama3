@@ -1,5 +1,17 @@
 @echo off
 setlocal DisableDelayedExpansion
+if exist "%~dp0..\Setup.cmd" if not exist "%~dp0.runtime-ready" (
+    setlocal
+    set "FD3_NO_PAUSE=1"
+    call "%~dp0..\Setup.cmd"
+    if errorlevel 1 (
+        endlocal
+        echo Setup failed. Retry Setup.cmd in the extracted folder.
+        if not defined FD3_NO_PAUSE pause
+        exit /b 1
+    )
+    endlocal
+)
 set "bin=%~dp0"
 set "model=%~1"
 set "fetch="

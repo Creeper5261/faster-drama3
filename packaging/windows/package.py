@@ -1,0 +1,56 @@
+"""Build a runtime-free Windows ZIP from native products and audited notices."""
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+NATIVE = ("fd3_api.dll", "faster-drama3.exe", "fd3.exe", "fd3-server.exe", "fd3-inspect.exe")
+NOTICE = """This preview includes the FD3 binaries and Python sources. See LICENSE and licenses/
+for the project, Arm routines, Rust dependencies, toolchain and vendor notices.
+No model, driver or standalone third-party runtime package is included.
+
+Setup.cmd retrieves the archives listed in runtime.lock.json directly from their
+publishers. Their terms apply separately. See https://docs.nvidia.com/cuda/eula/
+and the license files under licenses/, bin/runtime and bin/audio after setup.
+The embedded Python search path is restricted to this installation. Keep the
+audio libraries replaceable. Do not redistribute the installed tree without
+reviewing vendor terms and applicable source and relinking obligations.
+
+For offline setup, put the unmodified archives in one directory under their
+original filenames and run Setup.cmd -Cache "path-to-directory".
+To repair an installation close all FD3 processes and run Setup.cmd -Force.
+"""
+
+
+def package(native, notices, output):
+    for name in ("ARM-optimized-routines.txt", "gcc", "mingw-w64", "winpthreads"):
+        if not (notices / name).exists():
+            raise ValueError(f"Missing notice: {name}")
+    with ZipFile(output, "x", ZIP_DEFLATED) as archive:
+        for name in NATIVE:
+            archive.write(native / name, "bin/" + name)
+        for name in ("fd3-first-run.cmd", "fd3-bench.cmd"):
+            archive.write(ROOT / "cmake" / name, "bin/" + name)
+        for source in sorted((ROOT / "python/faster_drama3").glob("*.py")):
+            archive.write(source, "bin/runtime/faster_drama3/" + source.name)
+        for name in ("Setup.cmd", "setup.ps1", "runtime.lock.json"):
+            archive.write(HERE / name, name)
+        archive.write(ROOT / "LICENSE", "LICENSE")
+        archive.writestr("NOTICES.txt", NOTICE)
+        for path in sorted(notices.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(path)
+            if path.is_file():
+                data = path.read_bytes()
+                if data.startswith(b"MZ") or b"\0" in data:
+                    raise ValueError(f"Unexpected binary in notices: {path}")
+                archive.writestr("licenses/" + path.relative_to(notices).as_posix(), data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("native", type=Path)
+    parser.add_argument("notices", type=Path)
+    parser.add_argument("output", type=Path)
+    package(**vars(parser.parse_args()))
