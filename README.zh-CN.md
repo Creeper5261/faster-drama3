@@ -21,7 +21,7 @@ Built with Fish Audio.
 pip install faster-drama3
 ```
 
-使用支持 AVX2 的 x86-64 机器、兼容的 NVIDIA 驱动和全新的 Python 3.12 虚拟环境。Windows 使用 CUDA 13，Linux 使用 CUDA 12 且要求 glibc 2.38 或更新版本。Linux 已在 WSL 的 RTX 4060 Laptop 上测试。建议从 Linux 文件系统加载权重，从 Windows 挂载目录首次加载可能需要数分钟。
+推荐使用 Python 3.12 虚拟环境。Windows 需支持 CUDA 13 的 NVIDIA 驱动，Linux 需支持 CUDA 12 的驱动和 glibc 2.38 或更高版本。
 
 需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
@@ -205,7 +205,7 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 ## 硬件与测速
 
-预览版在 Windows 11 和 RTX 4060 Laptop 8 GB 上做过实机验证。CPU 需支持 x64、AVX2、FMA 和 F16C，显卡驱动需兼容 CUDA 13。其余已编译架构尚未逐卡实测。
+CPU 需支持 x86-64、AVX2、FMA 和 F16C。使用 WSL 时，建议把权重放在 Linux 文件系统中以加快加载。
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。完整模型建议配备 32 GB 系统内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 
@@ -217,7 +217,7 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 ## 源码构建
 
-Linux x86-64 需要 CMake 3.20 或更新版、C++20 编译器、OpenMP、稳定版 Rust 和 Cargo。NVIDIA 构建还需要支持 C++20 的 CUDA Toolkit 和 cuBLAS。按显卡计算能力设置架构，测试机为 89。
+Linux x86-64 需要 CMake 3.20 或更新版、C++20 编译器、OpenMP、稳定版 Rust 和 Cargo。NVIDIA 构建还需要支持 C++20 的 CUDA Toolkit 和 cuBLAS。按显卡计算能力设置架构。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89

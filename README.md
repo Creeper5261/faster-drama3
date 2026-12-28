@@ -21,7 +21,7 @@ Built with Fish Audio.
 pip install faster-drama3
 ```
 
-Use an x86-64 machine with AVX2, a compatible NVIDIA driver and a fresh Python 3.12 environment. Windows uses CUDA 13 and Linux uses CUDA 12 with glibc 2.38 or newer. Linux GPU testing covers the RTX 4060 Laptop under WSL. For WSL, prefer a Linux filesystem for model weights. Allow several minutes on first load across a Windows mount.
+We recommend Python 3.12 in a virtual environment. Use an NVIDIA driver compatible with CUDA 13 on Windows or CUDA 12 on Linux (glibc 2.38+).
 
 For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
@@ -205,7 +205,7 @@ Use speed 1.0. The server listens on loopback without authentication. Keep it of
 
 ## Hardware and performance
 
-The preview was tested on Windows 11 with an RTX 4060 Laptop 8 GB. Use an x64 CPU with AVX2, FMA and F16C, and an NVIDIA driver compatible with CUDA 13. Other compiled GPU architectures have not been tested on hardware.
+Use an x86-64 CPU with AVX2, FMA and F16C. On WSL, store weights in the Linux filesystem for faster loading.
 
 A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for the full model. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
@@ -217,7 +217,7 @@ Drag the model onto `fd3-bench.cmd` for the same workflow. Use a fresh report fi
 
 ## Build from source
 
-On Linux x86-64, install CMake 3.20+, a C++20 compiler, OpenMP and stable Rust with Cargo. For NVIDIA builds, add a CUDA toolkit with C++20 support and cuBLAS. Set the architecture for your GPU (89 for the tested laptop).
+On Linux x86-64, install CMake 3.20+, a C++20 compiler, OpenMP and stable Rust with Cargo. For NVIDIA builds, add a CUDA toolkit with C++20 support and cuBLAS. Set the architecture for your GPU.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89
