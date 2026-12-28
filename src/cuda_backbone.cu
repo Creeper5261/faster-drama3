@@ -842,6 +842,11 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         use_hot=value && value[0]=='1' && !value[1];
     }
 #endif
+    // The envelope keeps its original tile boundaries. Only move the
+    // expert dot products when the entire frozen model is resident.
+    bool resident_envelope=!use_hot;
+    for (int i=0;resident_envelope && i<40;++i)
+        resident_envelope=b.experts.resident(i);
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
         if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");
@@ -864,7 +869,7 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         fill(0,0,first);
         if (second) fill(1,first,second);
         for (int i=0;i<40;++i) {
-            b.layer(i,first,use_hot,0,second);
+            b.layer(i,first,use_hot || resident_envelope,0,second);
             if (second) b.layer(i,second,use_hot,1,first);
         }
         for (int k=0;k<n;++k) {
