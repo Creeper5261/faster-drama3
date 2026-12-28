@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from http.client import HTTPException
+from urllib.error import HTTPError
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,23 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _bundle
 
-CARD = "https://huggingface.co/Jmica/Drama-3-GGUF"
+# Switch only after the Hub commit and access policy have been verified.
+BASE_PIN = None  # (repository, immutable revision)
+REPO = "Jmica/Drama-3-GGUF"
 REVISION = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
 FILE = "drama-3-backbone-8bit-experts-Q4_K_S.gguf"
 SIZE = 24603394560
 DIGEST = "4ffc1028e0133497a551c5661a6b709639c4ac0da38b8d421ee51f52ab4b0574"
+if BASE_PIN:
+    REPO, REVISION = BASE_PIN
+    FILE = "drama3-Q4_K.gguf"
+    SIZE = 24615863136
+    DIGEST = "10834600dded71f04ed6f2c48eaa4c62cf529e06469c7a4b72428c02c46dfc5a"
+CARD = f"https://huggingface.co/{REPO}"
+TERMS = {
+    "LICENSE": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
+    "Notice": "8782eb5c502699aafc63a6b826d69350544d723e96cf46d0a2c3129af9a22210",
+}
 CHUNK = 4 * 1024 * 1024
 
 
@@ -40,6 +53,45 @@ def _digest(file):
     return digest.hexdigest()
 
 
+def _open(url, **headers):
+    request = Request(url, headers={"Accept-Encoding": "identity", **headers})
+    if BASE_PIN and url.startswith("https://huggingface.co/"):
+        token = os.getenv("HF_TOKEN")
+        if token:
+            # Signed CDN redirects must never receive the user's Hub credentials.
+            request.add_unredirected_header("Authorization", "Bearer " + token)
+    try:
+        return build_opener(_HTTPS).open(request, timeout=60)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code in (401, 403) and BASE_PIN:
+            raise ValueError(f"Review and accept access terms at {CARD}, then set HF_TOKEN for downloads") from None
+        raise
+
+
+def _terms(path):
+    """Deliver the original agreement and change notice without replacing local files."""
+    folder = path.parent / (path.name + ".license")
+    if folder.is_symlink():
+        raise ValueError("Refusing linked license directory")
+    folder.mkdir(exist_ok=True)
+    for name, digest in TERMS.items():
+        target = folder / name
+        if target.is_symlink():
+            raise ValueError("Refusing linked license file")
+        if not target.exists():
+            with _open(f"{CARD}/resolve/{REVISION}/{name}") as response:
+                data = response.read(65537)
+            if len(data) > 65536 or sha256(data).hexdigest() != digest:
+                raise ValueError(f"Invalid {name} from model repository")
+            with TemporaryDirectory(dir=folder) as stage:
+                tmp = Path(stage) / name
+                tmp.write_bytes(data)
+                os.link(tmp, target)
+        if not target.is_file() or target.stat().st_size > 65536 or sha256(target.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Existing {name} differs from the distribution. Kept unchanged")
+
+
 def _download(file, url, directory):
     start = file.seek(0, os.SEEK_END)
     if start > SIZE:
@@ -51,9 +103,8 @@ def _download(file, url, directory):
     if free < remaining:
         raise OSError(f"Need {remaining:,} more bytes for the model, only {free:,} available. "
                       "Choose another destination or reuse a compatible GGUF")
-    request = Request(url, headers={"Range": f"bytes={start}-", "Accept-Encoding": "identity"})
     try:
-        with build_opener(_HTTPS).open(request, timeout=60) as response:
+        with _open(url, Range=f"bytes={start}-") as response:
             if response.status == 206:
                 if response.headers.get("Content-Range") != f"bytes {start}-{SIZE-1}/{SIZE}":
                     raise ValueError("Unexpected byte range. Partial download retained")
@@ -101,6 +152,10 @@ def fetch(path, *, mirror=False):
                     return "verified existing"
         raise FileExistsError("Different destination already exists. Use another name")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if BASE_PIN:
+        if mirror:
+            raise ValueError("Use the official Hub endpoint for the licensed base model")
+        _terms(path)
     partial = path.with_name(path.name + "." + DIGEST[:12] + ".part")
     if partial.is_symlink() or (partial.exists() and not partial.is_file()):
         raise ValueError("Invalid partial download path")
@@ -138,7 +193,7 @@ def _hub_file():
     cache = Path(os.getenv("XDG_CACHE_HOME", "~/.cache")).expanduser()
     home = Path(os.getenv("HF_HOME", cache / "huggingface")).expanduser()
     hub = Path(os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE") or home / "hub")
-    repo = hub.expanduser() / "models--Jmica--Drama-3-GGUF"
+    repo = hub.expanduser() / ("models--" + REPO.replace("/", "--"))
     for file in (repo / "snapshots" / REVISION / FILE, repo / "blobs" / DIGEST):
         if file.is_file() and file.stat().st_size == SIZE:
             return file.resolve()
@@ -272,7 +327,7 @@ def check(path, library=None, verify=False):
         if file.read(4) != b"GGUF":
             raise ValueError("Expected GGUF weights. Check for an HTML error page or Git LFS pointer")
         if verify and (path.stat().st_size != SIZE or _digest(file) != DIGEST):
-            raise ValueError("Does not match the pinned V2 community GGUF. Omit --verify for custom weights")
+            raise ValueError("Does not match the pinned community GGUF. Omit --verify for custom weights")
     # Let the native model loader validate the complete tensor inventory and tokenizer.
     with Session(path, library=library) as session:
         rows = session.prompt_rows("Hello.")
@@ -293,8 +348,8 @@ def configure(commands):
     verify = sub.add_parser("check", help="Test native loading of an existing single-file GGUF")
     verify.add_argument("path", type=Path)
     verify.add_argument("--library")
-    verify.add_argument("--verify", action="store_true", help="Also require the pinned V2 SHA-256")
-    download = sub.add_parser("fetch", help="Download the pinned Jmica V2 GGUF. Repeat to resume")
+    verify.add_argument("--verify", action="store_true", help="Also require the pinned SHA-256")
+    download = sub.add_parser("fetch", help="Download the pinned GGUF. Repeat to resume")
     download.add_argument("path", type=Path, help="Destination GGUF file")
     download.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
     listing = sub.add_parser("list", help="Show local model names and paths")
@@ -353,7 +408,7 @@ def run(args):
         return
     if args.action == "check":
         return check(args.path, args.library, args.verify)
-    print(f"Jmica V2 community GGUF (256 routed experts per layer). See {CARD}\n"
+    print(f"{REPO} GGUF (256 routed experts per layer). See {CARD}\n"
           f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
           f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
     if args.action == "pull":

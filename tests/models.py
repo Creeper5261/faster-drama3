@@ -23,7 +23,7 @@ class Downloads(unittest.TestCase):
         self.data = b"GGUF" + bytes(range(100))
         digest = sha256(self.data).hexdigest()
         self.part = self.dest.with_name(self.dest.name + "." + digest[:12] + ".part")
-        settings = patch.multiple(models, DIGEST=digest, SIZE=len(self.data), CHUNK=16)
+        settings = patch.multiple(models, DIGEST=digest, SIZE=len(self.data), CHUNK=16, BASE_PIN=None)
         settings.start()
         self.addCleanup(settings.stop)
         mock = patch.object(models, "build_opener")
@@ -84,12 +84,42 @@ class Downloads(unittest.TestCase):
             models.fetch(self.dest)
         self.assertFalse(self.dest.exists())
 
+    def test_licensed_download(self):
+        docs = {"LICENSE": b"terms", "Notice": b"changes"}
+        terms = {k: sha256(v).hexdigest() for k, v in docs.items()}
+        replies = [io.BytesIO(x) for x in (*docs.values(), self.data)]
+        for reply in replies:
+            reply.status, reply.headers = 200, {}
+        self.open.side_effect = replies
+        with patch.multiple(models, BASE_PIN=True, TERMS=terms), patch.dict(os.environ, HF_TOKEN="test"):
+            models.fetch(self.dest)
+            for name, content in docs.items():
+                self.assertEqual((self.dest.parent / "demo.gguf.license" / name).read_bytes(), content)
+            for call in self.open.call_args_list:
+                request = call.args[0]
+                self.assertTrue(request.has_header("Authorization"))
+                redirected = models._HTTPS().redirect_request(request, None, 302, "", {},
+                                                               "https://cdn.example/file")
+                self.assertFalse(redirected.has_header("Authorization"))
+            self.assertEqual(self.dest.read_bytes(), self.data)
+
+    def test_terms_fail_closed(self):
+        with patch.object(models, "BASE_PIN", True):
+            with self.assertRaisesRegex(ValueError, "official"):
+                models.fetch(self.dest, mirror=True)
+            self.open.assert_not_called()
+            self.reply(200, b"wrong license")
+            with self.assertRaisesRegex(ValueError, "Invalid LICENSE"):
+                models.fetch(self.dest)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(self.part.exists())
+
     def test_unexpected_input_before_native_load(self):
         self.dest.write_bytes(b"<html>")
         with self.assertRaisesRegex(ValueError, "GGUF"):
             models.check(self.dest)
         self.dest.write_bytes(b"GGUF")
-        with self.assertRaisesRegex(ValueError, "V2"):
+        with self.assertRaisesRegex(ValueError, "pinned"):
             models.check(self.dest, verify=True)
 
 
@@ -167,7 +197,7 @@ class Registry(unittest.TestCase):
     def test_reuse_pinned_hub_and_registered_weights(self):
         hub = self.root / "hub"
         digest = sha256(self.source.read_bytes()).hexdigest()
-        blob = hub / "models--Jmica--Drama-3-GGUF" / "blobs" / digest
+        blob = hub / ("models--" + models.REPO.replace("/", "--")) / "blobs" / digest
         blob.parent.mkdir(parents=True)
         blob.write_bytes(self.source.read_bytes())
         with patch.dict(os.environ, HF_HUB_CACHE=str(hub)), patch.multiple(
