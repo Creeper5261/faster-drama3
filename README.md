@@ -17,8 +17,6 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-Built with Fish Audio.
-
 [Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start

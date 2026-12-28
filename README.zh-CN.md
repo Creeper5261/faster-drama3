@@ -17,8 +17,6 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-Built with Fish Audio.
-
 [双路示例](#双路共享权重) · [性能实测](#性能实测) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
