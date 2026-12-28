@@ -76,6 +76,12 @@ def wait_count(pool, n):
 
 
 class Admission(unittest.TestCase):
+    def test_listener_covers_admitted_burst(self):
+        pool = Pool([Source() for _ in range(8)], 24)
+        self.addCleanup(pool.close)
+        with Server(pool) as server:
+            self.assertGreaterEqual(server.request_queue_size, 36)
+
     def test_burst_requires_progress_from_every_active_lane(self):
         release, advance = Event(), Event()
         started = [Event(), Event()]

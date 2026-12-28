@@ -265,13 +265,17 @@ class Server(ThreadingHTTPServer):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
         self.queue_wait_ms = queue_wait_ms
+        # listen() runs inside the base constructor. A backlog smaller than
+        # a burst of admitted clients can add a full TCP retry before accept().
+        capacity = pool.capacity + pool.state()["max_queue"] + 4
+        self.request_queue_size = max(self.request_queue_size, min(capacity, socket.SOMAXCONN))
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
         self.pool = pool
         self.instance_id = uuid4().hex
         self.stats_lock = Lock()
         self.disconnects = 0
-        self._slots = BoundedSemaphore(pool.capacity + pool.state()["max_queue"] + 4)
+        self._slots = BoundedSemaphore(capacity)
 
     def watch_stdin(self, fd):
         """An owning process can close its private input pipe to request shutdown."""
