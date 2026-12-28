@@ -6,7 +6,48 @@ Generate speech locally with Fish Audio Drama-3. Turn one line into a WAV, narra
 
 The native engine runs the full 256-expert model. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
 
-[Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
+[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
+
+## Benchmarks
+
+An RTX 4060 Laptop on Windows generated **32.3 seconds of dialogue in 17.3 seconds** with a 4 GiB GPU plan after warm-up.
+
+| RTX GPU · OS | Configuration | Whole request | Steady stream | Median first PCM | Extra VRAM |
+|---|---|---:|---:|---:|---:|
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | 163 ms | 5,973 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | 181 ms | 3,970 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | 165 ms | 5,996 MiB |
+| 4090 · Linux | GPU resident | 7.55× | 8.09× | 33 ms | 20,797 MiB |
+
+**1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage.
+
+<details>
+<summary>Reference reuse, long text, two streams and test setup</summary>
+
+Three requests reused the same encoded reference and cached prefix. The long-text run generated 34 seconds of continuous audio from a single 140-character passage. Both used a 4 GiB plan on the laptop and full GPU residency on the 4090.
+
+| RTX GPU · OS | Configuration | Whole request | Steady stream | Median first PCM | Extra VRAM |
+|---|---|---:|---:|---:|---:|
+| 4060 Laptop · Windows | Cached voice | 1.75× | 1.95× | 177 ms | 3,977 MiB |
+| 4060 Laptop · WSL2 | Cached voice | 1.79× | 1.96× | 191 ms | 3,994 MiB |
+| 4090 · Linux | Cached voice | 6.21× | 6.61× | 35 ms | 20,822 MiB |
+| 4060 Laptop · Windows | Long text | 1.77× | 1.93× | 1,656 ms | 3,973 MiB |
+| 4060 Laptop · WSL2 | Long text | 1.92× | 2.00× | 722 ms | 3,987 MiB |
+| 4090 · Linux | Long text | 6.46× | 6.77× | 250 ms | 20,891 MiB |
+
+Two sessions shared one model. Combined throughput counts both streams over the elapsed time of each pair.
+
+| RTX GPU · OS | Pairs | Combined throughput | Extra VRAM |
+|---|---:|---:|---:|
+| 4060 Laptop · WSL2 | 6 | 2.13× | 3,966 MiB |
+| 4090 · Linux | 6 | 10.35× | 21,004 MiB |
+
+Earlier engine build, full 256-expert Drama-3 base model, Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
+
+RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · calibrated expert placement. RTX 4090 24 GB · Xeon Silver 4316 · Linux. [Run your own benchmark](#hardware-and-performance).
+
+</details>
 
 ## Quick start on Windows
 
