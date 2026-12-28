@@ -25,6 +25,52 @@ The [automatic plan](../include/fd3.h) sizes the expert pool after accounting fo
 
 ## When system memory is tight
 
-Windows RC2 supports a [single-session SSD mode](../README.md#optional-low-memory-mode) using the original mapped GGUF. It tracks selected expert rows and asks Windows to release colder pages. File cache, non-expert tensors, decoding state and other applications remain outside that budget. Expect extra reads on a cold start.
+The Windows CUDA package supports a [single-session SSD mode](../README.md#optional-low-memory-mode) using the original mapped GGUF. It tracks selected expert rows and asks Windows to release colder pages. File cache, non-expert tensors, decoding state and other applications remain outside that budget. Expect extra reads on a cold start.
 
 The example uses a 9 GiB expert target. Test with the actual desktop workload and compare first use, repeated lines and stalls. The published laptop benchmarks used 48 GB of RAM. They do not establish a minimum RAM requirement or a throughput guarantee for a 16 GB machine.
+
+## Replay the eight-stream HTTP benchmarks
+
+Use a Linux GPU with room for all 256 experts per layer and eight sessions. Run from the repository root with the RC4 server wheel installed. The harness starts its own loopback service and checks full GPU residency. Stop other GPU workloads first.
+
+Put a compatible base model at `drama3.gguf` or change the path below. In `refs/`, supply three short mono 44.1 kHz PCM16 clips named `a.wav`, `b.wav`, `c.wav` with matching UTF-8 transcripts `a.txt`, `b.txt`, `c.txt`. Add `story.txt` with a passage lasting about 42 seconds. The original clips encoded to 71, 105 and 72 frames. Use your own material. The workload is reproducible, but the audio length, routing and timings will vary.
+
+```sh
+python -m pip install "faster-drama3[server]==0.1.0rc4"
+export FD3_DECODE_BATCH=8
+LIB=$(python -c 'from faster_drama3 import _bundle; print(_bundle.library())')
+python bench/http_sweep.py drama3.gguf refs takes --library "$LIB" --sessions 8 --repeat 2 --scenarios same switch mixed burst long
+python bench/http_sweep.py drama3.gguf refs traffic --library "$LIB" --sessions 8 --scenarios arrivals repeat varied varied_hot flood flood_hot
+```
+
+Use fresh output directory names on each run. The [harness](../bench/http_sweep.py) sets 1,792 positions per session, compact Tower, 512 MiB of prefix cache and 24 queue slots. Each run warms up separately. The long phase sends the same passage and seed 17 eight times. The switch phase rotates three cached voices over 24 requests. The [arrival schedules](../bench/arrival_schedule.py) cover four 62-request phases and two 32-request bursts.
+
+Run this in the same directory to compute completed requests, combined throughput and median first PCM. The mixed result divides total audio by the sum of the six phase durations, including queueing and idle gaps. Warm-up is excluded. First PCM is measured from scheduled arrival for mixed traffic and from request start for simultaneous clients.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+from statistics import median
+
+def report(folder, *phases):
+    done = total = seconds = elapsed = 0
+    first = []
+    for phase in phases:
+        rows = json.loads((Path(folder) / (phase + ".json")).read_text())["rows"]
+        total += len(rows)
+        start = lambda r: r.get("due", r["start"])
+        elapsed += max(r["end"] for r in rows) - min(map(start, rows))
+        for r in rows:
+            if not r.get("busy"):
+                done += 1
+                seconds += r["seconds"]
+                first.append(1000 * (r["packets"][0][0] - start(r)))
+    print(phases[0], f"{done}/{total}", f"{seconds/elapsed:.2f}x",
+          f"{median(first):.1f} ms" if first else "no audio")
+
+report("takes", "long")
+report("takes", "switch")
+report("traffic", "arrivals", "repeat", "varied", "varied_hot", "flood", "flood_hot")
+PY
+```

@@ -118,17 +118,31 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 长文测试约 20 秒生成合计 335 秒音频。混合负载的首包包含等待其他用户完成的时间。交互场景建议限制队列长度，或为新请求留出空闲会话。
 
-在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。以下为早期版本的通用基座实测，未开启 SSD 模式。
+在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。Windows 4 GiB 双路数据来自 RC4，其余为早期版本实测，均未开启 SSD 模式。
 
 | RTX 显卡 · 系统 | 配置 | 单路整句 | 单路稳态 | 双路总吞吐 | 单路首包¹ | 单路显存² |
 |---|---|---:|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | — | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.19×** | 168 ms | 3,938 MiB |
 | 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
 | 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
 | 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
 | 4090 · Linux | 专家全驻留 | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
 **1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。横线表示该配置没有双路实测数据。
+
+### 复现并发测试
+
+注册模型后，在空闲 GPU 上运行。第一条复现 Windows 4 GiB 双路短句测试，第二条在 Linux 上快速检查八路总吞吐。两条命令都会启动独立服务，结果查看 `throughput_x`。
+
+```powershell
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 2 -t "I saved you a seat." -t "Please close the door." --report paired.json
+```
+
+```sh
+FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessions 8 --clients 8 --repeat 8 --report eight.json
+```
+
+[复现 4090 表格中的三种 HTTP 负载](docs/runtime.md#replay-the-eight-stream-http-benchmarks) · 长文八路、缓存角色轮换和 312 次混合请求需要参考音频和长文。上面的快速检查只使用短句。
 
 [执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
 

@@ -118,17 +118,31 @@ Batching starts with at least three active decoders and full expert residency. A
 
 The long run delivered 335 seconds of audio in about 20 seconds. The mixed run includes waiting behind other users. For interactive clients, limit the queue or leave sessions available for new requests.
 
-An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. These base-model measurements come from an earlier build with SSD mode off.
+An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. The Windows 4 GiB two-stream result comes from RC4. Other rows and single-stream results use earlier builds. SSD mode was off.
 
 | RTX GPU · OS | Configuration | Single · whole | Single · steady | Two · combined | Single · first PCM¹ | Single · VRAM² |
 |---|---|---:|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | — | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.19×** | 168 ms | 3,938 MiB |
 | 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
 | 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
 | 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
 | 4090 · Linux | GPU resident | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
+
+### Benchmark concurrent streams
+
+After registering the model, run on an idle GPU. The first command repeats the Windows 4 GiB two-stream test. The second is a quick eight-stream check on Linux. Each starts its own server and reports `throughput_x`.
+
+```powershell
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 2 -t "I saved you a seat." -t "Please close the door." --report paired.json
+```
+
+```sh
+FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessions 8 --clients 8 --repeat 8 --report eight.json
+```
+
+[Replay the three 4090 HTTP workloads](docs/runtime.md#replay-the-eight-stream-http-benchmarks) with reference clips and a long passage. The quick check above uses short lines only.
 
 [How it works](docs/performance.md) · [Benchmark details](docs/benchmark.md) · [Runtime settings](docs/runtime.md) · [Streaming from C](docs/streaming.md)
 
