@@ -6,7 +6,7 @@ Generate speech locally with Fish Audio Drama-3. Turn one line into a WAV, narra
 
 The native engine runs the full 256-expert model. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
 
-[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
+[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
 
 ## Benchmarks
 
@@ -51,7 +51,7 @@ RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · cal
 
 ## Quick start on Windows
 
-The Windows preview contains no model weights or voices. Redistribution review for the bundled runtimes is pending. Please do not redistribute the package.
+Use a fresh, writable folder. The first drag-and-drop downloads runtimes from their publishers, verifies SHA-256 and installs them locally. You can also run `Setup.cmd` first. Bring your own model and recordings.
 
 1. Extract the Windows x64 CUDA 13 ZIP. Keep the directory structure intact.
 2. Drag a compatible single-file Drama-3 GGUF onto `bin\fd3-first-run.cmd`. The script checks the model, generates a sample and prints its location.
@@ -61,7 +61,9 @@ The Windows preview contains no model weights or voices. Redistribution review f
 .\faster-drama3.exe -m .\drama3.gguf -t "The last train leaves at seven." --seed 17 --vram-mib 4096 --compact-tower -o hello.wav
 ```
 
-The native CLI writes 44.1 kHz mono PCM16 WAV. The Windows package includes the service runtime. You do not need WSL, PyTorch, a separate Python installation or a CUDA Toolkit.
+The native CLI writes 44.1 kHz mono PCM16 WAV. You do not need WSL, PyTorch, a separate Python installation or a CUDA Toolkit.
+
+For offline setup, save the files listed in `runtime.lock.json` under their original names and run `Setup.cmd -Cache "archive-directory"`.
 
 ### Get a model
 
@@ -148,9 +150,9 @@ For the CPU reference build, omit both CUDA options and the GPU flags at generat
 
 ### Optional low-memory mode
 
-Source builds also support text-prefill reuse, delayed admission for concurrent requests and a single-session SSD expert cache. The Windows RC1 package predates these features.
+Windows RC2 includes an optional single-session SSD expert cache. It is off by default.
 
-For Windows CUDA builds, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
+When building Windows CUDA from source, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
 
 ```powershell
 $env:FD3_SSD_MAPPED = "3"

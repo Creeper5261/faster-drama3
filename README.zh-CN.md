@@ -6,7 +6,7 @@
 
 引擎保留全部 256 个专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
 
-[性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) · [模型下载](https://huggingface.co/Jmica/Drama-3-GGUF) · [源码构建](#源码构建)
+[性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [模型下载](https://huggingface.co/Jmica/Drama-3-GGUF) · [源码构建](#源码构建)
 
 ## 性能实测
 
@@ -51,7 +51,7 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 
 ## Windows 快速开始
 
-Windows 预览包不含模型和录音。第三方运行库的再分发审查尚未完成，请勿转发安装包。
+请解压到新的可写目录。首次拖入模型时会自动从上游下载运行库，校验 SHA-256 后安装到当前目录。也可先双击 `Setup.cmd`。模型和录音需自备。
 
 1. 解压 Windows x64 CUDA 13 版本，保留目录结构。
 2. 把兼容的单文件 Drama-3 GGUF 拖到 `bin\fd3-first-run.cmd` 上。脚本会检查模型、生成试听并显示保存位置。
@@ -61,7 +61,9 @@ Windows 预览包不含模型和录音。第三方运行库的再分发审查尚
 .\faster-drama3.exe -m .\drama3.gguf -t "末班车七点就开了，我们还有五分钟。" --seed 17 --vram-mib 4096 --compact-tower -o hello.wav
 ```
 
-输出为 44.1 kHz 单声道 PCM16 WAV。Windows 包已带服务运行环境，无需安装 WSL、PyTorch、Python 或 CUDA Toolkit。
+输出为 44.1 kHz 单声道 PCM16 WAV。无需另装 WSL、PyTorch、Python 或 CUDA Toolkit。
+
+离线安装可按 `runtime.lock.json` 下载原文件，保留文件名，再运行 `Setup.cmd -Cache "依赖目录"`。
 
 ### 准备模型
 
@@ -148,9 +150,9 @@ ctest --test-dir build --output-on-failure
 
 ### 可选低内存模式
 
-源码版还支持文本预填复用、并发请求延迟调度和单会话 SSD 专家缓存。Windows RC1 安装包尚未包含这三项功能。
+Windows RC2 已包含单会话 SSD 专家缓存，默认关闭。
 
-在 Windows CUDA 构建时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
+自行编译 Windows CUDA 版时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
 
 ```powershell
 $env:FD3_SSD_MAPPED = "3"
