@@ -4,13 +4,15 @@
 
 Generate speech locally with Fish Audio Drama-3. Turn one line into a WAV, narrate a script with several voices, or point an existing TTS client at a local server.
 
-The native engine runs the full 256-expert model. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
+Built with Fish Audio.
+
+The native engine runs the full model with 256 available experts per layer. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
 
 [Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
 
 ## Benchmarks
 
-An RTX 4060 Laptop on Windows generated **32.3 seconds of dialogue in 17.3 seconds** with a 4 GiB GPU plan after warm-up.
+An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. These base-model measurements come from an earlier build with SSD mode off.
 
 | RTX GPU · OS | Configuration | Whole request | Steady stream | Median first PCM | Extra VRAM |
 |---|---|---:|---:|---:|---:|
@@ -21,6 +23,8 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of dialogue in 17.3 secon
 | 4090 · Linux | GPU resident | 7.55× | 8.09× | 33 ms | 20,797 MiB |
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage.
+
+[How it works](docs/performance.md) · [Benchmark details](docs/benchmark.md) · [Runtime settings](docs/runtime.md) · [Streaming from C](docs/streaming.md)
 
 <details>
 <summary>Reference reuse, long text, two streams and test setup</summary>
@@ -43,7 +47,7 @@ Two sessions shared one model. Combined throughput counts both streams over the 
 | 4060 Laptop · WSL2 | 6 | 2.13× | 3,966 MiB |
 | 4090 · Linux | 6 | 10.35× | 21,004 MiB |
 
-Earlier engine build, full 256-expert Drama-3 base model, Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
+The tests used Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
 
 RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · calibrated expert placement. RTX 4090 24 GB · Xeon Silver 4316 · Linux. [Run your own benchmark](#hardware-and-performance).
 
@@ -67,7 +71,9 @@ For offline setup, save the files listed in `runtime.lock.json` under their orig
 
 ### Get a model
 
-Use a compatible single-file conversion with the backbone, experts, speech tower and codec. Split model and projector files are unsupported. If you need a model, review the model card and terms first. The downloader pins the Jmica conversion and can resume an interrupted transfer.
+Reuse an existing single-file GGUF that includes the backbone, all experts, speech tower and codec. Split model and projector files are unsupported.
+
+For a first download, use `drama-3-backbone-8bit-experts-Q4_K_S.gguf` from [Jmica V2](https://huggingface.co/Jmica/Drama-3-GGUF/tree/060acc8e5d9e5d16baf647c775dfe1a1438f5f35). Review the [model license](https://huggingface.co/Jmica/Drama-3-GGUF/blob/060acc8e5d9e5d16baf647c775dfe1a1438f5f35/LICENSE) first. Repeat `fetch` to resume an interrupted download.
 
 ```powershell
 .\fd3.exe model info
@@ -166,4 +172,4 @@ This mode uses the original GGUF. For explicit reads, build a lossless expert pa
 
 ## Licensing
 
-See [LICENSE](LICENSE) for the project code. Model weights, recordings and third-party runtimes have separate terms. Review the model card and the notices included with the Windows package before use.
+The engine code is licensed under [MIT](LICENSE). Drama-3 weights and their quantized derivatives are subject to the [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE). Review Section III before commercial use. Hosted Services as defined there require a separate written license. Recordings and third-party runtimes have their own terms.

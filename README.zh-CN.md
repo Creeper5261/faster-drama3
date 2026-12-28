@@ -4,13 +4,15 @@
 
 在本机运行 Fish Audio Drama-3。输入一句台词生成 WAV，给整段剧本分角色配音，或把已有应用的语音合成地址指向本地服务。
 
-引擎保留全部 256 个专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
+Built with Fish Audio.
+
+引擎保留每层全部 256 个路由专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
 
 [性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [模型下载](https://huggingface.co/Jmica/Drama-3-GGUF) · [源码构建](#源码构建)
 
 ## 性能实测
 
-Windows 上的 RTX 4060 Laptop 使用 4 GiB 方案，预热后用 **17.3 秒生成了 32.3 秒的对白**。
+在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。以下为早期版本的通用基座实测，未开启 SSD 模式。
 
 | RTX 显卡 · 系统 | 配置 | 整句 | 稳态 | 首包中位数 | 新增显存 |
 |---|---|---:|---:|---:|---:|
@@ -21,6 +23,8 @@ Windows 上的 RTX 4060 Laptop 使用 4 GiB 方案，预热后用 **17.3 秒生�
 | 4090 · Linux | 专家全驻留 | 7.55× | 8.09× | 33 ms | 20,797 MiB |
 
 **1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。
+
+[执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
 
 <details>
 <summary>参考复用、长文、双路和测试条件</summary>
@@ -43,7 +47,7 @@ Windows 上的 RTX 4060 Laptop 使用 4 GiB 方案，预热后用 **17.3 秒生�
 | 4060 Laptop · WSL2 | 6 | 2.13× | 3,966 MiB |
 | 4090 · Linux | 6 | 10.35× | 21,004 MiB |
 
-历史版本实测，使用 Drama-3 通用基座、完整 256 专家、Q4_K 专家权重和紧凑 Tower。短句为无参考单路生成，预热后将两句中文和一句英文重复三轮。种子依次为 17、901、17，温度 0.7，top-k 30，top-p 0.7。计时不含加载模型与文件写入。
+测试使用 Q4_K 专家权重和紧凑 Tower。短句为无参考单路生成，预热后将两句中文和一句英文重复三轮。种子依次为 17、901、17，温度 0.7，top-k 30，top-p 0.7。计时不含加载模型与文件写入。
 
 RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WSL2 和校准后的专家布局。RTX 4090 24 GB 搭配 Xeon Silver 4316，运行 Linux。[在自己的设备上测速](#硬件与测速)。
 
@@ -67,7 +71,9 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 
 ### 准备模型
 
-请选择包含主干、专家、语音塔和编解码器的单文件版本。拆分成主模型和投影文件的版本无法直接使用。没有权重时，先查看模型卡和许可条款，再下载指定的 Jmica 转换版本。下载中断后可重复执行续传。
+已有模型可以直接复用。请选择包含主干、全部专家、语音塔和编解码器的单文件 GGUF。拆分的主模型和投影文件无法直接使用。
+
+首次下载推荐 [Jmica V2](https://huggingface.co/Jmica/Drama-3-GGUF/tree/060acc8e5d9e5d16baf647c775dfe1a1438f5f35) 的 `drama-3-backbone-8bit-experts-Q4_K_S.gguf`。请先阅读[模型许可](https://huggingface.co/Jmica/Drama-3-GGUF/blob/060acc8e5d9e5d16baf647c775dfe1a1438f5f35/LICENSE)。下载中断后重复执行 `fetch` 即可续传。
 
 ```powershell
 .\fd3.exe model info
@@ -166,4 +172,4 @@ $env:FD3_SSD_PREFIX = "1"
 
 ## 许可
 
-项目代码见 [LICENSE](LICENSE)。模型权重、录音和第三方运行库各自适用独立条款。使用前请查看模型卡与 Windows 包内的许可说明。
+引擎代码采用 [MIT](LICENSE) 许可。Drama-3 权重及量化版本适用 [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE)。商用前请查看第 III 节。向第三方提供符合协议定义的托管服务需要单独取得书面许可。录音与第三方运行库另有使用条款。
