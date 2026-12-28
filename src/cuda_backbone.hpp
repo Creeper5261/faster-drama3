@@ -20,6 +20,7 @@ public:
         Activity& operator=(const Activity&) = delete;
     };
     [[nodiscard]] Activity begin(std::ostream*);
+    std::atomic<unsigned>& decoder_count();
     void dac_active(bool active);
     void lease(const std::array<float*,13>& tower);
     size_t prefix_floats(size_t rows) const;

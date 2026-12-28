@@ -513,9 +513,12 @@ struct Scheduler {
     ReadyBatch<Participant,max_group> queue;
     std::unique_ptr<GroupGraph> graph;
     const int limit=decode_limit();
+    std::atomic<unsigned> decoders{0};
 #ifdef FD3_BATCH_BENCH
     unsigned calls[max_group+1]{};
+    std::atomic<unsigned> bypassed{0};
     ~Scheduler() {
+        std::fprintf(stderr,"decode bypass=%u\n",bypassed.load());
         for (int n=1;n<=max_group;++n) if (calls[n])
             std::fprintf(stderr,"decode width=%d launches=%u\n",n,calls[n]);
     }
@@ -761,6 +764,7 @@ CudaBackbone::Activity CudaBackbone::begin(std::ostream* trace) {
     b.profile={};
     return Activity(*b.active);
 }
+std::atomic<unsigned>& CudaBackbone::decoder_count() { return impl_->scheduler->decoders; }
 void CudaBackbone::lease(const std::array<float*,13>& tower) {
     auto& b=*impl_;
     KvLease::Pages pages{};
@@ -789,7 +793,15 @@ Vec CudaBackbone::step(Vec x) {
     bool direct=!first && b.position && !b.trace;
     if (direct && !b.segmented) b.prepare_segments();
     auto& scheduler=*b.scheduler;
-    if (direct && scheduler.limit>1 && b.segments[0].end==40) {
+    // One executor plus two waiting rows is the smallest useful queue.
+    // Independent graphs own per-lane scratch, so a departing group need
+    // not drain before the next frame takes the low-load path.
+    const bool eligible=direct && scheduler.limit>1 && b.segments[0].end==40;
+    const bool batch=eligible && scheduler.decoders.load(std::memory_order_relaxed)>2;
+#ifdef FD3_BATCH_BENCH
+    if (eligible && !batch) ++scheduler.bypassed;
+#endif
+    if (batch) {
         scheduler.queue.submit({{b.history_storage.get(),b.position},b.io.mapped->residual},
                                scheduler.limit,[&](std::span<Participant> group) {
 #ifdef FD3_BATCH_BENCH

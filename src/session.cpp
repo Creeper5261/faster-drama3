@@ -225,6 +225,12 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         pending.clear();
         return deliver(std::move(packet));
     };
+#ifdef FD3_CUDA
+    // Prefix waiters and prefill are not ready to contribute decode rows.
+    std::optional<CudaBackbone::Activity> decoding_lane;
+    if constexpr (std::is_same_v<B,CudaBackbone>)
+        decoding_lane.emplace(backbone.decoder_count());
+#endif
     Codes last{};
     bool advanced=false;
     Finish finish = Finish::limit;
