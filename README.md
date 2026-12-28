@@ -51,7 +51,7 @@ RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · cal
 
 ## Quick start on Windows
 
-This private preview is for evaluation by the repository owner. Keep the package private pending redistribution review. No weights or voices are bundled.
+The Windows preview contains no model weights or voices. Redistribution review for the bundled runtimes is pending. Please do not redistribute the package.
 
 1. Extract the Windows x64 CUDA 13 ZIP. Keep the directory structure intact.
 2. Drag a compatible single-file Drama-3 GGUF onto `bin\fd3-first-run.cmd`. The script checks the model, generates a sample and prints its location.
