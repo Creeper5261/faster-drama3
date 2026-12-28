@@ -40,7 +40,7 @@ jobs:
             [[ "$name" =~ ^faster[_-]drama3-[a-zA-Z0-9_.-]+\.(whl|zip)$ ]]
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name"
           done < SHA256SUMS
-          sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
           mv -- *.whl ../dist/
       - name: Upload via PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
