@@ -13,7 +13,7 @@ from time import perf_counter as now, sleep
 
 from faster_drama3 import cuda_pool
 from faster_drama3.server import Server
-from arrival_schedule import arrivals
+from arrival_schedule import arrivals, flood
 from session_sweep import VARIED
 
 
@@ -46,12 +46,12 @@ def cases(story):
     return items
 
 
-def scheduled(port, payload, due):
+def scheduled(port, payload, due, user):
     sleep(max(0, due-now()))
-    return pcm_request(port, payload, None, allow_busy=True)
+    return pcm_request(port, payload, None, allow_busy=True, user=user)
 
 
-def pcm_request(port, payload, gate, *, allow_busy=False):
+def pcm_request(port, payload, gate, *, allow_busy=False, user=None):
     body = json.dumps(dict(model="drama-3", response_format="pcm", sample_rate=44100,
                            wait_ms=60000, timeout_ms=180000, temperature=0.7, top_p=0.7,
                            top_k=30, **payload)).encode()
@@ -63,7 +63,10 @@ def pcm_request(port, payload, gate, *, allow_busy=False):
         conn.connect()
         connected = now()
         client = conn.sock.getsockname()[1]
-        conn.request("POST", "/v1/audio/speech", body, {"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if user is not None:
+            headers["X-FD3-Client"] = f"client-{user}"
+        conn.request("POST", "/v1/audio/speech", body, headers)
         resp = conn.getresponse()
         if resp.status == 503 and allow_busy:
             error = json.loads(resp.read())["error"]
@@ -194,12 +197,13 @@ def serve(pool, args, voices, items):
             print(name, len(rows), round(sum(r["seconds"] for r in rows)/span, 3), flush=True)
 
         def replay(name):
-            schedule = arrivals(light=name=="light", varied=name in ("varied", "varied_hot"))
+            schedule = flood() if name.startswith("flood") else arrivals(
+                light=name=="light", varied=name.startswith("varied"))
             before = pool.state()
             origin = now()+.25
             rows = []
             with ThreadPoolExecutor(len(schedule)) as workers:
-                jobs = [workers.submit(scheduled, port, items[k], origin+t) for t, _, k in schedule]
+                jobs = [workers.submit(scheduled, port, items[k], origin+t, u) for t, u, k in schedule]
                 for (t, user, key), job in zip(schedule, jobs):
                     row = job.result()
                     if not row.get("busy"):
@@ -224,7 +228,7 @@ def serve(pool, args, voices, items):
                 phase("restored", ["a"], 1)
             for name in args.scenarios:
                 same = ["a"+str(i) for i in range(12)]
-                if name in ("arrivals", "light", "varied", "varied_hot"):
+                if name in ("arrivals", "light", "varied", "varied_hot", "flood", "flood_hot"):
                     replay(name)
                 elif name == "repeat":
                     # Retain the first pass, including any rejected requests.

@@ -24,3 +24,12 @@ def arrivals(light=False, varied=False):
     if not light:
         events.extend([(.4, 12, "story"), (5.8, 13, "story")])
     return sorted(events)
+
+
+def flood():
+    """Eight starting lanes, a queued producer, then interactive users."""
+    rng = random.Random(911)
+    events = [(i*.003, i, f"a{i}") for i in range(8)]
+    events.extend((.05+i*.01, 12, "story" if i<4 else f"a{i}") for i in range(12))
+    events.extend((rng.uniform(.21,.60), i, f"user{i}") for i in range(12))
+    return sorted(events)
