@@ -84,6 +84,22 @@ Close the Python session before starting the service. Check `http://127.0.0.1:80
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+### Serving several callers
+
+For two simultaneous requests on a laptop, start one server and point both clients at it. Use one session if the first sound matters more than combined throughput.
+
+```sh
+fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
+```
+
+**Source preview** · On a GPU that fits all experts, try grouping ready decode steps across busy sessions. Leave `FD3_DECODE_BATCH` unset on hybrid CPU/GPU setups.
+
+```sh
+FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
+```
+
+Batching starts with at least three active decoders and full expert residency. A client can send a stable header such as `X-FD3-Client: editor-1` to share queue turns with other callers facing similar deadlines. This scheduling hint grants no access rights. Running streams keep their sessions.
+
 ## Benchmarks
 
 An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. These base-model measurements come from an earlier build with SSD mode off.

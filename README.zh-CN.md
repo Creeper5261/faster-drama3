@@ -84,6 +84,22 @@ fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+### 多个应用共用服务
+
+笔记本上同时生成两条语音，只需启动一个服务，让两个客户端连接同一地址。更看重首包延迟时，建议用单路。
+
+```sh
+fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
+```
+
+**源码预览** · 显存能容纳全部专家时，可以让多个会话合并执行已就绪的解码步骤。CPU 和 GPU 混合推理时，请保持 `FD3_DECODE_BATCH` 未设置。
+
+```sh
+FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
+```
+
+专家全部驻留显卡且至少三路正在解码时才会尝试组批。各客户端可以发送固定的请求头，例如 `X-FD3-Client: editor-1`，让等待期限相近的用户轮流获得空闲会话。该标识只供排队调度使用，不提供身份认证，也不会抢占正在生成的会话。
+
 ## 性能实测
 
 在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。以下为早期版本的通用基座实测，未开启 SSD 模式。
