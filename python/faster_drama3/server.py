@@ -320,7 +320,11 @@ def _vram(value):
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="fd3-server", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="fd3-server", description=__doc__,
+        epilog="Send X-FD3-Client with a stable opaque ID per caller for fair admission "
+               "among similar deadlines. Omit for deadline ordering. This hint does not "
+               "authenticate users or reserve capacity.")
     parser.add_argument("-m", "--model", required=True)
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)

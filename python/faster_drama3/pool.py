@@ -303,6 +303,10 @@ class Pool:
                          self._admissions)
         heapq.heappush(queue, ticket)
         try:
+            # A new fence may change the winner between the previous
+            # release notification and the chosen thread taking the lock.
+            if len(queue) > 1 and ready():
+                self._condition.notify_all()
             while True:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
