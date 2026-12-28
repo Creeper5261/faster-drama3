@@ -8,7 +8,7 @@ import subprocess
 import wave
 from urllib.request import urlopen, Request
 
-from faster_drama3 import Session, Finish, _bundle
+from faster_drama3 import Session, Finish, _bundle, cuda_pool
 
 TEXT = "末班车七点就开了，我们还有五分钟。"
 TARGET = "快一点，别把车票落下了！"
@@ -64,6 +64,15 @@ def smoke(model, folder, reference):
                 assert audio == read(folder / "icl.wav")
                 assert codes(folder / "ref0.trace") == codes(folder / "ref1.trace")
         print("ICL", hashlib.sha256(audio).hexdigest(), flush=True)
+    with cuda_pool(model, positions=512, vram_mib=4096, compact_tower=True) as pool:
+        pool.register_voice("guide", (reference or out).read_bytes(), TEXT)
+        options = dict(voice="guide", seed=901, max_frames=192)
+        assert pool.save(TARGET, folder / "voice.wav", **options) == Finish.EOS
+        assert read(folder / "voice.wav") == audio
+        with pool.stream(TEXT, seed=17, max_frames=192) as packets:
+            assert b"".join(packets) == pcm
+        assert packets.finish == Finish.EOS
+        print("pool voice and reset matched", flush=True)
     with subprocess.Popen(["fd3-server", "-m", model, "--port", "0", "--device", "cuda",
                            "--positions", "512", "--vram-mib", "4096", "--compact-tower"],
                           stdout=subprocess.PIPE) as server:

@@ -190,6 +190,18 @@ class Pool:
                 self._voices.register(lane, name, path.read_bytes(),
                                       transcript.read_text(encoding="utf-8-sig").strip(), None)
 
+    def stream(self, text, **settings):
+        """Yield PCM16 through the same bounded stream adapter as Session."""
+        from .stream import stream
+        return stream(self, text, settings)
+
+    def save(self, text, output, **settings):
+        """Stream a new mono WAV without overwriting a previous take."""
+        import wave
+        with Path(output).open("xb") as file, wave.open(file, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            return self.speak(text, wav.writeframesraw, **settings)
+
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
               cancelled=None, **settings):
         """Reserve, condition and synthesize with one decoder, then drop the binding."""
