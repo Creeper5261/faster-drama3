@@ -105,6 +105,22 @@ ctest --test-dir build --output-on-failure
 
 构建 CPU 参考版本时省略两项 CUDA 配置，生成时去掉显卡参数。使用可选的 Python 工具时，在虚拟环境中运行 `python -m pip install '.[server]'`，再将 `FD3_LIBRARY` 指向构建出的动态库。
 
+### 可选低内存模式
+
+源码版还支持文本预填复用、并发请求延迟调度和单会话 SSD 专家缓存。Windows RC1 安装包尚未包含这三项功能。
+
+在 Windows CUDA 构建时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
+
+```powershell
+$env:FD3_SSD_MAPPED = "3"
+$env:FD3_SSD_MIB = "9216"
+$env:FD3_SSD_EXCLUSIVE = "1"
+$env:FD3_SSD_PREFIX = "1"
+.\faster-drama3.exe -m .\drama3.gguf -t "我们再录一遍。" --vram-mib 4096 --compact-tower -o low.wav
+```
+
+此模式直接使用原 GGUF。如需显式直读，可用 [pack_experts.py](bench/pack_experts.py) 生成无损专家包，将 `FD3_SSD_DIR` 指向生成目录。关闭该窗口即可撤销设置。
+
 ## 许可
 
 项目代码见 [LICENSE](LICENSE)。模型权重、录音和第三方运行库各自适用独立条款。使用前请查看模型卡与 Windows 包内的许可说明。

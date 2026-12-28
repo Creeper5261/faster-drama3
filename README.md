@@ -105,6 +105,22 @@ ctest --test-dir build --output-on-failure
 
 For the CPU reference build, omit both CUDA options and the GPU flags at generation time. To use the optional Python tools, install `python -m pip install '.[server]'` in a virtual environment and set `FD3_LIBRARY` to the built shared library.
 
+### Optional low-memory mode
+
+Source builds also support text-prefill reuse, delayed admission for concurrent requests and a single-session SSD expert cache. The Windows RC1 package predates these features.
+
+For Windows CUDA builds, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
+
+```powershell
+$env:FD3_SSD_MAPPED = "3"
+$env:FD3_SSD_MIB = "9216"
+$env:FD3_SSD_EXCLUSIVE = "1"
+$env:FD3_SSD_PREFIX = "1"
+.\faster-drama3.exe -m .\drama3.gguf -t "One more take." --vram-mib 4096 --compact-tower -o low.wav
+```
+
+This mode uses the original GGUF. For explicit reads, build a lossless expert pack with [pack_experts.py](bench/pack_experts.py) and set `FD3_SSD_DIR` to its directory. Close the shell to reset these settings.
+
 ## Licensing
 
 See [LICENSE](LICENSE) for the project code. Model weights, recordings and third-party runtimes have separate terms. Review the model card and the notices included with the Windows package before use.
