@@ -1,7 +1,7 @@
 set(converter "${CMAKE_BINARY_DIR}/cargo/release/fd3-convert${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_command(OUTPUT "${converter}"
     COMMAND ${rust_cmd} build --locked --release --target-dir "${CMAKE_BINARY_DIR}/cargo"
-    DEPENDS Cargo.lock Cargo.toml build.rs convert.rs source.rs codec.rs bridge.cpp quantize.cpp quantize.hpp
+    DEPENDS Cargo.lock Cargo.toml build.rs convert.rs checkpoint.rs source.rs codec.rs bridge.cpp quantize.cpp quantize.hpp
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     VERBATIM)
 add_custom_target(fd3-convert ALL DEPENDS "${converter}")

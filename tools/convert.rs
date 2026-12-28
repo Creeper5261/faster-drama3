@@ -1,4 +1,5 @@
 //! Native, bounded-memory conversion of the official FP8 Drama-3 checkpoint.
+mod checkpoint;
 mod codec;
 mod source;
 use anyhow::{bail, ensure, Context, Result};
@@ -141,7 +142,7 @@ fn header(ts: &[Tensor], tokenizer: &[u8]) -> Result<(Vec<u8>, Vec<u64>)> {
     b.resize(b.len().next_multiple_of(32), 0);
     Ok((b, offsets))
 }
-fn run(dir: &Path, path: &Path, check: bool) -> Result<()> {
+fn run(dir: &Path, path: &Path, check: bool, resume: bool) -> Result<()> {
     let start = Instant::now();
     ensure!(check || !path.try_exists()?, "destination already exists");
     let tokenizer = read(dir, "tokenizer.json", 64 << 20)?;
@@ -167,20 +168,12 @@ fn run(dir: &Path, path: &Path, check: bool) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".part");
     let tmp = PathBuf::from(tmp);
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .context("cannot create .part file, check for an interrupted conversion")?;
-    if let Err(err) = reserve(&file, total) {
-        drop(file);
-        fs::remove_file(&tmp)?;
-        return Err(err).context("cannot reserve output space");
-    }
-    let mut out = BufWriter::with_capacity(4 << 20, file);
-    out.write_all(&hdr)?;
-    for (i, t) in ts.iter().enumerate() {
+    let identity = resume
+        .then(|| checkpoint::identity(dir, source.inputs(), &hdr))
+        .transpose()?;
+    let (output, done) = checkpoint::Output::open(&tmp, identity.as_deref(), &hdr, &offsets)?;
+    let mut out = BufWriter::with_capacity(4 << 20, output);
+    for (i, t) in ts.iter().enumerate().skip(done) {
         if let Some(name) = t.name.strip_prefix("codec_weights/") {
             codec.write(name, &mut out)
         } else {
@@ -195,6 +188,10 @@ fn run(dir: &Path, path: &Path, check: bool) -> Result<()> {
             t.name
         );
         out.write_all(&[0; 32][..(end - pos) as usize])?;
+        if resume {
+            out.flush()?;
+            out.get_mut().mark(end)?;
+        }
         if (i < 120 && i % 3 == 2) || i % 100 == 99 || i + 1 == ts.len() {
             eprintln!(
                 "{}/{} {:.2}s {} bytes {}",
@@ -207,20 +204,28 @@ fn run(dir: &Path, path: &Path, check: bool) -> Result<()> {
         }
     }
     out.flush()?;
-    out.get_ref().sync_all()?;
-    drop(out);
+    out.into_inner()
+        .map_err(|e| e.into_error())?
+        .finish(total)?;
     // Atomic no-clobber publication on the same volume.
     fs::hard_link(&tmp, path).context("cannot publish model; completed data retained in .part")?;
     fs::remove_file(tmp)?;
     Ok(())
 }
 fn main() -> Result<()> {
-    let a: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut a: Vec<_> = std::env::args_os().skip(1).collect();
     if a.len() == 1 && a[0] == "--help" {
-        println!("fd3-convert INPUT_DIR OUTPUT.gguf | fd3-convert --check INPUT_DIR");
+        println!("fd3-convert [--resume] INPUT_DIR OUTPUT.gguf | fd3-convert --check INPUT_DIR");
         return Ok(());
     }
-    ensure!(a.len() == 2, "usage: fd3-convert INPUT_DIR OUTPUT.gguf");
+    let resume = a.first().is_some_and(|v| v == "--resume");
+    if resume {
+        a.remove(0);
+    }
+    ensure!(
+        a.len() == 2,
+        "usage: fd3-convert [--resume] INPUT_DIR OUTPUT.gguf"
+    );
     let check = a[0] == "--check";
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -228,7 +233,12 @@ fn main() -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build_global()?;
-    run(Path::new(&a[check as usize]), Path::new(&a[1]), check)
+    run(
+        Path::new(&a[check as usize]),
+        Path::new(&a[1]),
+        check,
+        resume,
+    )
 }
 
 fn reserve(file: &File, total: u64) -> std::io::Result<()> {

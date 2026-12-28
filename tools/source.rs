@@ -24,6 +24,9 @@ pub struct Shards {
     entries: BTreeMap<String, Slice>,
 }
 impl Shards {
+    pub fn inputs(&mut self) -> &mut [File] {
+        &mut self.files
+    }
     pub fn open(dir: &Path) -> Result<Self> {
         let config: serde_json::Value =
             serde_json::from_slice(&read(dir, "config.json", 1 << 20)?)?;

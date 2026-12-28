@@ -13,6 +13,10 @@ extern "C" bool fd3_pack(bool q4, const float* src, unsigned char* dst, size_t n
 #ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
+extern "C" bool fd3_private_file(HANDLE file) noexcept {
+    BY_HANDLE_FILE_INFORMATION info{};
+    return GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1;
+}
 // Apply only to the newly created output, never to the user's directory.
 extern "C" bool fd3_uncompress(HANDLE file) noexcept {
     USHORT compression = COMPRESSION_FORMAT_NONE;

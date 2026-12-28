@@ -305,6 +305,7 @@ def configure(commands):
     register.add_argument("path", type=Path)
     register.add_argument("--name", default="drama-3", help="Local name (default: drama-3)")
     register.add_argument("--library")
+    register.add_argument("--resume", action="store_true", help="Enable checkpoints from the first conversion. Repeat to resume")
     register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: FD3_HOME/models/NAME.gguf)")
     pull = sub.add_parser("pull", help="Download, verify and register the pinned community GGUF")
     pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
@@ -332,6 +333,8 @@ def run(args):
         _validate_name(args.name)
         source = args.path.resolve(strict=True)
         convert = source.is_dir()
+        if args.resume and not convert:
+            raise ValueError("--resume requires a checkpoint directory")
         if args.output and not convert:
             raise ValueError("Existing GGUF files are registered in place. Omit -o")
         path = (args.output or _destination(args.name)).absolute() if convert else source
@@ -340,7 +343,8 @@ def run(args):
             if os.path.lexists(path):
                 raise FileExistsError("Conversion destination exists. Choose a new path with -o")
             path.parent.mkdir(parents=True, exist_ok=True)
-            result = subprocess.run([_tool("fd3-convert"), source, path])
+            flags = ["--resume"] if args.resume else []
+            result = subprocess.run([_tool("fd3-convert"), *flags, source, path])
             if result.returncode:
                 raise RuntimeError(f"Conversion failed (exit {result.returncode}). Model not registered")
         check(path, args.library)
