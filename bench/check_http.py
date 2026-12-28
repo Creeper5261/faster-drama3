@@ -5,6 +5,8 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
+from arrival_schedule import arrivals
+
 
 def codes(path):
     lines = path.read_text(encoding="utf8").splitlines()
@@ -28,7 +30,15 @@ def audit(gold, file):
     rows = data["rows"]
     if data["before"]["placement"]["slots"] != 256:
         raise ValueError("Not fully resident")
-    first, connect, wait, rates = [], [], [], []
+    if file.stem in ("arrivals", "light"):
+        expected = arrivals(light=file.stem == "light")
+        observed = [(r["offset"], r["user"], r["case"]) for r in rows]
+        if observed != expected or len({u for _, u, _ in expected}) != data["clients"]:
+            raise ValueError(f"Unexpected arrival schedule: {file}")
+        origin = rows[0]["due"] - rows[0]["offset"]
+        if any(abs(r["due"] - r["offset"] - origin) > 1e-6 for r in rows):
+            raise ValueError(f"Inconsistent clock: {file}")
+    first, connect, wait, rates, dispatch, completion = [], [], [], [], [], []
     gaps = frames = 0
     for row in rows:
         key = row["case"]
@@ -45,7 +55,10 @@ def audit(gold, file):
         first.append((packets[0][0]-row.get("due", row["start"]))*1000)
         connect.append((row["connected"]-row["start"])*1000)
         wait.append(row["wait"]*1000)
-        rates.append(row["seconds"]/(row["end"]-row["start"]))
+        scheduled = row.get("due", row["start"])
+        dispatch.append((row["start"]-scheduled)*1000)
+        completion.append((row["end"]-scheduled)*1000)
+        rates.append(row["seconds"]/(row["end"]-scheduled))
         deadline = packets[0][0]+.2
         missed = False
         for arrival, count in packets:
@@ -59,7 +72,8 @@ def audit(gold, file):
     return dict(run=file.parent.name, phase=file.stem, requests=len(rows), frames=frames,
                 speed=round(sum(r["seconds"] for r in rows)/elapsed, 3),
                 first_ms=round(median(first), 1), p95_ms=p95(first), connect95=p95(connect),
-                queue95=p95(wait), slowest=round(min(rates), 2), gaps=gaps, hits=hits)
+                queue95=p95(wait), dispatch95=p95(dispatch), finish95=p95(completion),
+                slowest=round(min(rates), 2), gaps=gaps, hits=hits)
 
 
 if __name__ == "__main__":
@@ -68,5 +82,8 @@ if __name__ == "__main__":
     parser.add_argument("runs", nargs="+", type=Path)
     args = parser.parse_args()
     for run in args.runs:
-        for file in sorted(run.glob("*.json")):
+        files = sorted(run.glob("*.json"))
+        if not files:
+            parser.error(f"No results in {run}")
+        for file in files:
             print(json.dumps(audit(args.gold, file)))

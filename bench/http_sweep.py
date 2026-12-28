@@ -7,14 +7,13 @@ import hashlib
 import http.client
 import itertools
 import json
-import random
-from time import sleep
 from pathlib import Path
 from threading import Barrier, Thread, local
-from time import perf_counter as now
+from time import perf_counter as now, sleep
 
 from faster_drama3 import cuda_pool
 from faster_drama3.server import Server
+from arrival_schedule import arrivals
 from session_sweep import VARIED
 
 
@@ -35,23 +34,6 @@ def cases(story):
         item.update(input=(tag+" "+item["input"]).strip(), seed=619+user)
         items[f"user{user}"] = item
     return items
-
-
-def arrivals():
-    """Independent renewal clocks followed by a staggered rush and a quiet tail."""
-    events = []
-    for user in range(12):
-        rng = random.Random(7100+user)
-        primary = f"user{user}"
-        secondary = "abc"[user%3]+str(user)
-        t = rng.uniform(0, 3)
-        for key in (primary, secondary, primary):
-            events.append((t, user, key))
-            t += rng.expovariate(1.0)
-        events.append((6+rng.uniform(0, .32), user, primary))
-        events.append((7+rng.uniform(0, 5), user, secondary))
-    events.extend([(.4, 12, "story"), (5.8, 13, "story")])
-    return sorted(events)
 
 
 def scheduled(port, payload, due):
@@ -192,8 +174,8 @@ def serve(pool, args, voices, items):
             span = max(r["end"] for r in rows)-min(r["start"] for r in rows)
             print(name, len(rows), round(sum(r["seconds"] for r in rows)/span, 3), flush=True)
 
-        def replay():
-            schedule = arrivals()
+        def replay(name):
+            schedule = arrivals(light=name=="light")
             before = pool.state()
             origin = now()+.25
             rows = []
@@ -203,9 +185,9 @@ def serve(pool, args, voices, items):
                     row = job.result()
                     row.update(observed.pop(row["port"]), case=key, user=user, due=origin+t, offset=t)
                     rows.append(row)
-            data = dict(before=before, after=pool.state(), rows=rows, clients=14)
-            (out/"arrivals.json").write_text(json.dumps(data))
-            print("arrivals", len(rows), flush=True)
+            data = dict(before=before, after=pool.state(), rows=rows, clients=len({u for _, u, _ in schedule}))
+            (out/f"{name}.json").write_text(json.dumps(data))
+            print(name, len(rows), flush=True)
 
         try:
             for v in voices:
@@ -221,8 +203,8 @@ def serve(pool, args, voices, items):
                 phase("restored", ["a"], 1)
             for name in args.scenarios:
                 same = ["a"+str(i) for i in range(12)]
-                if name == "arrivals":
-                    replay()
+                if name in ("arrivals", "light"):
+                    replay(name)
                 elif name == "mixed":
                     phase(name, ["story"] + switch*args.repeat, n)
                 elif name == "long":
