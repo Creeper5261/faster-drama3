@@ -1,0 +1,72 @@
+"""Cross-check http_sweep runs against the uncached, serial SDK run."""
+import argparse
+import json
+from math import ceil
+from pathlib import Path
+from statistics import median
+
+
+def codes(path):
+    lines = path.read_text(encoding="utf8").splitlines()
+    if not lines or lines[-1] != "finish eos" or any(
+            line.startswith("timing phase=decode ") for line in lines):
+        raise ValueError(f"Missing EOS or bypassed decode graph: {path}")
+    result = []
+    for line in lines:
+        if line.startswith("frame "):
+            fields = line.split()
+            if len(fields) != 13 or int(fields[1]) != len(result):
+                raise ValueError(f"Malformed frame: {path}")
+            result.append(tuple(map(int, fields[2:12])))
+    if not result:
+        raise ValueError(f"No codes in {path}")
+    return result
+
+
+def audit(gold, file):
+    data = json.loads(file.read_text())
+    rows = data["rows"]
+    if data["before"]["placement"]["slots"] != 256:
+        raise ValueError("Not fully resident")
+    first, connect, wait, rates = [], [], [], []
+    gaps = frames = 0
+    for row in rows:
+        key = row["case"]
+        if row["pcm"] != (gold/f"{key}.sha").read_text().strip():
+            raise ValueError(f"PCM divergence at {file} {key} {row['trace']}")
+        ref = codes(gold/f"{key}.trace")
+        if row["trace"]:
+            if codes(file.parent/row["trace"]) != ref:
+                raise ValueError(f"Code divergence at {file} {key}")
+            frames += len(ref)
+        packets = row["packets"]
+        if sum(n for _, n in packets) != 2048*len(ref):
+            raise ValueError(f"Length mismatch at {key}")
+        first.append((packets[0][0]-row["start"])*1000)
+        connect.append((row["connected"]-row["start"])*1000)
+        wait.append(row["wait"]*1000)
+        rates.append(row["seconds"]/(row["end"]-row["start"]))
+        deadline = packets[0][0]+.2
+        missed = False
+        for arrival, count in packets:
+            missed |= arrival > deadline
+            deadline += count/44100
+        gaps += missed
+    elapsed = max(r["end"] for r in rows)-min(r["start"] for r in rows)
+    def p95(values):
+        return round(sorted(values)[ceil(.95*len(values))-1], 1)
+    hits = data["after"]["prefix_cache"]["hits"]-data["before"]["prefix_cache"]["hits"]
+    return dict(run=file.parent.name, phase=file.stem, requests=len(rows), frames=frames,
+                speed=round(sum(r["seconds"] for r in rows)/elapsed, 3),
+                first_ms=round(median(first), 1), p95_ms=p95(first), connect95=p95(connect),
+                queue95=p95(wait), slowest=round(min(rates), 2), gaps=gaps, hits=hits)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gold", type=Path)
+    parser.add_argument("runs", nargs="+", type=Path)
+    args = parser.parse_args()
+    for run in args.runs:
+        for file in sorted(run.glob("*.json")):
+            print(json.dumps(audit(args.gold, file)))
