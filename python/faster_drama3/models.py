@@ -15,6 +15,8 @@ from time import monotonic
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
+from . import _bundle
+
 CARD = "https://huggingface.co/Jmica/Drama-3-GGUF"
 REVISION = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
 FILE = "drama-3-backbone-8bit-experts-Q4_K_S.gguf"
@@ -195,7 +197,12 @@ def _tool(name):
     # Embedded Windows launchers set sys.executable to the launcher itself.
     # Avoid searching the current working directory implicitly on Windows.
     filename = name + (".exe" if os.name == "nt" else "")
-    folders = [Path(sys.executable).parent, *map(Path, os.get_exec_path())]
+    override = os.environ.get(name.upper().replace("-", "_") + "_PATH")
+    if override:
+        if not Path(override).is_absolute() or not Path(override).is_file():
+            raise FileNotFoundError(f"Expected absolute executable path for {filename}")
+        return override
+    folders = [_bundle.BIN, Path(sys.executable).parent, *map(Path, os.get_exec_path())]
     for folder in folders:
         candidate = folder / filename
         if folder.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
@@ -205,7 +212,9 @@ def _tool(name):
 
 def generate(args):
     """Forward sampling and output options to the native CLI unchanged."""
-    return subprocess.run([_tool("faster-drama3"), "-m", resolve_model(args.model), *args.options]).returncode
+    exe = _tool("faster-drama3")
+    return subprocess.run([exe, "-m", resolve_model(args.model), *args.options],
+                          **_bundle.cli_options(exe)).returncode
 
 
 def check(path, library=None, verify=False):

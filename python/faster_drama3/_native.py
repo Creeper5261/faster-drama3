@@ -4,6 +4,8 @@ import ctypes as c
 import ctypes.util
 import os
 
+from . import _bundle
+
 U32 = c.c_uint32
 P = c.c_void_p
 Sink = c.CFUNCTYPE(c.c_int, P, U32, P)
@@ -39,10 +41,10 @@ class Error(RuntimeError):
 
 
 def load(path=None):
-    name = path or os.environ.get("FD3_LIBRARY") or ctypes.util.find_library("fd3_api")
+    name = path or os.environ.get("FD3_LIBRARY") or _bundle.library() or ctypes.util.find_library("fd3_api")
     if not name:
         raise OSError("Specify library= or set FD3_LIBRARY to the built fd3_api library")
-    lib = c.CDLL(os.fspath(name))
+    lib = _bundle.load(c.CDLL, name)
 
     def declare(symbol, result, *args):
         fn = getattr(lib, "fd3_" + symbol)

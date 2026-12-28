@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import wave
 
-from . import _tools
+from . import _bundle, _tools
 from ._client import speak
 from ._protocol import Problem, parse_json
 
@@ -34,7 +34,7 @@ def _identity(args, state):
         for voice in sorted(Path(args.voices_dir).iterdir()):
             if voice.is_file() and voice.suffix.lower() in (".txt", ".wav"):
                 files.append((voice.name, _digest(voice)))
-    library = args.library or os.environ.get("FD3_LIBRARY")
+    library = args.library or os.environ.get("FD3_LIBRARY") or _bundle.library()
     sources = sorted(Path(__file__).parent.glob("*.py"))
     # Unresolved system library names are only trusted within this instance.
     if library and Path(library).is_file() and sources:
