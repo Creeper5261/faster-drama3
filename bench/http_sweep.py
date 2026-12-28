@@ -38,10 +38,10 @@ def cases(story):
 
 def scheduled(port, payload, due):
     sleep(max(0, due-now()))
-    return pcm_request(port, payload, None)
+    return pcm_request(port, payload, None, allow_busy=True)
 
 
-def pcm_request(port, payload, gate):
+def pcm_request(port, payload, gate, *, allow_busy=False):
     body = json.dumps(dict(model="drama-3", response_format="pcm", sample_rate=44100,
                            wait_ms=60000, timeout_ms=180000, temperature=0.7, top_p=0.7,
                            top_k=30, **payload)).encode()
@@ -55,6 +55,11 @@ def pcm_request(port, payload, gate):
         client = conn.sock.getsockname()[1]
         conn.request("POST", "/v1/audio/speech", body, {"Content-Type": "application/json"})
         resp = conn.getresponse()
+        if resp.status == 503 and allow_busy:
+            error = json.loads(resp.read())["error"]
+            if error["code"] != "busy":
+                raise RuntimeError(error)
+            return dict(start=start, connected=connected, end=now(), busy=True)
         if resp.status != 200:
             raise RuntimeError(resp.status, resp.read(512))
         if not resp.chunked or resp.getheader("X-Sample-Rate") != "44100":
@@ -183,11 +188,13 @@ def serve(pool, args, voices, items):
                 jobs = [workers.submit(scheduled, port, items[k], origin+t) for t, _, k in schedule]
                 for (t, user, key), job in zip(schedule, jobs):
                     row = job.result()
-                    row.update(observed.pop(row["port"]), case=key, user=user, due=origin+t, offset=t)
+                    if not row.get("busy"):
+                        row.update(observed.pop(row["port"]))
+                    row.update(case=key, user=user, due=origin+t, offset=t)
                     rows.append(row)
             data = dict(before=before, after=pool.state(), rows=rows, clients=len({u for _, u, _ in schedule}))
             (out/f"{name}.json").write_text(json.dumps(data))
-            print(name, len(rows), flush=True)
+            print(name, len(rows), "busy", sum(bool(r.get("busy")) for r in rows), flush=True)
 
         try:
             for v in voices:
@@ -205,6 +212,9 @@ def serve(pool, args, voices, items):
                 same = ["a"+str(i) for i in range(12)]
                 if name in ("arrivals", "light"):
                     replay(name)
+                elif name == "repeat":
+                    # Retain the first pass, including any rejected requests.
+                    replay("repeat")
                 elif name == "mixed":
                     phase(name, ["story"] + switch*args.repeat, n)
                 elif name == "long":

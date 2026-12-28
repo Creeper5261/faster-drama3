@@ -1,7 +1,7 @@
 """Cross-check http_sweep runs against the uncached, serial SDK run."""
 import argparse
 import json
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
 
@@ -30,7 +30,7 @@ def audit(gold, file):
     rows = data["rows"]
     if data["before"]["placement"]["slots"] != 256:
         raise ValueError("Not fully resident")
-    if file.stem in ("arrivals", "light"):
+    if file.stem in ("arrivals", "light", "repeat"):
         expected = arrivals(light=file.stem == "light")
         observed = [(r["offset"], r["user"], r["case"]) for r in rows]
         if observed != expected or len({u for _, u, _ in expected}) != data["clients"]:
@@ -39,8 +39,17 @@ def audit(gold, file):
         if any(abs(r["due"] - r["offset"] - origin) > 1e-6 for r in rows):
             raise ValueError(f"Inconsistent clock: {file}")
     first, connect, wait, rates, dispatch, completion = [], [], [], [], [], []
-    gaps = frames = 0
+    gaps = frames = rejected = 0
     for row in rows:
+        scheduled = row.get("due", row["start"])
+        timeline = [scheduled, row["start"], row["connected"]]
+        timeline.extend(t for t, _ in row.get("packets", ()))
+        timeline.append(row["end"])
+        if not all(map(isfinite, timeline)) or timeline != sorted(timeline):
+            raise ValueError(f"Invalid request timing at {file}")
+        if row.get("busy"):
+            rejected += 1
+            continue
         key = row["case"]
         if row["pcm"] != (gold/f"{key}.sha").read_text().strip():
             raise ValueError(f"PCM divergence at {file} {key} {row['trace']}")
@@ -55,7 +64,6 @@ def audit(gold, file):
         first.append((packets[0][0]-row.get("due", row["start"]))*1000)
         connect.append((row["connected"]-row["start"])*1000)
         wait.append(row["wait"]*1000)
-        scheduled = row.get("due", row["start"])
         dispatch.append((row["start"]-scheduled)*1000)
         completion.append((row["end"]-scheduled)*1000)
         rates.append(row["seconds"]/(row["end"]-scheduled))
@@ -65,15 +73,17 @@ def audit(gold, file):
             missed |= arrival > deadline
             deadline += count/44100
         gaps += missed
+    if not first:
+        raise ValueError(f"No successful requests at {file}")
     elapsed = max(r["end"] for r in rows)-min(r.get("due", r["start"]) for r in rows)
     def p95(values):
         return round(sorted(values)[ceil(.95*len(values))-1], 1)
     hits = data["after"]["prefix_cache"]["hits"]-data["before"]["prefix_cache"]["hits"]
     return dict(run=file.parent.name, phase=file.stem, requests=len(rows), frames=frames,
-                speed=round(sum(r["seconds"] for r in rows)/elapsed, 3),
+                speed=round(sum(r.get("seconds", 0) for r in rows)/elapsed, 3),
                 first_ms=round(median(first), 1), p95_ms=p95(first), connect95=p95(connect),
                 queue95=p95(wait), dispatch95=p95(dispatch), finish95=p95(completion),
-                slowest=round(min(rates), 2), gaps=gaps, hits=hits)
+                slowest=round(min(rates), 2), gaps=gaps, hits=hits, rejected=rejected)
 
 
 if __name__ == "__main__":
