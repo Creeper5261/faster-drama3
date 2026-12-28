@@ -6,10 +6,16 @@
 
 On a single RTX 4090, eight streams share one model and reach **17.09× real time in total**.
 
-- **Fit your GPU.** Keep hot experts on the GPU and run the rest on the CPU while retaining all 256 experts per layer.
-- **Generate two takes at once.** Share weights across sessions, with separate text, voices and seeds.
-- **Reuse a voice.** Encode a reference once and reuse its cached prefix across lines.
-- **Plug into your workflow.** Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app). No PyTorch or CUDA Toolkit required.
+Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) without installing PyTorch or the CUDA Toolkit.
+
+## Why it’s fast
+
+- **Run eight experts per layer.** All 256 stay available. On a laptop, the CPU runs less frequent experts alongside the GPU’s hot experts, so their weights stay in RAM.
+- **Start the next frame after two codes.** Once C0 and C1 are ready, the backbone can advance while the Tower finishes C2–C9. The decoder emits audio in frame order.
+- **Reuse the voice prompt.** Keep a session pool alive to restore cached reference state and process only the new line.
+- **Share one model across streams.** Each session keeps its own voice, history and seed. When all experts fit on the GPU, optional dynamic batching groups ready steps across busy sessions.
+
+[How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
 Built with Fish Audio.
 
