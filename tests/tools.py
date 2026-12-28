@@ -66,6 +66,19 @@ class Tools(unittest.TestCase):
             main(["bench", *self.target, "--report", str(report)])
         self.assertEqual(len(self.engine.calls), 7)
 
+    def test_capacity_with_a_reserved_burst_session(self):
+        from faster_drama3._tools import _capacity
+
+        state = dict(placement={"sessions": 3}, max_queue=0)
+        self.assertEqual(_capacity(state), 3)
+        state["burst_after_ms"] = 1900
+        self.assertEqual(_capacity(state), 2)
+        self.assertEqual(_capacity(dict(state, retired=1)), 2)
+        self.assertEqual(_capacity(dict(state, retired=2, max_queue=2)), 3)
+        for invalid in (-1, True, "0", 60001):
+            with self.assertRaises(ValueError):
+                _capacity(dict(state, burst_after_ms=invalid))
+
     def test_requested_clients_are_distinct_from_actual_overlap(self):
         report = self.root / "one.json"
         with redirect_stdout(StringIO()):

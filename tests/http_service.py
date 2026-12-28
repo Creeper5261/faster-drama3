@@ -253,6 +253,10 @@ with Server(Engine()) as server:
             cpu = _parser().parse_args(["-m", "model", "--device", "cpu", *options])
             with self.assertRaises(ValueError):
                 _run(vars(cpu))
+        for options in ([], ["--device", "cpu", "--sessions", "2"]):
+            burst = _parser().parse_args(["-m", "model", "--burst-after-ms", "1", *options])
+            with self.assertRaisesRegex(ValueError, "burst-after-ms"):
+                _run(vars(burst))
         idle = _parser().parse_args(["-m", "model", "--idle-seconds", "0"])
         self.assertEqual((idle.device, idle.idle_s), ("cuda", 0))
 

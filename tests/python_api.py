@@ -94,6 +94,30 @@ class Speech(unittest.TestCase):
             s.set_references()
             self.assertEqual(s.prompt_rows(TEXT), base)
 
+    def test_text_cache_precedes_sampling(self):
+        with tempfile.TemporaryDirectory() as tmp, Session(MODEL, library=LIBRARY) as session:
+            session.cuda(positions=256, vram_mib=4096, compact_tower=True, cache_text=True)
+
+            def render(name, seed):
+                pcm = []
+                log = Path(tmp) / (name + ".trace")
+                finish = session.speak(TEXT, pcm.append, seed=seed, max_frames=16, trace_path=log)
+                lines = log.read_text().splitlines()
+                reused = next(int(r.split()[3]) for r in lines if r.startswith("schedule "))
+                frames = [r.split()[2:12] for r in lines if r.startswith("frame ")]
+                self.assertTrue(frames)
+                return reused, frames, finish, pcm
+
+            cold = render("cold", 17)
+            self.assertEqual(cold[0], 0)
+            hit = render("hit", 901)
+            self.assertEqual(hit[0], session.prompt_rows(TEXT))
+            self.assertNotEqual(cold[1], hit[1])
+            session.reset_cache(0)
+            fresh = render("fresh", 901)
+            self.assertEqual(fresh[0], 0)
+            self.assertEqual(hit[1:], fresh[1:])
+
     def test_reference_cache(self):
         alternate = "<|speaker:2|>Different opening."
         with tempfile.TemporaryDirectory() as tmp, Session(MODEL, library=LIBRARY) as session:

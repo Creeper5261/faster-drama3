@@ -104,8 +104,22 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
         // target code or sampling history enters the checkpoint. Use the
         // same batch boundary on a cache miss and with caching disabled.
         const size_t envelope=request.prefix_rows;
-        bool hit=false;
-        if (envelope && ids.size()>envelope) {
+        const size_t n=ids.size();
+        const bool remember=cache && (flags & FD3_CACHE_TEXT) && conditioning.empty() && n>1;
+        auto full=format;
+        full.complete_text=true;
+        PrefixKey text_key{full,ids,{}};
+        const size_t split_text=remember ? backbone.prefix_floats(n) : 0;
+        const size_t tower=remember ? speech.prefix_floats(n-1) : 0;
+        // The last hidden row has not entered the Tower yet. Save that
+        // row alongside the two different history lengths, before sampling.
+        bool hit=remember && cache->restore(text_key,[&](std::span<const float> host) {
+            backbone.restore_prefix(n,host.first(split_text));
+            speech.restore_prefix(n-1,host.subspan(split_text,tower));
+            hidden.assign(host.begin()+split_text+tower,host.end());
+        });
+        if (hit) begin=n;
+        else if (envelope && n>envelope) {
             PrefixKey key{format,std::span<const int>(ids).first(envelope),
                           conditioning.empty()?conditioning:conditioning.first(envelope)};
             const size_t split=backbone.prefix_floats(envelope);
@@ -124,7 +138,14 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
             }
         }
         if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';
-        consume(ids.size());
+        if (begin<n) {
+            consume(n);
+            if (remember) cache->save(text_key,split_text+tower+hidden.size(),[&](std::span<float> host) {
+                backbone.save_prefix(host.first(split_text));
+                speech.save_prefix(host.subspan(split_text,tower));
+                std::copy(hidden.begin(),hidden.end(),host.begin()+split_text+tower);
+            });
+        }
         if (flags & FD3_KV_LEASE) backbone.lease(speech.kv_pages());
     }
 #endif

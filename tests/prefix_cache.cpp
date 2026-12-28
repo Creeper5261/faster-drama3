@@ -21,6 +21,9 @@ int main() {
     };
 
     check(cache.save(a,100,fill));
+    auto text=a;
+    text.format.complete_text=true;
+    check(!cache.restore(text,read));
     const auto one=cache.stats().bytes;
     check(one>400 && cache.restore(a,read));
     codes[1][9]=1;

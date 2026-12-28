@@ -13,6 +13,7 @@ namespace fd3 {
 struct PrefixFormat {
     int device, cpu_layers;
     bool compact, batched;
+    bool complete_text=false;
     bool operator==(const PrefixFormat&) const = default;
 };
 struct PrefixKey {

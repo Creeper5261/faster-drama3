@@ -209,8 +209,10 @@ class Session:
             return n
 
     def cuda(self, *, positions: int, sessions: int = 1, vram_mib: int = 0,
-             compact_tower: bool = False, feedback: int = 0) -> Placement:
-        """Reserve positions for the prompt and generation combined."""
+             compact_tower: bool = False, feedback: int = 0, cache_text: bool = False) -> Placement:
+        """Reserve context. cache_text retains complete no-reference prompts in the host LRU."""
+        if type(cache_text) is not bool:
+            raise ValueError("cache_text must be boolean")
         if type(compact_tower) is not bool:
             raise ValueError("compact_tower must be boolean")
         plan = native.Plan(c.sizeof(native.Plan), _int("positions", positions, 1, 12288),
@@ -218,6 +220,8 @@ class Session:
                            int(compact_tower))
         with self._operation() as handle:
             _int("feedback", feedback)
+            if cache_text:
+                feedback |= 8192  # FD3_CACHE_TEXT
             if feedback:
                 if not hasattr(self._lib, "fd3_cuda_auto_ex"):
                     raise native.Error("Library does not support feedback scheduling")

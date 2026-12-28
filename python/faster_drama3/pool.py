@@ -18,10 +18,17 @@ class Busy(RuntimeError):
     """All lanes and queue positions are occupied, or a waiting deadline expired."""
 
 
+def _burst_threshold(milliseconds, sessions):
+    value = _int("burst_after_ms", milliseconds, 0, 60000)
+    if value and sessions < 2:
+        raise ValueError("A burst lane requires at least two sessions")
+    return value
+
+
 class Pool:
     """Borrow one lane per request. A running utterance is never preempted."""
 
-    def __init__(self, sessions, max_queue):
+    def __init__(self, sessions, max_queue, *, burst_after_ms=0):
         self._idle = list(sessions)
         if not self._idle or len(set(map(id, self._idle))) != len(self._idle):
             raise ValueError("Expected distinct sessions")
@@ -32,6 +39,8 @@ class Pool:
         self._closed = False
         self._retired = 0
         self._limit = _int("max_queue", max_queue)
+        self._burst_ms = _burst_threshold(burst_after_ms, self.capacity)
+        self._primed = set()
         self._condition = Condition()
         self._waiting = []
         self._registrations = []
@@ -61,6 +70,7 @@ class Pool:
                      and hasattr(host._lib, "fd3_prefix_cache_stats") else None)
             return dict(active=self._active, retired=self._retired, closed=self._closed,
                         waiting=len(self._waiting), max_queue=self._limit, placement=asdict(self.placement),
+                        burst_after_ms=self._burst_ms, primed=len(self._primed),
                         voices=self._voices.stats(), prefix_cache=cache,
                         residency=dict(phase=self._phase, idle_s=self._idle_s, releases=self._releases,
                                        restores=self._restores, release_ms=self._release_ms,
@@ -196,10 +206,22 @@ class Pool:
                 limit = min(4096, spare)
             settings["max_frames"] = _int("max_frames", limit, 1, min(4096, spare))
 
+            # Count only PCM accepted by the sink. The native callback
+            # supplies mono signed 16-bit audio at 44100 Hz.
+            remaining = (self._burst_ms * 44100 + 999) // 1000 * 2
+
             def receive(data):
+                nonlocal remaining
                 if cancelled and cancelled():
                     return False
-                return sink(data)
+                accepted = sink(data)
+                if remaining > 0 and accepted is not False:
+                    remaining -= len(data)
+                    if remaining <= 0:
+                        with self._condition:
+                            self._primed.add(id(lane))
+                            self._condition.notify_all()
+                return accepted
 
             if cancelled and cancelled():
                 raise ConnectionAbortedError("Client left before generation")
@@ -252,10 +274,17 @@ class Pool:
             heapq.heapify(queue)
             self._condition.notify_all()
 
+    def _available(self):
+        if self._phase == "suspended":
+            return True
+        # Only the last lane is elastic. A retired lane must not also
+        # withhold a healthy one. Re-evaluate on progress and on release.
+        return bool(self._idle) and (not self._burst_ms or self._active < self.capacity - 1
+                                    or len(self._primed) == self._active)
+
     def _admit(self, wait_s, cancelled):
         with self._condition:
-            self._wait(self._waiting, wait_s, cancelled,
-                       lambda: self._idle or self._phase == "suspended")
+            self._wait(self._waiting, wait_s, cancelled, self._available)
             self._active += 1
             if self._idle:
                 return self._idle.pop()
@@ -295,6 +324,7 @@ class Pool:
             if retire:
                 session.close()
             with self._condition:
+                self._primed.discard(id(session))
                 self._active -= 1
                 self._last_use = monotonic()
                 closed = self._closed
@@ -345,9 +375,10 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
-              warmup="Can we take a short break?", expert_profile=None):
+              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0):
     """A resident model by default. idle_s=0 releases lanes after the last borrower."""
     _int("max_queue", max_queue)
+    _burst_threshold(burst_after_ms, sessions)
     if idle_s is not None and (type(idle_s) not in (int, float) or not 0 <= idle_s <= 86400):
         raise ValueError("Expected an idle delay between 0 and 86400 seconds")
     if expert_profile is not None:
@@ -359,7 +390,7 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
         def create():
             return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
 
-        pool = Pool(create(), max_queue)
+        pool = Pool(create(), max_queue, burst_after_ms=burst_after_ms)
         try:
             pool._manage(host, create, idle_s)
             yield pool

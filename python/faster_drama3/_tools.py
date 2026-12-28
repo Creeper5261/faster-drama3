@@ -26,10 +26,14 @@ def _capacity(state):
     sessions = placement.get("sessions") if isinstance(placement, dict) else None
     queue = state.get("max_queue")
     retired = state.get("retired", 0)
+    burst = state.get("burst_after_ms", 0)
     if (type(sessions) is not int or sessions < 1 or type(queue) is not int or queue < 0
             or type(retired) is not int or not 0 <= retired < sessions):
         raise ValueError("Expected a ready fd3-server with valid queue and session counts")
-    return sessions + queue - retired
+    if type(burst) is not int or not 0 <= burst <= 60000 or (burst and sessions < 2):
+        raise ValueError("Invalid server burst threshold")
+    # Bound simultaneous arrivals before any lane has delivered PCM.
+    return min(sessions - retired, sessions - int(burst > 0)) + queue
 
 
 def _health(port):

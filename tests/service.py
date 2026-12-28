@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
 import unittest
 
@@ -76,6 +76,47 @@ def wait_count(pool, n):
 
 
 class Admission(unittest.TestCase):
+    def test_burst_requires_progress_from_every_active_lane(self):
+        release, advance = Event(), Event()
+        started = [Event(), Event()]
+
+        class Stream(Source):
+            def speak(self, text, sink, **opts):
+                if text != "last":
+                    sink(bytes(88))
+                    if text == "0":
+                        sink(bytes(2))
+                    started[int(text)].set()
+                    if text == "1" and advance.wait(3):
+                        sink(bytes(2))
+                    release.wait(3)
+                return Finish.EOS
+
+        with self.assertRaises(ValueError):
+            Pool([Stream()], 1, burst_after_ms=1)
+        pool = Pool([Stream() for _ in range(3)], 1, burst_after_ms=1)
+        with ThreadPoolExecutor(3) as executor:
+            try:
+                active = [executor.submit(pool.speak, str(i), len) for i in range(2)]
+                for event in started:
+                    self.assertTrue(event.wait(2))
+                self.assertEqual(pool.state()["primed"], 1)
+                with self.assertRaises(Busy):
+                    pool.speak("last", len)
+                with self.assertRaises(ConnectionAbortedError):
+                    pool.speak("last", len, wait_s=1, cancelled=lambda: True)
+                pending = executor.submit(pool.speak, "last", len, wait_s=2)
+                wait_count(pool, 1)
+                advance.set()
+                self.assertEqual(pending.result(2), Finish.EOS)
+                self.assertEqual(pool.state()["primed"], 2)
+            finally:
+                release.set()
+            for job in active:
+                self.assertEqual(job.result(), Finish.EOS)
+        self.assertEqual(pool.state()["primed"], 0)
+        pool.close()
+
     def test_reference_is_local_to_borrower(self):
         pool = Pool([Source()], 0)
         with pool.reserve() as lane:

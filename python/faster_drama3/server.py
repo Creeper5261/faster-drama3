@@ -313,6 +313,8 @@ def _parser():
     parser.add_argument("-m", "--model", required=True)
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--burst-after-ms", type=int, default=0,
+                        help="Hold the last CUDA session until each active stream emits this much audio")
     parser.add_argument("--queue-wait-ms", type=int, default=10000,
                         help="Default wait for OpenAI speech when busy (0 to reject immediately)")
     parser.add_argument("--exit-on-stdin-eof", action="store_true",
@@ -365,6 +367,11 @@ def _open_pool(args):
 def _run(args):
     _validate_runtime(args)
     port = args.pop("port")
+    burst = _int("--burst-after-ms", args.pop("burst_after_ms", 0), 0, 60000)
+    if burst:
+        if args["device"] != "cuda" or args["sessions"] < 2:
+            raise ValueError("--burst-after-ms requires two or more CUDA sessions")
+        args["burst_after_ms"] = burst
     wait_ms = args.pop("queue_wait_ms")
     if not 0 <= wait_ms <= 60000:
         raise ValueError("Expected a queue wait between 0 and 60000 ms")

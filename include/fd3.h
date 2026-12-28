@@ -144,7 +144,10 @@ typedef struct fd3_cuda_plan {
 FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
 /* Opt-in feedback controls. A zero mask selects the original plan.
    Playback estimates a continuous clock with 200 ms of initial credit. */
-enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, FD3_KV_LEASE=4096 };
+enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, FD3_KV_LEASE=4096,
+       /* Retain unreferenced text prompts in the bounded host cache.
+          Sampling and decoding always run again. */
+       FD3_CACHE_TEXT=8192 };
 /* KV leases are restricted to a single session. They borrow unused
    attention rows for expert weights until the live history reaches them. */
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);
