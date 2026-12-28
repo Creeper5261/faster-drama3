@@ -169,7 +169,7 @@ constexpr int history_rows=4;
 // Recurrence stays serial in time. One CTA owns a whole normalized
 // head and never reads a neighbor's history, including at ring wrap.
 __global__ void filter(float* history,const float* coeff,float* qkv,const LayerHeader* header,int count,const float* bias,const float* rate,
-                       const DecodeRow* batch=nullptr,size_t offset=0) {
+                       const DecodeRow* batch=nullptr,unsigned long long offset=0) {
     int position;
     if (batch) {
         auto row=batch[blockIdx.y];
@@ -206,7 +206,7 @@ __global__ void filter(float* history,const float* coeff,float* qkv,const LayerH
     }
 }
 __global__ void delta(float* state,const float* qkv,float* y,int count,
-                      const DecodeRow* batch=nullptr,size_t offset=0) {
+                      const DecodeRow* batch=nullptr,unsigned long long offset=0) {
     if (batch) {
         state=batch[blockIdx.y].history+offset;
         qkv+=blockIdx.y*12352;
@@ -238,7 +238,7 @@ __global__ void gate_delta(float* y,const float* z,const float* gain) {
     y[i]=x*rsqrtf(sum(i%32<4?tmp[i%32]:0.f)/128+1.e-6f)*gain[threadIdx.x]*z[i]*sig(z[i]);
 }
 __global__ void rotary(float* qkv,const float* qs,const float* ks,float* kv,const LayerHeader* header,
-                       const DecodeRow* batch=nullptr,size_t offset=0) {
+                       const DecodeRow* batch=nullptr,unsigned long long offset=0) {
     int h=blockIdx.x, i=threadIdx.x, t=batch ? batch[blockIdx.y].position : header->position+blockIdx.y;
     if (batch) kv=batch[blockIdx.y].history+offset;
     int logical=t;
