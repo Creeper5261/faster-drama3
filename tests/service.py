@@ -151,6 +151,21 @@ class Admission(unittest.TestCase):
         self.assertEqual(order, ["b", "c", "batch", "d"])
         self.assertFalse(pool._clients)
 
+    def test_fairness_respects_deadline_barriers(self):
+        from faster_drama3.pool import _Ticket
+        pool = Pool([Source(), Source()], 3)
+        self.addCleanup(pool.close)
+        with pool.reserve(client_id="batch"):
+            now = time.monotonic()
+            head = _Ticket(now+4, 1, "batch", 1)
+            peer = _Ticket(now+5, 3, "b", 1)
+            self.assertEqual(pool._next([head, peer]), peer)
+            fence = _Ticket(now+4.5, 2, None, 1)
+            self.assertEqual(pool._next([head, peer, fence]), head)
+            self.assertEqual(pool._next([head, peer._replace(deadline=now+5.01)]), head)
+            urgent = head._replace(deadline=now+.3)
+            self.assertEqual(pool._next([urgent, peer._replace(deadline=now+.4)]), urgent)
+
     def test_client_header(self):
         pool = Pool([Source()], 1)
         self.addCleanup(pool.close)

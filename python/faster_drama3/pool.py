@@ -16,6 +16,9 @@ from .session import Placement, Session, _int
 from .voices import Voices, voice_id
 
 
+_FAIR_WINDOW = 1.0  # seconds
+
+
 class _Ticket(NamedTuple):
     deadline: float
     order: int
@@ -274,11 +277,14 @@ class Pool:
         head = queue[0]
         # Preserve earliest deadline for anonymous traffic, urgent calls,
         # and tickets that have already waited through a full wave.
-        if head.client is None or self._admissions - head.admitted >= self.capacity:
+        if (head.client is None or self._admissions - head.admitted >= self.capacity
+                or head.deadline - monotonic() <= _FAIR_WINDOW or not self._clients[head.client]):
             return head
-        # Balance concurrent work, never reserve idle lanes. Limit overtaking
-        # to requests with similar deadlines. Preserve EDF within one client.
-        return min((t for t in queue if t.client is not None and t.deadline <= head.deadline + 1),
+        # The heap is only partially ordered. No caller can jump across
+        # an anonymous or short-deadline ticket, even away from the root.
+        fence = min((t for t in queue if t.client is None), default=None)
+        return min((t for t in queue if (fence is None or t < fence)
+                    and t.deadline <= head.deadline + _FAIR_WINDOW),
                    key=lambda t: (self._clients[t.client], t.deadline, t.order))
 
     def _wait(self, queue, wait_s, cancelled, ready, client=None):
@@ -292,9 +298,8 @@ class Pool:
             return
         if not wait_s or len(queue) >= self._limit:
             raise Busy("No free lane or queue position")
-        # A short explicit wait keeps strict deadline priority. Use a
-        # fixed eligibility flag so the winner cannot change while asleep.
-        ticket = _Ticket(deadline, next(self._order), client if wait_s > 1 else None,
+        # Clients with a short initial timeout get strict deadline priority.
+        ticket = _Ticket(deadline, next(self._order), client if wait_s > _FAIR_WINDOW else None,
                          self._admissions)
         heapq.heappush(queue, ticket)
         try:
@@ -305,7 +310,12 @@ class Pool:
                 self._check(cancelled)
                 if ready() and self._next(queue) == ticket:
                     return
-                self._condition.wait(min(remaining, 0.1) if cancelled else remaining)
+                # The head becomes urgent even without a release or an
+                # arrival. Wake at that boundary to avoid stranding a lane.
+                delay = remaining
+                if ticket.client is not None and queue[0] == ticket and remaining > _FAIR_WINDOW:
+                    delay -= _FAIR_WINDOW
+                self._condition.wait(min(delay, 0.1) if cancelled else delay)
         finally:
             queue.remove(ticket)
             heapq.heapify(queue)
