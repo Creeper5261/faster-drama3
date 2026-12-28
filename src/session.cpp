@@ -123,18 +123,19 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
             PrefixKey key{format,std::span<const int>(ids).first(envelope),
                           conditioning.empty()?conditioning:conditioning.first(envelope)};
             const size_t split=backbone.prefix_floats(envelope);
-            if (cache) hit=cache->restore(key,[&](std::span<const float> host) {
-                backbone.restore_prefix(envelope,host.first(split));
-                speech.restore_prefix(envelope,host.subspan(split));
-            });
-            if (hit) begin=envelope;
+            if (!cache) consume(envelope);
             else {
-                consume(envelope);
-                if (cache) cache->save(key,split+speech.prefix_floats(envelope),
-                                       [&](std::span<float> host) {
-                    backbone.save_prefix(host.first(split));
-                    speech.save_prefix(host.subspan(split));
-                });
+                hit=cache->share(key,split+speech.prefix_floats(envelope),
+                    [&](std::span<const float> host) {
+                        backbone.restore_prefix(envelope,host.first(split));
+                        speech.restore_prefix(envelope,host.subspan(split));
+                    },
+                    [&] { consume(envelope); },
+                    [&](std::span<float> host) {
+                        backbone.save_prefix(host.first(split));
+                        speech.save_prefix(host.subspan(split));
+                    });
+                if (hit) begin=envelope;
             }
         }
         if (trace) *trace<<"schedule "<<flags<<" reused "<<(hit?begin:0)<<" prefix_s "<<elapsed()<<'\n';

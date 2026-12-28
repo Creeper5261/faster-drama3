@@ -1,6 +1,8 @@
 #include "prefix_cache.hpp"
 #include <cstdlib>
 #include <thread>
+#include <atomic>
+#include <barrier>
 
 namespace {
 void check(bool value) { if (!value) std::abort(); }
@@ -79,4 +81,31 @@ int main() {
     check(cache.save(b,100,fill) && cache.restore(b,read));
     cache.reset(0);
     check(!cache.save(a,100,fill) && !cache.restore(b,read));
+
+    std::atomic<int> computed=0;
+    auto compute=[&]{ ++computed; };
+    check(!cache.share(a,100,read,compute,fill) && computed==1);
+    cache.reset(one*2);
+    computed=0;
+    std::barrier start(8);
+    std::vector<std::thread> callers;
+    for (int i=0;i<8;++i) callers.emplace_back([&] {
+        start.arrive_and_wait();
+        cache.share(a,100,read,compute,fill);
+    });
+    for (auto& caller:callers) caller.join();
+    check(computed==1 && cache.stats().hits==7 && cache.stats().stores==1);
+
+    cache.reset(one*2);
+    std::thread follower;
+    try {
+        cache.share(a,100,read,[&] {
+            check(cache.save(b,100,fill));
+            follower=std::thread([&]{ cache.share(a,100,read,compute,fill); });
+            throw 3;
+        },fill);
+        std::abort();
+    } catch (int e) { check(e==3); }
+    follower.join();
+    check(computed==2 && cache.restore(a,read) && cache.restore(b,read));
 }

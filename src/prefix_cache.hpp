@@ -3,6 +3,7 @@
 #include "model.hpp"
 #include <algorithm>
 #include <list>
+#include <condition_variable>
 #include <mutex>
 #include <stdexcept>
 
@@ -43,14 +44,33 @@ public:
         stats_=Stats{budget};
     }
 
+    // Reserve a cache entry before computing the envelope. A racing
+    // miss waits only for the matching producer. If its write fails or
+    // storage is unavailable, the caller can still compute privately.
+    template<class Load, class Compute, class Save>
+    bool share(const PrefixKey& key, size_t count, Load load, Compute compute, Save store) {
+        if (restore(key,load,true)) return true;
+        if (save(key,count,[&](auto dst) {
+            compute();
+            store(dst);
+        })) return false;
+        if (restore(key,load,true,false)) return true;
+        compute();
+        return false;
+    }
+
     // The callback completes both stream transfers before returning. Never
     // hold the LRU mutex during a device copy or while waiting on a stream.
     template<class Load>
-    bool restore(const PrefixKey& key, Load load) {
+    bool restore(const PrefixKey& key, Load load, bool wait=false, bool record_miss=true) {
         std::unique_lock lock(mutex_);
         auto it=find(key);
+        while (wait && it!=lru_.end() && !it->ready) {
+            published_.wait(lock);
+            it=find(key);
+        }
         if (it==lru_.end() || !it->ready) {
-            ++stats_.misses;
+            if (record_miss) ++stats_.misses;
             return false;
         }
         ++it->readers;
@@ -119,10 +139,12 @@ public:
             lock.lock();
             lru_.erase(it);
             stats_.bytes-=bytes;
+            published_.notify_all();
             throw;
         }
         lock.lock();
         it->ready=true;
+        published_.notify_all();
         ++stats_.entries;
         ++stats_.stores;
         return true;
@@ -154,6 +176,7 @@ private:
     mutable std::mutex mutex_;
     std::list<Entry> lru_;
     Stats stats_;
+    std::condition_variable published_;
 };
 
 } // namespace fd3
