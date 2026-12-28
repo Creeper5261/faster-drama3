@@ -8,7 +8,57 @@ Built with Fish Audio.
 
 引擎保留每层全部 256 个路由专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
 
-[性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [模型下载](https://huggingface.co/Jmica/Drama-3-GGUF) · [源码构建](#源码构建)
+[性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+
+## 安装候选版
+
+可从 PyPI 安装 RC3 预览版，也可从 GitHub Releases 下载 Windows ZIP。
+
+使用支持 AVX2 的 x86-64 机器、兼容的 NVIDIA 驱动和全新的 Python 3.12 虚拟环境。Windows 使用 CUDA 13，Linux 使用 CUDA 12 且要求 glibc 2.38 或更新版本。Linux 已在 WSL 的 RTX 4060 Laptop 上测试。建议从 Linux 文件系统加载权重，从 Windows 挂载目录首次加载可能需要数分钟。
+
+激活环境后执行以下命令。只用 SDK 和 CLI 可去掉 `[server]`。pip 会单独下载 NVIDIA 运行库，无需 CUDA Toolkit 或 PyTorch。
+
+```sh
+python -m pip install "faster-drama3[server]==0.1.0rc3"
+fd3 doctor --json
+```
+
+使用 **Windows RC3 ZIP** 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
+
+模型来源任选一种。已有完整单文件 GGUF 时，将 `model.gguf` 替换为实际路径。注册只记录路径，请保留原文件。
+
+```sh
+fd3 model import "model.gguf"
+fd3 model list --json
+fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
+```
+
+`plan` 按下文 SDK 和服务示例的 512 个位置测试显存分配。CLI 根据提示词、参考和帧上限自动调整上下文，实际位置数与专家槽数请看 `cuda_auto`。下载超时可给 pip 增加 `--retries 8 --timeout 120`。离线部署时，在相同平台用 `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` 备齐依赖，再用 `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"` 安装。
+
+官方 FP8 目录包含索引、分片、配置、分词器和 codec.pth 时可用 `fd3 model import "official-folder" --resume`，从首次运行就带上该参数。中断后重复执行，会校验输入和已完成的张量。旧版临时文件请用 `-o` 换新目标。下载纯基座 GGUF（Built with Fish Audio）前，先用 `fd3 model info` 查看模型页，在页面接受许可，设置有读取权限的 `HF_TOKEN`，再执行 `fd3 model pull`。导入本地权重无需登录。默认下载和转换目录为 `~/.faster-drama3/models`，可用 `FD3_HOME` 修改注册表和模型根目录。
+
+第二条命令可使用第一条生成的 WAV 测试克隆，也可替换为有使用权的单声道 44.1 kHz PCM16 WAV 和准确转写。
+
+```sh
+fd3 generate -m drama-3 -t "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o first.wav
+fd3 generate -m drama-3 -t "I saved you a seat." --ref-wav first.wav --ref-text "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o clone.wav
+```
+
+在 Python 中复用一个模型实例，每次保存请使用新的文件名。
+
+```python
+from faster_drama3 import cuda_pool
+
+with cuda_pool("drama-3", positions=512, vram_mib=4096, compact_tower=True) as pool:
+    result = pool.save("Take your time.", "sdk.wav", seed=17)
+    print(result.name)
+```
+
+退出 Python 会话再启动服务。在另一个终端检查 `http://127.0.0.1:8000/health`，按[接入已有应用](#接入已有应用)请求 WAV。
+
+```sh
+fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
+```
 
 ## 性能实测
 
@@ -73,7 +123,7 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 
 已有模型可以直接复用。请选择包含主干、全部专家、语音塔和编解码器的单文件 GGUF。拆分的主模型和投影文件无法直接使用。
 
-首次下载推荐 [Jmica V2](https://huggingface.co/Jmica/Drama-3-GGUF/tree/060acc8e5d9e5d16baf647c775dfe1a1438f5f35) 的 `drama-3-backbone-8bit-experts-Q4_K_S.gguf`。请先阅读[模型许可](https://huggingface.co/Jmica/Drama-3-GGUF/blob/060acc8e5d9e5d16baf647c775dfe1a1438f5f35/LICENSE)。下载中断后重复执行 `fetch` 即可续传。
+下载 [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) 前请在模型页面接受许可，并设置有读取权限的 `HF_TOKEN`。中断后重复执行 `fetch` 即可续传。
 
 ```powershell
 .\fd3.exe model info
@@ -156,7 +206,7 @@ ctest --test-dir build --output-on-failure
 
 ### 可选低内存模式
 
-Windows RC2 已包含单会话 SSD 专家缓存，默认关闭。
+Windows RC3 已包含单会话 SSD 专家缓存，默认关闭。
 
 自行编译 Windows CUDA 版时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
 

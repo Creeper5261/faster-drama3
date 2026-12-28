@@ -8,7 +8,57 @@ Built with Fish Audio.
 
 The native engine runs the full model with 256 available experts per layer. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
 
-[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.2) · [Model](https://huggingface.co/Jmica/Drama-3-GGUF) · [Build from source](#build-from-source)
+[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+
+## Install a preview build
+
+Install the RC3 preview from PyPI or download the Windows ZIP from GitHub Releases.
+
+Use an x86-64 machine with AVX2, a compatible NVIDIA driver and a fresh Python 3.12 environment. Windows uses CUDA 13 and Linux uses CUDA 12 with glibc 2.38 or newer. Linux GPU testing covers the RTX 4060 Laptop under WSL. For WSL, prefer a Linux filesystem for model weights. Allow several minutes on first load across a Windows mount.
+
+Run the following in your activated environment. Omit `[server]` if you only need the SDK and CLI. Pip downloads NVIDIA runtime dependencies separately. No CUDA Toolkit or PyTorch is required.
+
+```sh
+python -m pip install "faster-drama3[server]==0.1.0rc3"
+fd3 doctor --json
+```
+
+For the **Windows RC3 ZIP** instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
+
+Choose **one** model source. To use your existing single-file GGUF, replace `model.gguf` with its path. Registration stores the path, so keep the file in place.
+
+```sh
+fd3 model import "model.gguf"
+fd3 model list --json
+fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
+```
+
+Use `plan` to test allocation for the 512-position SDK and service examples below. The CLI sizes its context from the prompt, references and frame limit. Check its `cuda_auto` line for the actual position and slot counts. To troubleshoot a failed download, rerun pip with `--retries 8 --timeout 120`. For offline deployment, prepare a wheelhouse on the same platform with `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` and install with `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"`.
+
+Alternatively run `fd3 model import "official-folder" --resume` for an official FP8 checkpoint with its index, shards, config, tokenizer and codec.pth. Use the same command from the first run through recovery. It checksums every input and resumes at a validated tensor boundary. Use a fresh destination with `-o` for old partial files. For the base GGUF (Built with Fish Audio), run `fd3 model info`, accept the license on the model page and set `HF_TOKEN` with read access before running `fd3 model pull`. Local imports require no Hub login. Downloads and conversions default to `~/.faster-drama3/models`. Set `FD3_HOME` to change the registry and model root.
+
+Generate speech, then clone a voice using a mono 44.1 kHz PCM16 WAV you may use. Substitute its actual transcript. The first command also makes a synthetic reference you can use for this check.
+
+```sh
+fd3 generate -m drama-3 -t "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o first.wav
+fd3 generate -m drama-3 -t "I saved you a seat." --ref-wav first.wav --ref-text "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o clone.wav
+```
+
+Reuse a single model in Python. Use a new output path per take.
+
+```python
+from faster_drama3 import cuda_pool
+
+with cuda_pool("drama-3", positions=512, vram_mib=4096, compact_tower=True) as pool:
+    result = pool.save("Take your time.", "sdk.wav", seed=17)
+    print(result.name)
+```
+
+Close the Python session before starting the service. Check `http://127.0.0.1:8000/health` in another terminal. See [Connect an app](#connect-an-app) to request a WAV.
+
+```sh
+fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
+```
 
 ## Benchmarks
 
@@ -73,7 +123,7 @@ For offline setup, save the files listed in `runtime.lock.json` under their orig
 
 Reuse an existing single-file GGUF that includes the backbone, all experts, speech tower and codec. Split model and projector files are unsupported.
 
-For a first download, use `drama-3-backbone-8bit-experts-Q4_K_S.gguf` from [Jmica V2](https://huggingface.co/Jmica/Drama-3-GGUF/tree/060acc8e5d9e5d16baf647c775dfe1a1438f5f35). Review the [model license](https://huggingface.co/Jmica/Drama-3-GGUF/blob/060acc8e5d9e5d16baf647c775dfe1a1438f5f35/LICENSE) first. Repeat `fetch` to resume an interrupted download.
+For the pinned [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF), accept the license on Hugging Face and set `HF_TOKEN` with read access. Repeat `fetch` to resume an interrupted download.
 
 ```powershell
 .\fd3.exe model info
@@ -156,7 +206,7 @@ For the CPU reference build, omit both CUDA options and the GPU flags at generat
 
 ### Optional low-memory mode
 
-Windows RC2 includes an optional single-session SSD expert cache. It is off by default.
+Windows RC3 includes an optional single-session SSD expert cache. It is off by default.
 
 When building Windows CUDA from source, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
 
