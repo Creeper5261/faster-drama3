@@ -12,6 +12,7 @@ import weakref
 from typing import Callable
 
 from . import _native as native
+from .models import resolve_model
 
 
 class Finish(IntEnum):
@@ -84,7 +85,7 @@ class Session:
     def __init__(self, model, *, library=None, preload=False):
         lib = native.load(library)
         opener = lib.fd3_open_preloaded if preload else lib.fd3_open
-        self._attach(lib, opener(_encode(os.fspath(model))), None)
+        self._attach(lib, opener(_encode(resolve_model(model))), None)
 
     def _attach(self, lib, handle, placement):
         if not handle:

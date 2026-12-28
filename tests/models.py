@@ -1,7 +1,9 @@
 """Model acquisition uses synthetic files and an in-memory HTTP response."""
 
+from contextlib import redirect_stdout, redirect_stderr
 from hashlib import sha256
 import io
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -10,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import models
+from faster_drama3.__main__ import main
 
 
 class Downloads(unittest.TestCase):
@@ -88,6 +91,109 @@ class Downloads(unittest.TestCase):
         self.dest.write_bytes(b"GGUF")
         with self.assertRaisesRegex(ValueError, "V2"):
             models.check(self.dest, verify=True)
+
+
+class Registry(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.source = self.root / "test model.gguf"
+        self.source.write_bytes(b"GGUFdemo")
+        self.home = self.root / "registry"
+        env = patch.dict(os.environ, FD3_HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
+        session = patch("faster_drama3.session.Session")
+        self.loader = session.start()
+        self.addCleanup(session.stop)
+
+    def cli(self, *args):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            main(list(map(str, args)))
+        return out.getvalue()
+
+    def test_import_list_check_and_remove_in_place(self):
+        self.cli("model", "import", self.source)
+        self.loader.assert_called_once_with(self.source, library=None)
+        self.assertIn(f"drama-3\tpresent\t{self.source}", self.cli("model", "list"))
+        self.cli("model", "check", "drama-3", "--library", "lib")
+        self.loader.assert_called_with(self.source, library="lib")
+        self.assertEqual(list(self.home.glob("*.gguf")), [])
+        with patch.object(models.os.path, "lexists", return_value=True):
+            self.assertEqual(models.resolve_model("drama-3"), "drama-3")
+        self.cli("model", "remove", "drama-3")
+        self.assertEqual(self.cli("model", "list"), "")
+        self.assertEqual(self.source.read_bytes(), b"GGUFdemo")
+
+    def test_reject_bad_source_before_registration(self):
+        self.loader.side_effect = RuntimeError("invalid model")
+        with self.assertRaises(SystemExit):
+            self.cli("model", "import", self.source)
+        self.assertEqual(self.cli("model", "list"), "")
+        with self.assertRaises(SystemExit):
+            self.cli("model", "import", self.source, "--name", "../escape")
+
+    def test_conflicts_and_stale_aliases(self):
+        self.cli("model", "import", self.source, "--name", "local")
+        moved = self.root / "new.gguf"
+        self.source.rename(moved)
+        self.assertIn("missing", self.cli("model", "list"))
+        with self.assertRaisesRegex(ValueError, "Missing model"):
+            models.resolve_model("local")
+        with self.assertRaises(SystemExit):
+            self.cli("model", "import", moved, "--name", "local")
+        self.assertIn(str(self.source), self.cli("model", "list"))
+
+    def test_invalid_registry_preserved(self):
+        self.home.mkdir()
+        registry = self.home / "models.json"
+        registry.write_text("invalid", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.cli("model", "import", self.source)
+        self.assertEqual(registry.read_text(encoding="utf-8"), "invalid")
+        self.assertEqual(models.resolve_model(self.source), str(self.source))
+
+    def test_tools_resolve_before_opening_the_pool(self):
+        self.cli("model", "import", self.source)
+        lines = self.root / "lines.txt"
+        lines.write_text("Hello", encoding="utf-8")
+        for action, extra in [("batch", [lines, "-o", self.root / "audio"]), ("bench", [])]:
+            with patch("faster_drama3._tools._open_pool", side_effect=RuntimeError("stop")) as pool:
+                with self.assertRaises(SystemExit):
+                    self.cli(action, "-m", "drama-3", *extra)
+                self.assertEqual(pool.call_args.args[0]["model"], str(self.source))
+
+    def test_pull_and_generate(self):
+        with patch.multiple(models, SIZE=8, DIGEST=sha256(b"GGUFdemo").hexdigest()):
+            self.cli("model", "pull", "drama-3", "-o", self.source)
+        with patch.object(models, "_tool", return_value="exe"), patch.object(models.subprocess, "run") as run:
+            run.return_value.returncode = 9
+            self.assertEqual(main(["generate", "-t", "two words", "-m", "drama-3", "-o", "out.wav"]), 9)
+            run.assert_called_once_with(["exe", "-m", str(self.source), "-t", "two words", "-o", "out.wav"])
+
+    def test_convert_before_registering(self):
+        output = self.root / "converted.gguf"
+        command = ["model", "import", self.root, "-o", output]
+        with patch.object(models, "_tool", return_value="convert"), patch.object(models.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaises(SystemExit):
+                self.cli(*command)
+            self.assertEqual(self.cli("model", "list"), "")
+            run.assert_called_once_with(["convert", self.root, output])
+            run.return_value.returncode = 0
+
+            def convert(args):
+                output.write_bytes(b"GGUFdemo")
+                return run.return_value
+
+            run.side_effect = convert
+            self.cli(*command)
+            self.assertEqual(models.resolve_model("drama-3"), str(output))
+            self.loader.assert_called_once_with(output, library=None)
+            with self.assertRaises(SystemExit):
+                self.cli(*command)
+            self.assertEqual(run.call_count, 2)
 
 
 if __name__ == "__main__":

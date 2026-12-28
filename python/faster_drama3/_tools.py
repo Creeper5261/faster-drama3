@@ -11,6 +11,7 @@ from threading import Thread
 from time import perf_counter
 
 from . import _benchmark
+from .models import resolve_model
 from ._resources import measure
 from .server import Server, _open_pool, _validate_runtime, runtime_options
 
@@ -121,6 +122,7 @@ def check(args):
     # A verified local batch may return before opening a pool.
     if args.port is None:
         _validate_runtime(vars(args))
+        args.model = resolve_model(args.model)
     if not 1 <= args.clients <= 64 or not 1 <= args.timeout <= 3600:
         raise ValueError("Expected 1 to 64 clients and a timeout between 1 and 3600 seconds")
     if not 0 <= args.seed < 2**32:

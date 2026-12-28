@@ -12,7 +12,11 @@ def main(argv=None):
     models.configure(commands)
     _tools.configure(commands)
     _batch.configure(commands)
-    args = parser.parse_args(argv)
+    args, remaining = parser.parse_known_args(argv)
+    if args.handler is models.generate:
+        args.options = remaining
+    elif remaining:
+        parser.error("unrecognized arguments: " + " ".join(remaining))
     try:
         return args.handler(args)
     except KeyboardInterrupt:

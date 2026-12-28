@@ -1,16 +1,18 @@
-"""Inspect local Drama-3 weights or explicitly fetch a pinned community conversion."""
+"""Manage local Drama-3 models. Registry entries never own model files."""
 
 from hashlib import sha256
 from http.client import HTTPException
+import json
 import os
 from pathlib import Path
+import re
 from shutil import disk_usage
 import stat
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-
-from . import Session
 
 
 CARD = "https://huggingface.co/Jmica/Drama-3-GGUF"
@@ -82,7 +84,7 @@ def _lock(file):
             import fcntl
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
-        raise OSError("Cannot lock partial file. Check for another download") from exc
+        raise OSError("Cannot lock file. Check for another model operation") from exc
 
 
 def fetch(path, *, mirror=False):
@@ -121,8 +123,95 @@ def fetch(path, *, mirror=False):
     return "downloaded"
 
 
+_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+
+
+def _registry():
+    home = os.environ.get("FD3_HOME")
+    return (Path(home).expanduser() if home else Path.home() / ".faster-drama3") / "models.json"
+
+
+def _read():
+    path = _registry()
+    if path.is_symlink():
+        raise ValueError(f"Invalid registry path: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        raise ValueError(f"Invalid registry: {path}") from exc
+    if not isinstance(data, dict) or not all(
+        _NAME.fullmatch(k) and isinstance(v, str) and Path(v).is_absolute() for k, v in data.items()
+    ):
+        raise ValueError(f"Invalid registry: {path}")
+    return data
+
+
+def resolve_model(model):
+    """Only bare, non-existing names can refer to a registered model."""
+    raw = os.fspath(model)
+    if not isinstance(raw, str) or not _NAME.fullmatch(raw) or os.path.lexists(raw):
+        return raw
+    path = _read().get(raw)
+    if path is None:
+        return raw
+    if not Path(path).is_file():
+        raise ValueError(f"Missing model for {raw}: {path}. Remove the registration and import again")
+    return path
+
+
+def _validate_name(name):
+    if not _NAME.fullmatch(name):
+        raise ValueError("Use a model name of 1-64 letters, digits, - or _, starting with a letter or digit")
+
+
+def _available(entries, name, path):
+    if name in entries and Path(entries[name]) != path:
+        raise ValueError(f"Model name already registered. Choose another name or run 'fd3 model remove {name}'")
+
+
+def _update(name, path=None):
+    registry = _registry()
+    registry.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Serialize the short read-modify-publish section only. Readers see a complete file.
+    with registry.with_suffix(".lock").open("a+b") as lock:
+        _lock(lock)
+        entries = _read()
+        if path is None:
+            if name not in entries:
+                raise ValueError(f"Unknown model name: {name}")
+            del entries[name]
+        else:
+            _available(entries, name, path)
+            entries[name] = str(path)
+        with TemporaryDirectory(dir=registry.parent) as directory:
+            tmp = Path(directory) / registry.name
+            tmp.write_text(json.dumps(entries, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, registry)
+
+
+def _tool(name):
+    # Embedded Windows launchers set sys.executable to the launcher itself.
+    # Avoid searching the current working directory implicitly on Windows.
+    filename = name + (".exe" if os.name == "nt" else "")
+    folders = [Path(sys.executable).parent, *map(Path, os.get_exec_path())]
+    for folder in folders:
+        candidate = folder / filename
+        if folder.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise FileNotFoundError(f"Install {filename} alongside fd3 or put it on PATH")
+
+
+def generate(args):
+    """Forward sampling and output options to the native CLI unchanged."""
+    return subprocess.run([_tool("faster-drama3"), "-m", resolve_model(args.model), *args.options]).returncode
+
+
 def check(path, library=None, verify=False):
-    path = Path(path)
+    from .session import Session
+
+    path = Path(resolve_model(path))
     if not path.is_file():
         raise ValueError("Expected a GGUF file. Run 'fd3 model info' for the supported download")
     with path.open("rb") as file:
@@ -137,7 +226,14 @@ def check(path, library=None, verify=False):
 
 
 def configure(commands):
-    model = commands.add_parser("model", help="Inspect or download weights")
+    cli = commands.add_parser("generate", allow_abbrev=False, help="Generate with a model name or path",
+                              usage="fd3 generate -m MODEL -t TEXT -o OUTPUT.wav [options]",
+                              description="Forward other arguments to faster-drama3. See faster-drama3 --help")
+    cli.add_argument("-m", "--model", required=True, help="Registered name or GGUF path")
+    cli.set_defaults(handler=generate)
+    model = commands.add_parser("model", help="Manage local weights and registered names",
+                                description="Names are stored under FD3_HOME (default ~/.faster-drama3). "
+                                            "Existing paths take priority over names.")
     sub = model.add_subparsers(dest="action", required=True)
     sub.add_parser("info", help="Show source, license and hash without network access")
     verify = sub.add_parser("check", help="Test native loading of an existing single-file GGUF")
@@ -147,16 +243,61 @@ def configure(commands):
     download = sub.add_parser("fetch", help="Download the pinned Jmica V2 GGUF. Repeat to resume")
     download.add_argument("path", type=Path, help="Destination GGUF file")
     download.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
+    sub.add_parser("list", help="Show local model names and paths")
+    remove = sub.add_parser("remove", help="Forget a name without deleting weights")
+    remove.add_argument("name")
+    register = sub.add_parser("import", help="Register a GGUF or convert an official checkpoint directory")
+    register.add_argument("path", type=Path)
+    register.add_argument("--name", default="drama-3", help="Local name (default: drama-3)")
+    register.add_argument("--library")
+    register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: NAME.gguf here)")
+    pull = sub.add_parser("pull", help="Download, verify and register the pinned community GGUF")
+    pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
+    pull.add_argument("-o", "--output", type=Path, default=Path("drama-3.gguf"))
+    pull.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
     model.set_defaults(handler=run)
 
 
 def run(args):
+    if args.action == "list":
+        for name, path in sorted(_read().items()):
+            status = "present" if Path(path).is_file() else "missing"
+            print(f"{name}\t{status}\t{path}")
+        return
+    if args.action == "remove":
+        _update(args.name)
+        print("Removed registration:", args.name)
+        return
+    if args.action == "import":
+        _validate_name(args.name)
+        source = args.path.resolve(strict=True)
+        convert = source.is_dir()
+        if args.output and not convert:
+            raise ValueError("Existing GGUF files are registered in place. Omit -o")
+        path = (args.output or Path(f"{args.name}.gguf")).absolute() if convert else source
+        _available(_read(), args.name, path)
+        if convert:
+            if os.path.lexists(path):
+                raise FileExistsError("Conversion destination exists. Choose a new path with -o")
+            result = subprocess.run([_tool("fd3-convert"), source, path])
+            if result.returncode:
+                raise RuntimeError(f"Conversion failed (exit {result.returncode}). Model not registered")
+        check(path, args.library)
+        _update(args.name, path)
+        print(f"Registered {args.name}: {path}")
+        return
     if args.action == "check":
         return check(args.path, args.library, args.verify)
-    print(f"Community conversion for audio.cpp (complete 256 experts). See {CARD}\n"
-          f"Fish Audio Community License v1.0 applies to the model. Review the terms before use.\n"
+    print(f"Jmica V2 community GGUF (256 routed experts per layer). See {CARD}\n"
+          f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
           f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
-    if args.action == "fetch":
+    if args.action == "pull":
+        path = args.output.absolute()
+        _available(_read(), args.name, path.resolve())
+        print(fetch(path, mirror=args.mirror), path)
+        _update(args.name, path.resolve())
+        print(f"Registered {args.name}: {path}")
+    elif args.action == "fetch":
         print(fetch(args.path, mirror=args.mirror), args.path)
     else:
-        print("Use an existing compatible GGUF or run 'fd3 model fetch drama3.gguf'")
+        print("Use 'fd3 model import PATH' for local weights or 'fd3 model pull drama-3' to download")
