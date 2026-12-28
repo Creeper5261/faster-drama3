@@ -17,8 +17,21 @@ CASES = (
 )
 
 
-def trial(pool, case, barrier=None, trace=None):
-    text, seed = CASES[case]
+VARIED = CASES + (
+    ("Are you sure? I thought the library was closed.", 38),
+    ("先别开灯，让我看看窗外。", 105),
+    ("等一下！你的钥匙还在这里。", 99),
+    ("Maybe we can try again tomorrow morning.", 8),
+    ("今天下午三点，会议室见。", 910),
+    ("雨停了，我们走吧。", 22),
+    ("There are two more boxes by the door.", 437),
+    ("要不要给大家带点热咖啡？", 30),
+    ("别着急，下一班车马上就到。", 44),
+)
+
+
+def trial(pool, case, barrier=None, trace=None, cases=CASES):
+    text, seed = cases[case]
     packets = []
     audio = bytearray()
 
@@ -40,7 +53,8 @@ def trial(pool, case, barrier=None, trace=None):
 
 def run(args):
     n = args.sessions
-    count = args.repeat * len(CASES)
+    cases = VARIED if args.varied else CASES
+    count = args.repeat * len(cases)
     if not 1 <= n <= count:
         raise ValueError("Provide at least one request per session")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -50,11 +64,28 @@ def run(args):
         print(json.dumps(placement), flush=True)
         # Exercise every worker and collect a separate trace outside the timed region.
         barrier = Barrier(n)
-        warm = [workers.submit(trial, pool, i % len(CASES), barrier,
-                               args.output / f"warm-{i}.trace") for i in range(n)]
+        warm = [workers.submit(trial, pool, i % len(cases), barrier,
+                               args.output / f"warm-{i}.trace", cases) for i in range(n)]
         checks = [job.result() for job in warm]
+        if args.check_codes:
+            # Cancel amid other live requests, then reuse every session below.
+            barrier = Barrier(n)
+
+            def cancel():
+                barrier.wait(timeout=60)
+                return pool.speak(cases[0][0], lambda _: False, seed=17, max_frames=420)
+
+            stopped = workers.submit(cancel)
+            others = [workers.submit(trial, pool, i % len(cases), barrier, None, cases)
+                      for i in range(1, n)]
+            if stopped.result().name != "CANCELLED":
+                raise RuntimeError("Expected cancellation at first PCM")
+            for i, job in enumerate(others, 1):
+                if job.result()["pcm"] != checks[i]["pcm"]:
+                    raise RuntimeError("Concurrent cancellation changed another stream")
         barrier = Barrier(n)
-        jobs = [workers.submit(trial, pool, i % len(CASES), barrier if i < n else None)
+        jobs = [workers.submit(trial, pool, i % len(cases), barrier if i < n else None,
+                               args.output / f"check-{i}.trace" if args.check_codes else None, cases)
                 for i in range(count)]
         rows = [job.result() for job in jobs]
     span = max(r["end"] for r in rows) - min(r["start"] for r in rows)
@@ -64,15 +95,18 @@ def run(args):
                   throughput=sum(r["seconds"] for r in rows) / span,
                   min_rate=min(rates), p95_ms=first[ceil(.95 * count) - 1])
     (args.output / "results.json").write_text(json.dumps(dict(
-        summary=result, placement=placement, warm=checks, requests=rows)), encoding="utf-8")
+        summary=result, placement=placement, check_codes=args.check_codes, warm=checks, requests=rows)), encoding="utf-8")
     print(json.dumps(result), flush=True)
-    for case in range(len(CASES)):
+    for case in range(len(cases)):
         if len({r["pcm"] for r in rows + checks if r["case"] == case}) != 1:
             raise RuntimeError(f"PCM divergence for case {case}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--varied", action="store_true", help="Twelve different prompts and seeds")
+    parser.add_argument("--check-codes", action="store_true",
+                        help="Trace every request for correctness only. Build with FD3_BATCH_BENCH.")
     parser.add_argument("model")
     parser.add_argument("output", type=Path)
     parser.add_argument("--library")

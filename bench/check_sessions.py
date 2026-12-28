@@ -19,8 +19,11 @@ def audit(paths, buffer_ms):
             key = row["case"]
             if row["finish"] != "EOS" or pcm.setdefault(key, row["pcm"]) != row["pcm"]:
                 raise ValueError(f"EOS or PCM mismatch: {path}, case {key}")
-        for i, row in enumerate(data["warm"]):
-            lines = (path / f"warm-{i}.trace").read_text(encoding="utf-8").splitlines()
+        traces = [(row, path / f"warm-{i}.trace") for i, row in enumerate(data["warm"])]
+        if data.get("check_codes"):
+            traces.extend((row, path / f"check-{i}.trace") for i, row in enumerate(rows))
+        for row, trace in traces:
+            lines = trace.read_text(encoding="utf-8").splitlines()
             frames = [line.split()[2:12] for line in lines if line.startswith("frame ")]
             key = row["case"]
             if (not frames or any(len(frame) != 10 for frame in frames)
