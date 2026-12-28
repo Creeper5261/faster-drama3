@@ -184,6 +184,16 @@ class Registry(unittest.TestCase):
                 models.pull()
             download.assert_not_called()
 
+    def test_plan_releases_after_allocation_error(self):
+        import json
+        self.loader.return_value.__enter__.return_value.cuda.side_effect = RuntimeError("allocation failed")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["plan", "-m", "demo", "--vram", "4G"]), 1)
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+        self.loader.return_value.__enter__.return_value.cuda.assert_called_once_with(
+            positions=384, sessions=1, compact_tower=False, vram_mib=4096)
+        self.loader.return_value.__exit__.assert_called_once()
+
     def test_diagnose_missing_abi(self):
         import json
         with patch("faster_drama3._native.load", side_effect=OSError("missing")), \

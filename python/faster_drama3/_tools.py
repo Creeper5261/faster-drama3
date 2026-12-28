@@ -13,7 +13,7 @@ from time import perf_counter
 from . import _benchmark
 from .models import resolve_model
 from ._resources import measure
-from .server import Server, _open_pool, _validate_runtime, runtime_options
+from .server import Server, _vram, _open_pool, _validate_runtime, runtime_options
 
 
 def _defaults():
@@ -106,7 +106,31 @@ def options(parser):
     parser.add_argument("--seed", type=int, default=17)
 
 
+def plan(args):
+    """Exercise exactly the SDK allocation path, without generating audio."""
+    from dataclasses import asdict
+    from .session import Session
+
+    try:
+        with Session(args.model) as session:
+            placement = session.cuda(positions=args.positions, sessions=args.sessions,
+                                     compact_tower=args.compact_tower, vram_mib=args.vram)
+            print(json.dumps(dict(ok=True, **asdict(placement))))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(json.dumps(dict(ok=False, error=str(exc))))
+        return 1
+    return 0
+
+
 def configure(commands):
+    probe = commands.add_parser("plan", help="Allocate a CUDA session, print its JSON plan and release it")
+    probe.add_argument("-m", "--model", required=True)
+    probe.add_argument("--vram", "--vram-mib", type=_vram, default=0)
+    probe.add_argument("--positions", type=int, default=384)
+    probe.add_argument("--sessions", type=int, default=1)
+    probe.add_argument("--compact-tower", action="store_true")
+    probe.set_defaults(handler=plan)
+
     parser = commands.add_parser("bench", help="Measure actual PCM delivery and check repeated output")
     options(parser)
     parser.add_argument("-t", "--text", dest="texts", action="append", help="Repeat to replace the test set")
