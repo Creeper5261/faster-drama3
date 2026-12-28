@@ -1,0 +1,47 @@
+# Only used for the opt-in 64-bit Windows GNU bundle, after cargo build.
+set(root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(notices "${root}/licenses")
+get_filename_component(bin "@CMAKE_CXX_COMPILER@" DIRECTORY)
+get_filename_component(toolchain "${bin}" DIRECTORY)
+foreach(runtime libgcc_s_seh-1 libstdc++-6 libgomp-1 libwinpthread-1)
+    file(INSTALL "${bin}/${runtime}.dll" DESTINATION "${root}/bin")
+endforeach()
+foreach(package gcc winpthreads mingw-w64)
+    file(INSTALL "${toolchain}/licenses/${package}" DESTINATION "${notices}")
+endforeach()
+
+# Filter to the actual Rust target. Copy the notices, not the build machine's
+# cargo metadata (which contains absolute paths).
+set(cargo "@rust_cmd@")
+set(rustc "@rustc_cmd@")
+execute_process(COMMAND ${cargo} metadata --locked --offline --format-version 1
+    --filter-platform x86_64-pc-windows-gnu
+    WORKING_DIRECTORY "@CMAKE_CURRENT_SOURCE_DIR@"
+    OUTPUT_VARIABLE metadata COMMAND_ERROR_IS_FATAL ANY)
+string(JSON count LENGTH "${metadata}" packages)
+math(EXPR last "${count} - 1")
+foreach(i RANGE ${last})
+    string(JSON item GET "${metadata}" packages ${i})
+    string(JSON name GET "${item}" name)
+    if(name STREQUAL "fd3_tokenizer")
+        continue()
+    endif()
+    string(JSON manifest GET "${item}" manifest_path)
+    string(JSON version GET "${item}" version)
+    string(JSON license GET "${item}" license)
+    get_filename_component(src "${manifest}" DIRECTORY)
+    set(dest "${notices}/${name}-${version}")
+    file(GLOB files "${src}/LICENSE*" "${src}/LICENCE*" "${src}/NOTICE*" "${src}/COPY*")
+    if(NOT files)
+        message(FATAL_ERROR "Review missing license for ${name}")
+    endif()
+    file(INSTALL ${files} DESTINATION "${dest}")
+    file(WRITE "${dest}/crate.txt" "${name} ${version}\n${license}\nhttps://crates.io/crates/${name}/${version}\n")
+    if(name STREQUAL "onig_sys")
+        file(INSTALL "${src}/oniguruma/COPYING" DESTINATION "${dest}/oniguruma")
+    endif()
+endforeach()
+execute_process(COMMAND ${rustc} --print sysroot OUTPUT_VARIABLE sysroot
+    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+file(INSTALL "${sysroot}/share/doc/rust/COPYRIGHT-library.html"
+             "${sysroot}/share/doc/rust/licenses" DESTINATION "${notices}/rust")

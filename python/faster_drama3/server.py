@@ -1,0 +1,410 @@
+"""Local speech service. Run python -m faster_drama3.server --help."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import re
+import select
+import socket
+import stat
+import sys
+from threading import BoundedSemaphore, Lock, Thread
+from time import monotonic, sleep
+from urllib.parse import unquote
+from uuid import uuid4
+
+from . import Finish
+from ._audio import Audio, CodecUnavailable
+from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, legacy_speech,
+                        parse_json, registration, speech, voice_name)
+from .pool import Busy, cpu_pool, cuda_pool
+from .session import _int
+
+
+_VOICES = "/v1/audio/voices"
+_MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
+
+
+class Deadline(TimeoutError):
+    """The utterance deadline expired, independently of the socket timeout."""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 10
+    disable_nagle_algorithm = True
+
+    def log_request(self, code="-", size="-"):
+        # Do not log voice IDs, arbitrary URLs, or request bodies.
+        self.log_message("%s %s", self.command, code)
+
+    def _headers(self, status, mime, length, **headers):
+        self.started = True
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        if length is None:
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Trailer", "X-Finish")
+        else:
+            self.send_header("Content-Length", str(length))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def _json(self, status, value, **headers):
+        data = json.dumps(value, separators=(",", ":")).encode()
+        self._headers(status, "application/json", len(data), **headers)
+        self.wfile.write(data)
+
+    def _error(self, status, message, code, param=None):
+        # Once audio starts, a missing chunk terminator signals truncation.
+        if not self.started:
+            self.connection.settimeout(self.timeout)
+            if self.legacy:
+                return self._json(status, {"error": message})
+            kind = "invalid_request_error" if status < 500 else "server_error"
+            headers = {"Retry-After": "1"} if code == "busy" else {}
+            error = dict(message=message, type=kind, param=param, code=code)
+            self._json(status, {"error": error}, **headers)
+
+    def _body(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(self.headers.get_all("Content-Type", [])) != 1
+                or self.headers.get_content_type() != "application/json"
+                or "Content-Encoding" in self.headers):
+            raise Problem("Expected uncompressed application/json")
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,10}", lengths[0])):
+            raise Problem("Expected a single Content-Length")
+        size = int(lengths[0])
+        if size > MAX_BODY:
+            raise Problem("Request exceeds 32 MiB", status=413, code="request_too_large")
+        data = bytearray()
+        while len(data) < size:
+            remaining = self.deadline - monotonic()
+            if remaining <= 0:
+                raise Problem("Request body timed out", status=408, code="timeout")
+            self.connection.settimeout(remaining)
+            try:
+                chunk = self.rfile.read1(min(size - len(data), 65536))
+            except TimeoutError as exc:
+                raise Problem("Request body timed out", status=408, code="timeout") from exc
+            if not chunk:
+                raise Problem("Incomplete body")
+            data.extend(chunk)
+        return parse_json(data)
+
+    def _remaining(self):
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise Deadline
+        return remaining
+
+    def _cancelled(self):
+        self._remaining()
+        # One request per connection. A client must stay connected for the reply.
+        ready, _, errors = select.select([self.connection], [], [self.connection], 0)
+        return bool(errors or (ready and not self.connection.recv(1, socket.MSG_PEEK)))
+
+    def _prepare_write(self):
+        self.connection.settimeout(min(self.timeout, self._remaining()))
+
+    def _speak(self):
+        body = self._body()
+        self.legacy = legacy_speech(body)
+        req = speech(body, default_wait_ms=self.server.queue_wait_ms)
+        self.deadline = self.start + req.timeout_s
+        self._remaining()
+        mime = "application/octet-stream" if req.legacy else _MIME[req.fmt]
+        encoding = "pcm_s16le" if req.fmt == "pcm" else req.fmt
+        headers = {"X-Audio-Format": f"{encoding}; rate={req.rate}; channels=1",
+                   "X-Sample-Rate": str(req.rate)}
+
+        def send(data):
+            self._prepare_write()
+            if not self.started:
+                self._headers(200, mime, None, **headers)
+            self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+
+        output = Audio(req.fmt, req.rate, send)
+        wait = min(req.wait_s, self._remaining())
+        finish = self.server.pool.speak(req.text, output.write, wait_s=wait,
+                                        cancelled=self._cancelled, **req.settings)
+        if self._cancelled():
+            raise ConnectionAbortedError
+        if finish == Finish.CANCELLED:
+            raise Problem("Generation cancelled", status=503, code="cancelled")
+        if not req.legacy and not output.received:
+            raise Problem("No audio produced", status=500, code="empty_audio")
+        reason = finish.name.lower()
+        # The lane is back in the pool before file encoding and transfer.
+        file = output.finish()
+        self._prepare_write()
+        if file is None:
+            if not self.started:
+                self._headers(200, mime, None, **headers)
+            self.wfile.write(b"0\r\nX-Finish: " + reason.encode() + b"\r\n\r\n")
+        else:
+            headers["X-Finish"] = reason
+            self._headers(200, mime, len(file), **headers)
+            self._prepare_write()
+            self.wfile.write(file)
+
+    def _voice(self):
+        name = voice_name(unquote(self.path[len(_VOICES)+1:], errors="strict"))
+        if self.command == "DELETE":
+            if not self.server.pool.delete_voice(name):
+                raise KeyError(name)
+            return self._json(200, {"id": name, "deleted": True})
+        body = self._body()
+        wait, total = deadlines(body)
+        self.deadline = self.start + total
+        wav, transcript = registration(body)
+        wait = min(wait, self._remaining())
+        result = self.server.pool.register_voice(name, wav, transcript, wait_s=wait,
+                                                 cancelled=self._cancelled)
+        self._prepare_write()
+        self._json(200, result)
+
+    def _get(self):
+        pool = self.server.pool
+        if self.path == "/health":
+            state = pool.state()
+            ready = not state["closed"] and state["retired"] < pool.capacity
+            with self.server.stats_lock:
+                state["disconnects"] = self.server.disconnects
+            state.update(service="faster-drama3", api_version=1, model=MODEL, ready=ready,
+                         instance_id=self.server.instance_id, queue_wait_ms=self.server.queue_wait_ms)
+            return self._json(200 if ready else 503, state)
+        if self.path == "/v1/models":
+            model = dict(id=MODEL, object="model", owned_by="faster-drama3", created=0)
+            return self._json(200, {"object": "list", "data": [model]})
+        if self.path == "/v1/audio/models":
+            return self._json(200, {"models": [dict(id=MODEL, name=MODEL)]})
+        if self.path == _VOICES:
+            names = ["default", *pool.voices()]
+            return self._json(200, {"voices": [dict(id=v, name=v) for v in names]})
+        raise Problem("Unexpected path", status=404, code="not_found")
+
+    def _dispatch(self):
+        hosts = self.headers.get_all("Host", [])
+        if (len(hosts) != 1 or hosts[0].lower() not in self.server.hosts
+                or "Origin" in self.headers):
+            raise Problem("Local clients only", status=403, code="forbidden")
+        if self.command == "GET":
+            return self._get()
+        if self.command == "POST" and self.path == "/v1/audio/speech":
+            return self._speak()
+        if self.command in ("PUT", "DELETE") and self.path.startswith(_VOICES + "/"):
+            return self._voice()
+        raise Problem("Unexpected path", status=404, code="not_found")
+
+    def _serve(self):
+        try:
+            self._dispatch()
+        except Problem as exc:
+            self._error(exc.status, str(exc), exc.code, exc.param)
+        except KeyError:
+            self._error(404, "Voice not registered", "voice_not_found", "voice")
+        except (Busy, Deadline) as exc:
+            if isinstance(exc, Deadline) or monotonic() >= self.deadline:
+                self._error(504, "Request deadline expired", "timeout", "timeout_ms")
+            else:
+                self._error(503, str(exc), "busy")
+        except ValueError:
+            self._error(400, "Invalid prompt, reference or context length", "invalid_request")
+        except CodecUnavailable as exc:
+            self._error(503, str(exc), "codec_unavailable")
+        except RuntimeError:
+            self._error(500, "Generation failed", "generation_failed")
+
+    def _handle(self):
+        self.close_connection = True
+        self.started = False
+        self.legacy = False
+        self.start = monotonic()
+        self.deadline = self.start + self.timeout
+        try:
+            self._serve()
+        except (ConnectionError, TimeoutError):
+            with self.server.stats_lock:
+                self.server.disconnects += 1
+
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
+
+
+def _wait_for_parent(fd):
+    if os.name == "nt" and stat.S_ISFIFO(os.fstat(fd).st_mode):
+        import _winapi
+        import msvcrt
+
+        # On a synchronous Windows pipe a pending ReadFile can block DLL
+        # initialization on other threads, including the first MP3 request.
+        # The owner pipe has exactly one reader. Only drain bytes already there.
+        handle = msvcrt.get_osfhandle(fd)
+        while True:
+            available, _ = _winapi.PeekNamedPipe(handle, 0)
+            if not available:
+                sleep(0.1)
+            elif not _winapi.ReadFile(handle, min(available, 4096))[0]:
+                return
+    else:
+        while os.read(fd, 4096):
+            pass
+
+
+class Server(ThreadingHTTPServer):
+    """Bound network handlers independently of the model admission queue."""
+
+    daemon_threads = False
+
+    def __init__(self, pool, port=0, *, queue_wait_ms=10000):
+        if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
+            raise ValueError("Expected a queue wait between 0 and 60000 ms")
+        self.queue_wait_ms = queue_wait_ms
+        super().__init__(("127.0.0.1", port), Handler)
+        self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
+        self.pool = pool
+        self.instance_id = uuid4().hex
+        self.stats_lock = Lock()
+        self.disconnects = 0
+        self._slots = BoundedSemaphore(pool.capacity + pool.state()["max_queue"] + 4)
+
+    def watch_stdin(self, fd):
+        """An owning process can close its private input pipe to request shutdown."""
+        def wait_for_eof():
+            try:
+                _wait_for_parent(fd)
+            except OSError:
+                pass
+            self.shutdown()
+
+        Thread(target=wait_for_eof, daemon=True).start()
+
+    def process_request(self, request, address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self._slots.release()
+
+
+def _vram(value):
+    match = re.fullmatch(r"(\d+)([gGmM])?", value)
+    if not match:
+        raise argparse.ArgumentTypeError("Expected MiB or an integral size such as 4G")
+    return int(match[1]) * (1024 if (match[2] or "").lower() == "g" else 1)
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="fd3-server", description=__doc__)
+    parser.add_argument("-m", "--model", required=True)
+    runtime_options(parser)
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--queue-wait-ms", type=int, default=10000,
+                        help="Default wait for OpenAI speech when busy (0 to reject immediately)")
+    parser.add_argument("--exit-on-stdin-eof", action="store_true",
+                        help="Stop accepting requests when the parent closes stdin")
+    return parser
+
+
+def runtime_options(parser):
+    parser.add_argument("--library")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--idle-seconds", dest="idle_s", type=float,
+                        help="Release CUDA after this many idle seconds. Zero releases after use")
+    parser.add_argument("--positions", type=int, default=384)
+    parser.add_argument("--sessions", type=int, default=1)
+    parser.add_argument("--max-queue", type=int, default=2)
+    parser.add_argument("--vram-mib", "--vram", type=_vram, default=0,
+                        help="Device budget in MiB, or use a G suffix for GiB")
+    parser.add_argument("--cache-mib", type=int, help="CUDA reference state budget in host MiB (default 512)")
+    parser.add_argument("--voices-dir", help="Directory with paired .wav and .txt files")
+    parser.add_argument("--compact-tower", action="store_true")
+    parser.add_argument("--preload", action="store_true")
+    parser.add_argument("--warmup", help="Use this text for expert calibration")
+
+
+def _validate_runtime(args):
+    _int("--positions", args["positions"], 1, 12288)
+    _int("--sessions", args["sessions"], 1, 64 if args["device"] == "cpu" else 2**32-1)
+    _int("--max-queue", args["max_queue"])
+    _int("--vram", args["vram_mib"])
+    if args["cache_mib"] is not None:
+        _int("--cache-mib", args["cache_mib"])
+    if args["idle_s"] is not None and not 0 <= args["idle_s"] <= 86400:
+        raise ValueError("Expected --idle-seconds between 0 and 86400")
+    if args["device"] == "cpu" and (args["vram_mib"] or args["compact_tower"] or any(
+            args[name] is not None for name in ("idle_s", "cache_mib", "warmup"))):
+        raise ValueError("CUDA options cannot be used with --device cpu")
+
+
+def _open_pool(args):
+    if args.pop("device") == "cpu":
+        for name in ("vram_mib", "compact_tower", "idle_s", "cache_mib", "warmup"):
+            del args[name]
+        return cpu_pool(**args)
+    for name in ("warmup", "cache_mib"):
+        if args[name] is None:
+            del args[name]
+    return cuda_pool(**args)
+
+
+def _run(args):
+    _validate_runtime(args)
+    port = args.pop("port")
+    wait_ms = args.pop("queue_wait_ms")
+    if not 0 <= wait_ms <= 60000:
+        raise ValueError("Expected a queue wait between 0 and 60000 ms")
+    if not 0 <= port <= 65535:
+        raise ValueError("Expected port 0 to 65535")
+    voices = args.pop("voices_dir")
+    release_warmup = args.get("idle_s") == 0
+    owner = None
+    if args.pop("exit_on_stdin_eof"):
+        if sys.stdin is None:
+            raise ValueError("Expected an open stdin pipe")
+        owner = sys.stdin.fileno()
+    print("Preparing the model and sessions...", file=sys.stderr, flush=True)
+    with _open_pool(args) as pool:
+        # The service can wait indefinitely for its first request. Treat
+        # calibration as the first completed use in release-after-use mode.
+        if release_warmup:
+            pool.suspend()
+        if voices:
+            print("Encoding registered voices...", file=sys.stderr, flush=True)
+            pool.load_voices(voices)
+        # A successful TCP connection must not sit in the backlog while
+        # the potentially lengthy reference encoding pass is in progress.
+        with Server(pool, port, queue_wait_ms=wait_ms) as server:
+            if owner is not None:
+                server.watch_stdin(owner)
+            print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)
+            server.serve_forever()
+
+
+def main():
+    parser = _parser()
+    args = vars(parser.parse_args())
+    try:
+        _run(args)
+    except KeyboardInterrupt:
+        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

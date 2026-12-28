@@ -1,0 +1,13 @@
+[package]
+name = "fd3_tokenizer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }

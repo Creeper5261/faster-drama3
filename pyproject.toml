@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "faster-drama3"
+version = "0.1.0rc1"
+description = "Python bindings for the native faster-drama3 streaming engine"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.scripts]
+fd3 = "faster_drama3.__main__:main"
+fd3-server = "faster_drama3.server:main"
+
+[project.optional-dependencies]
+bench = ["numpy>=1.23", "scipy>=1.9"]
+server = ["numpy>=1.23", "soundfile>=0.13.1", "soxr>=1.0"]
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+packages = ["faster_drama3"]

@@ -1,0 +1,192 @@
+"""End-to-end loopback tests of installed commands without a model."""
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import wave
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+from faster_drama3 import Finish
+from faster_drama3.__main__ import main
+from faster_drama3.server import Server
+
+
+class Source:
+    capacity = 2
+
+    def __init__(self):
+        self.calls = []
+        self.revision = 0
+
+    def state(self):
+        return dict(placement={"sessions": self.capacity}, max_queue=1, retired=0, closed=False,
+                    voices={"revision": self.revision})
+
+    def speak(self, text, sink, **settings):
+        self.calls.append((text, settings))
+        if text in ("update", "remove"):
+            self.revision += 1
+        if text == "remove":
+            raise KeyError("removed")
+        sink(b"\x01\x00" * 2048)
+        return Finish.LIMIT if text == "limit" else Finish.EOS
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.engine = Source()
+        server = Server(self.engine)
+        self.target = ["--port", str(server.server_port)]
+        worker = Thread(target=server.serve_forever, args=(0.01,))
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+
+    def test_delivery_and_repeats(self):
+        report = self.root / "details.json"
+        with redirect_stdout(StringIO()) as out:
+            main(["bench", *self.target, "--clients", "2", "--report", str(report)])
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["requests"], 6)
+        self.assertEqual(summary["repeated_inputs"], 3)
+        self.assertEqual(summary["placement"]["sessions"], 2)
+        self.assertIsNone(summary["startup_s"])
+        self.assertIsNone(summary["steady_x"])
+        self.assertEqual(json.loads(report.read_text())["summary"], summary)
+        with self.assertRaises(SystemExit):
+            main(["bench", *self.target, "--report", str(report)])
+        self.assertEqual(len(self.engine.calls), 7)
+
+    def test_requested_clients_are_distinct_from_actual_overlap(self):
+        report = self.root / "one.json"
+        with redirect_stdout(StringIO()):
+            main(["bench", *self.target, "-t", "one", "--clients", "2", "--repeat", "1", "--report", str(report)])
+        result = json.loads(report.read_text())
+        self.assertEqual(result["summary"]["clients"], 2)
+        self.assertEqual(result["summary"]["peak_outstanding"], 1)
+        trial, = result["trials"]
+        self.assertLess(trial["begin_ms"], trial["end_ms"])
+
+    def test_brief_keeps_detailed_report(self):
+        path = self.root / "bench.json"
+        with redirect_stdout(StringIO()) as output:
+            main(["bench", *self.target, "--brief", "--report", str(path)])
+        self.assertIn("First PCM median", output.getvalue())
+        self.assertIn("after first packet unavailable", output.getvalue())
+        self.assertEqual(len(json.loads(path.read_text())["trials"]), 6)
+
+    def test_batch_partial_resume_and_corruption(self):
+        source = self.root / "jobs.jsonl"
+        out = self.root / "results"
+        cmd = ["batch", *self.target, "--clients", "4", str(source), "-o", str(out)]
+        jobs = ['{"input":"begin"}', '{"input":"limit"}', '{"input":"end","seed":94}', "bad"]
+        source.write_text("\n".join(jobs), encoding="utf-8-sig")
+        with redirect_stdout(StringIO()) as results:
+            self.assertEqual(main(cmd), 1)
+        self.assertEqual(json.loads(results.getvalue().splitlines()[-1])["summary"]["failed"], 2)
+        self.assertFalse((out / "000002.wav").exists())
+        last = out / "000003.wav"
+        with wave.open(str(last)) as audio:
+            self.assertEqual((audio.getframerate(), audio.getnframes()), (44100, 2048))
+        jobs[1] = '{"input":"fixed"}'
+        source.write_text("\n".join(jobs[:3]), encoding="utf-8")
+        self.engine.calls.clear()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(cmd + ["--resume"]), 0)
+        self.assertEqual([t for t, _ in self.engine.calls], ["fixed"])
+        last.write_bytes(b"external")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(cmd + ["--resume"]), 1)
+        self.assertEqual(last.read_bytes(), b"external")
+
+    def test_local_resume_skips_startup_only_after_complete_verification(self):
+        from faster_drama3 import _tools
+        library = self.root / "library"
+        model = self.root / "demo.gguf"
+        source = self.root / "jobs.txt"
+        library.write_bytes(b"build")
+        model.write_bytes(b"model")
+        source.write_text("one\n\nthree", encoding="utf-8")
+        cmd = ["batch", "-m", str(model), "--library", str(library), "--resume",
+               str(source), "-o", str(self.root)]
+        port = int(self.target[1])
+        local = (port, _tools._health(port), None)
+        with patch.object(_tools, "endpoint", return_value=nullcontext(local)) as endpoint:
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(cmd), 0)
+            endpoint.assert_called_once()
+            endpoint.reset_mock()
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(cmd), 0)
+            endpoint.assert_not_called()
+            self.assertEqual([json.loads(line)["line"] for line in out.getvalue().splitlines()[:-1]], [1, 3])
+            with self.assertRaises(SystemExit):
+                main(cmd + ["--device", "cpu", "--vram", "4G"])
+            for option, value in (("--sessions", "0"), ("--positions", "0"), ("--max-queue", "-1"),
+                                  ("--cache-mib", "-1"), ("--idle-seconds", "nan"), ("--vram", "4194304G")):
+                with self.subTest(option=option), self.assertRaises(SystemExit):
+                    main(cmd + [option, value])
+            endpoint.assert_not_called()
+            library.write_bytes(b"other build")
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(cmd), 1)
+            endpoint.assert_called_once()
+            self.assertEqual(len(self.engine.calls), 2)
+
+    def test_text_lines_and_serial_workers(self):
+        source = self.root / "test.txt"
+        source.write_text("first\n\nlast\n", encoding="utf-8")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["batch", *self.target, str(source), "-o", str(self.root)]), 0)
+        self.assertEqual([t for t, _ in self.engine.calls], ["first", "last"])
+        self.assertTrue((self.root / "000003.wav").is_file())
+
+    def test_fail_closed_on_voice_change(self):
+        source = self.root / "test.txt"
+        source.write_text("first\nupdate\nlast\n", encoding="utf-8")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["batch", *self.target, str(source), "-o", str(self.root)]), 1)
+        self.assertTrue((self.root / "000001.wav").is_file())
+        self.assertFalse((self.root / "000002.wav").exists())
+        self.assertFalse((self.root / "000003.wav").exists())
+
+        self.assertEqual([t for t, _ in self.engine.calls], ["first", "update"])
+
+    def test_stop_when_voice_change_breaks_speech(self):
+        source = self.root / "removed.txt"
+        source.write_text("first\nremove\nlast\n", encoding="utf-8")
+        with redirect_stdout(StringIO()) as results:
+            self.assertEqual(main(["batch", *self.target, str(source), "-o", str(self.root)]), 1)
+        self.assertTrue(json.loads(results.getvalue().splitlines()[1])["aborted"])
+        self.assertEqual([t for t, _ in self.engine.calls], ["first", "remove"])
+        self.assertFalse((self.root / "000002.wav").exists())
+
+    def test_invalid_server_state(self):
+        state = self.engine.state()
+        for change in (dict(placement={}), dict(max_queue=-1), dict(voices={}),
+                       dict(placement={"sessions": True}), dict(voices=None)):
+            self.engine.state = lambda: {**state, **change}
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                main(["bench", *self.target])
+        self.assertFalse(self.engine.calls)
+
+    def test_validate_before_speech(self):
+        for args in (["--port", "0"], [*self.target, "--sessions", "3"],
+                     [*self.target, "--clients", "0"], [*self.target, "--seed", "-1"],
+                     [*self.target, "--clients", "4"], [*self.target, "--report", str(self.root/"a"/"b")]):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                main(["bench", *args])
+        self.assertFalse(self.engine.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

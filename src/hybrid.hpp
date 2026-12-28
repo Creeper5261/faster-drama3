@@ -1,0 +1,26 @@
+#pragma once
+#include "session.hpp"
+#include "prefix_cache.hpp"
+#include "../include/fd3.h"
+#include <mutex>
+namespace fd3 {
+// One bounded stream per model handle. CPU-only builds keep the same public ABI.
+struct Hybrid {
+    struct State;
+    std::unique_ptr<State> state;
+    void rank_experts(std::span<const uint32_t> counts);
+    std::shared_ptr<PrefixCache> prefixes = std::make_shared<PrefixCache>();
+    int cpu, slots;
+    size_t mib, fixed_context=0, session_limit=0;
+    static std::unique_ptr<Hybrid> automatic(const Model&, fd3_cuda_plan&, uint32_t feedback);
+    bool compact;
+    uint32_t flags;
+    bool invalid=false;
+    Hybrid(Hybrid& source, ShareWeights);
+    Hybrid(int prefix, int capacity, size_t budget, bool compact, uint32_t scheduling=0);
+    ~Hybrid();
+    Finish run(const Model&, const Request&, const Sink&, std::ostream*);
+private:
+    std::vector<uint32_t> expert_profile;
+};
+}

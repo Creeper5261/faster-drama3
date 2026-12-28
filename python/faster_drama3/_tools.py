@@ -1,0 +1,176 @@
+"""Run the same local API against an existing server or a private session pool."""
+
+import argparse
+from contextlib import contextmanager
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import platform
+import sys
+from threading import Thread
+from time import perf_counter
+
+from . import _benchmark
+from ._resources import measure
+from .server import Server, _open_pool, _validate_runtime, runtime_options
+
+
+def _defaults():
+    parser = argparse.ArgumentParser(add_help=False)
+    runtime_options(parser)
+    return vars(parser.parse_args([]))
+
+
+def _capacity(state):
+    placement = state.get("placement")
+    sessions = placement.get("sessions") if isinstance(placement, dict) else None
+    queue = state.get("max_queue")
+    retired = state.get("retired", 0)
+    if (type(sessions) is not int or sessions < 1 or type(queue) is not int or queue < 0
+            or type(retired) is not int or not 0 <= retired < sessions):
+        raise ValueError("Expected a ready fd3-server with valid queue and session counts")
+    return sessions + queue - retired
+
+
+def _health(port):
+    client = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        client.request("GET", "/health")
+        with client.getresponse() as response:
+            state = json.loads(response.read(65536))
+            if (response.status != 200 or not isinstance(state, dict) or state.get("ready") is not True
+                    or state.get("service") != "faster-drama3" or state.get("api_version") != 1
+                    or not isinstance(state.get("instance_id"), str) or not state["instance_id"]):
+                raise ValueError("Expected a ready local fd3-server")
+            _capacity(state)
+            voices = state.get("voices", {})
+            if (not isinstance(voices, dict) or ("voices" in state and
+                    (type(voices.get("revision")) is not int or voices["revision"] < 0))):
+                raise ValueError("Invalid voice registry revision")
+            return state
+    finally:
+        client.close()
+
+
+@contextmanager
+def endpoint(args):
+    defaults = _defaults()
+    runtime = {key: getattr(args, key) for key in defaults}
+    if args.port is not None:
+        if runtime != defaults:
+            raise ValueError("Configure the existing server directly or start a new one with -m")
+        if not 1 <= args.port <= 65535:
+            raise ValueError("Expected a local port between 1 and 65535")
+        yield args.port, _health(args.port), None
+        return
+
+    if not Path(args.model).is_file():
+        raise ValueError("Model file not found. Run 'fd3 model info' to locate compatible weights")
+    runtime["model"] = args.model
+    voices = runtime.pop("voices_dir")
+    print("Preparing model and sessions...", file=sys.stderr, flush=True)
+    start = perf_counter()
+    with _open_pool(runtime) as pool:
+        if args.idle_s == 0:
+            pool.suspend()
+        if voices:
+            pool.load_voices(voices)
+        with Server(pool) as server:
+            thread = Thread(target=server.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                port = server.server_port
+                yield port, _health(port), perf_counter()-start
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+def generation_id(state):
+    return state["instance_id"], state.get("voices", {}).get("revision")
+
+
+def options(parser):
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("-m", "--model", help="Start a private runtime for this command")
+    target.add_argument("--port", type=int, help="Use an existing local fd3-server")
+    runtime_options(parser)
+    parser.add_argument("--clients", type=int, default=1, help="Concurrent requests (1 to 64)")
+    parser.add_argument("--timeout", type=int, default=180, help="Per-request timeout in seconds")
+    parser.add_argument("--voice", default="default")
+    parser.add_argument("--seed", type=int, default=17)
+
+
+def configure(commands):
+    parser = commands.add_parser("bench", help="Measure actual PCM delivery and check repeated output")
+    options(parser)
+    parser.add_argument("-t", "--text", dest="texts", action="append", help="Repeat to replace the test set")
+    parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--observe-gpu", type=int, metavar="INDEX",
+                        help="Sample the physical board with nvidia-smi every 200 ms (does not select a device)")
+    parser.add_argument("--report", type=Path, help="New JSON file with per-packet timings and PCM hashes")
+    parser.add_argument("--brief", action="store_true", help="Show a short reading instead of JSON on stdout")
+    parser.set_defaults(handler=benchmark)
+
+
+def check(args):
+    # A verified local batch may return before opening a pool.
+    if args.port is None:
+        _validate_runtime(vars(args))
+    if not 1 <= args.clients <= 64 or not 1 <= args.timeout <= 3600:
+        raise ValueError("Expected 1 to 64 clients and a timeout between 1 and 3600 seconds")
+    if not 0 <= args.seed < 2**32:
+        raise ValueError("Expected an unsigned 32-bit seed")
+
+
+def benchmark(args):
+    check(args)
+    if not 1 <= args.repeat <= 100:
+        raise ValueError("Expected between 1 and 100 repetitions")
+    if args.report and not args.report.parent.is_dir():
+        raise ValueError("Create the parent directory for --report first")
+    if args.report and (args.report.exists() or args.report.is_symlink()):
+        raise FileExistsError(f"Report already exists at {args.report}")
+    if args.port is None and args.clients > args.sessions + args.max_queue:
+        raise ValueError("Reduce --clients or increase --sessions or --max-queue")
+    with measure(args.port is None, args.observe_gpu) as metrics, endpoint(args) as (port, state, setup):
+        if args.clients > _capacity(state):
+            raise ValueError("Too many clients for this server's session and queue capacity")
+        result = _benchmark.run(port, args.texts or _benchmark.TEXTS, clients=args.clients,
+                                repeat=args.repeat, seed=args.seed, voice=args.voice, timeout=args.timeout)
+        result["summary"].update(platform=platform.system(), machine=platform.machine(),
+                                 placement=state["placement"], startup_s=setup,
+                                 warmup_ms=result["warmup"]["wall_ms"])
+        final = _health(port)
+        if generation_id(final) != generation_id(state):
+            raise ValueError("Server or voice registry changed during measurement")
+        for key in ("prefix_cache", "residency"):
+            result["summary"][key] = final.get(key)
+    result["summary"]["resources"] = metrics
+    if args.report:
+        with args.report.open("x", encoding="utf-8") as file:
+            json.dump(result, file, allow_nan=False)
+    if args.brief:
+        _print_summary(result["summary"])
+    else:
+        print(json.dumps(result["summary"], indent=2, allow_nan=False))
+
+
+def _print_summary(s):
+    print(f"{s['requests']} warm requests, {s['clients']} client(s), {s['placement']['sessions']} session(s), "
+          f"peak {s['peak_outstanding']} outstanding. PCM matches on {s['repeated_inputs']} repeated input(s).")
+    if s["startup_s"] is not None:
+        print(f"Startup {s['startup_s']:.2f} s, warmup request {s['warmup_ms']:.0f} ms")
+    first = s["first_ms"]
+    print(f"First PCM median {first['median']:.0f} ms, p95 {first['p95']:.0f} ms. "
+          f"Playback stalls with 200 ms buffer on {s['stalled_requests']} request(s).")
+    steady = "unavailable" if s["steady_x"] is None else f"{s['steady_x']:.2f}x"
+    print(f"Realtime per request {s['whole_x']:.2f}x, streaming after first packet {steady}, "
+          f"aggregate {s['throughput_x']:.2f}x")
+    resources = s["resources"]
+    if resources.get("process_peak_mib") is not None:
+        print(f"Process peak RSS {resources['process_peak_mib']:.0f} MiB, "
+              f"average CPU {resources['average_cpu_cores']:.1f} cores")
+    if board := resources.get("board"):
+        print(f"Board {board['index']} ({board['device']}) sampled peak {board['peak_mib']} MiB, "
+              f"change from baseline {board['increase_mib']:+d} MiB")

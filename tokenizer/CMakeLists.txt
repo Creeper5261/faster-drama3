@@ -1,0 +1,40 @@
+find_program(CARGO cargo REQUIRED)
+set(rust_cmd "${CARGO}")
+if(MINGW)
+    # rustup may default to the MSVC toolchain on a MinGW host.
+    find_program(RUSTUP rustup)
+    if(RUSTUP)
+        set(rust_cmd "${RUSTUP}" run stable-gnu cargo)
+    endif()
+endif()
+
+set(archive "${CMAKE_BINARY_DIR}/cargo/release/${CMAKE_STATIC_LIBRARY_PREFIX}fd3_tokenizer${CMAKE_STATIC_LIBRARY_SUFFIX}")
+add_custom_command(OUTPUT "${archive}"
+    COMMAND ${rust_cmd} build --locked --release --target-dir "${CMAKE_BINARY_DIR}/cargo"
+    DEPENDS Cargo.lock Cargo.toml lib.rs
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM)
+add_custom_target(tokenizer_build DEPENDS "${archive}")
+add_library(fd3_tokenizer STATIC IMPORTED GLOBAL)
+set_target_properties(fd3_tokenizer PROPERTIES IMPORTED_LOCATION "${archive}")
+add_dependencies(fd3_tokenizer tokenizer_build)
+if(WIN32)
+    target_link_libraries(fd3_tokenizer INTERFACE kernel32 ntdll userenv ws2_32 dbghelp bcrypt advapi32)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(fd3_tokenizer INTERFACE Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+
+option(FD3_PORTABLE_MINGW "Bundle x64 MinGW runtimes and third-party notices at install time" OFF)
+if(FD3_PORTABLE_MINGW)
+    if(NOT MINGW OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "Portable MinGW packaging requires a 64-bit MinGW toolchain")
+    endif()
+    if(RUSTUP)
+        set(rustc_cmd "${RUSTUP}" run stable-gnu rustc)
+    else()
+        find_program(rustc_cmd rustc REQUIRED)
+    endif()
+    configure_file(../cmake/portable.cmake.in portable.cmake @ONLY)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/portable.cmake")
+endif()
