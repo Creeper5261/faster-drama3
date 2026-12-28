@@ -48,7 +48,7 @@ public:
     // miss waits only for the matching producer. If its write fails or
     // storage is unavailable, the caller can still compute privately.
     template<class Load, class Compute, class Save>
-    bool share(const PrefixKey& key, size_t count, Load load, Compute compute, Save store) {
+    bool share(const PrefixKey& key, size_t count, Load&& load, Compute&& compute, Save&& store) {
         if (restore(key,load,true)) return true;
         if (save(key,count,[&](auto dst) {
             compute();
@@ -62,7 +62,7 @@ public:
     // The callback completes both stream transfers before returning. Never
     // hold the LRU mutex during a device copy or while waiting on a stream.
     template<class Load>
-    bool restore(const PrefixKey& key, Load load, bool wait=false, bool record_miss=true) {
+    bool restore(const PrefixKey& key, Load&& load, bool wait=false, bool record_miss=true) {
         std::unique_lock lock(mutex_);
         auto it=find(key);
         while (wait && it!=lru_.end() && !it->ready) {
@@ -90,7 +90,7 @@ public:
     }
 
     template<class Save>
-    bool save(const PrefixKey& key, size_t count, Save save_state) {
+    bool save(const PrefixKey& key, size_t count, Save&& save_state) {
         std::unique_lock lock(mutex_);
         const auto header=sizeof(Entry)+2*sizeof(void*)+key.tokens.size_bytes()+key.audio.size_bytes();
         if (!count || header>stats_.budget || count>(stats_.budget-header)/sizeof(float) ||
