@@ -7,6 +7,8 @@ import hashlib
 import http.client
 import itertools
 import json
+import random
+from time import sleep
 from pathlib import Path
 from threading import Barrier, Thread, local
 from time import perf_counter as now
@@ -25,7 +27,36 @@ def cases(story):
     items = {f"{v}{i}": make(i, v) for i in range(12) for v in ("a", "abc"[i%3])}
     items.update({v or "none": make(0, v) for v in ("", "a", "b", "c", "ab", "ba")})
     items["story"] = dict(input=story, seed=17, max_frames=1400, voice="a")
+    # Tags travel through the normal text field, without client-side interpretation.
+    for user in range(12):
+        voice = ("a", "b", "c", "", "ab", "c", "b", "a", "c", "b", "", "a")[user]
+        item = make((user+5)%12, voice)
+        tag = ("[laughs]", "[sighs]", "[whispers]", "", "[angry]", "[excited]")[user%6]
+        item.update(input=(tag+" "+item["input"]).strip(), seed=619+user)
+        items[f"user{user}"] = item
     return items
+
+
+def arrivals():
+    """Independent renewal clocks followed by a staggered rush and a quiet tail."""
+    events = []
+    for user in range(12):
+        rng = random.Random(7100+user)
+        primary = f"user{user}"
+        secondary = "abc"[user%3]+str(user)
+        t = rng.uniform(0, 3)
+        for key in (primary, secondary, primary):
+            events.append((t, user, key))
+            t += rng.expovariate(1.0)
+        events.append((6+rng.uniform(0, .32), user, primary))
+        events.append((7+rng.uniform(0, 5), user, secondary))
+    events.extend([(.4, 12, "story"), (5.8, 13, "story")])
+    return sorted(events)
+
+
+def scheduled(port, payload, due):
+    sleep(max(0, due-now()))
+    return pcm_request(port, payload, None)
 
 
 def pcm_request(port, payload, gate):
@@ -83,6 +114,8 @@ def run(args):
             for v, (audio, text) in voices.items():
                 pool.register_voice(v, audio, text)
             for key, item in items.items():
+                if args.users_only and not key.startswith("user"):
+                    continue
                 digest = hashlib.sha256()
                 settings = dict(item)
                 text = settings.pop("input")
@@ -159,6 +192,21 @@ def serve(pool, args, voices, items):
             span = max(r["end"] for r in rows)-min(r["start"] for r in rows)
             print(name, len(rows), round(sum(r["seconds"] for r in rows)/span, 3), flush=True)
 
+        def replay():
+            schedule = arrivals()
+            before = pool.state()
+            origin = now()+.25
+            rows = []
+            with ThreadPoolExecutor(len(schedule)) as workers:
+                jobs = [workers.submit(scheduled, port, items[k], origin+t) for t, _, k in schedule]
+                for (t, user, key), job in zip(schedule, jobs):
+                    row = job.result()
+                    row.update(observed.pop(row["port"]), case=key, user=user, due=origin+t, offset=t)
+                    rows.append(row)
+            data = dict(before=before, after=pool.state(), rows=rows, clients=14)
+            (out/"arrivals.json").write_text(json.dumps(data))
+            print("arrivals", len(rows), flush=True)
+
         try:
             for v in voices:
                 register(v, v)
@@ -173,7 +221,9 @@ def serve(pool, args, voices, items):
                 phase("restored", ["a"], 1)
             for name in args.scenarios:
                 same = ["a"+str(i) for i in range(12)]
-                if name == "mixed":
+                if name == "arrivals":
+                    replay()
+                elif name == "mixed":
                     phase(name, ["story"] + switch*args.repeat, n)
                 elif name == "long":
                     phase(name, ["story"]*n, n)
@@ -196,11 +246,14 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--library", required=True)
     parser.add_argument("--sessions", type=int, default=8)
+    parser.add_argument("--users-only", action="store_true", help="Generate only additional serial gold cases")
     parser.add_argument("--gold", action="store_true")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--scenarios", nargs="+", default=["same", "switch", "mixed", "burst"])
     args = parser.parse_args()
+    if args.users_only and not args.gold:
+        parser.error("--users-only requires --gold")
     if args.gold and args.sessions != 1:
         parser.error("Use --sessions 1 for serial gold")
     if not 1 <= args.sessions <= 12 or args.repeat < 1:

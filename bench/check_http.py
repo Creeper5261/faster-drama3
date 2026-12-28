@@ -42,7 +42,7 @@ def audit(gold, file):
         packets = row["packets"]
         if sum(n for _, n in packets) != 2048*len(ref):
             raise ValueError(f"Length mismatch at {key}")
-        first.append((packets[0][0]-row["start"])*1000)
+        first.append((packets[0][0]-row.get("due", row["start"]))*1000)
         connect.append((row["connected"]-row["start"])*1000)
         wait.append(row["wait"]*1000)
         rates.append(row["seconds"]/(row["end"]-row["start"]))
@@ -52,7 +52,7 @@ def audit(gold, file):
             missed |= arrival > deadline
             deadline += count/44100
         gaps += missed
-    elapsed = max(r["end"] for r in rows)-min(r["start"] for r in rows)
+    elapsed = max(r["end"] for r in rows)-min(r.get("due", r["start"]) for r in rows)
     def p95(values):
         return round(sorted(values)[ceil(.95*len(values))-1], 1)
     hits = data["after"]["prefix_cache"]["hits"]-data["before"]["prefix_cache"]["hits"]
