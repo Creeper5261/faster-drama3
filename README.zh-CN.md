@@ -2,9 +2,9 @@
 
 [English](README.md) · **简体中文**
 
-**笔记本实时运行 Fish Audio Drama-3，一份模型同时生成两路语音。**
+**笔记本实时跑 Fish Audio Drama-3，单张 RTX 4090 八路总吞吐最高达 17.09 倍实时。**
 
-4 GiB 显存预算，保留每层全部 **256 个专家**。RTX 4060 Laptop 单路稳态达到 **2.06 倍实时**，RTX 4090 双路总吞吐达到 **10.35 倍实时**。
+只用 **4 GiB 显存预算**，通过 CPU 协同保留每层全部 **256 个专家**。RTX 4060 Laptop 单路稳态达到 **2.06 倍实时**。专家全部驻留 RTX 4090 时，八路共享一份权重，多角色切换总吞吐达到 **15.03 倍实时**。
 
 - **按显存预算运行。** 热门专家驻留 GPU，其余交给 CPU，无需裁剪模型。
 - **两句台词同时生成。** 两个会话共享权重，文本、音色和种子可以分别设置。
@@ -76,7 +76,7 @@ with cuda_pool("drama-3", positions=512, sessions=2,
 fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
 ```
 
-`plan` 按 SDK 和服务示例的 512 个位置测试显存分配。CLI 根据提示词、参考和帧上限自动调整上下文，实际位置数与专家槽数请看 `cuda_auto`。下载超时可给 pip 增加 `--retries 8 --timeout 120`。离线部署时，在相同平台用 `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` 备齐依赖，再用 `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"` 安装。
+`plan` 按 SDK 和服务示例的 512 个位置测试显存分配。CLI 根据提示词、参考和帧上限自动调整上下文，实际位置数与专家槽数请看 `cuda_auto`。下载超时可给 pip 增加 `--retries 8 --timeout 120`。离线部署时，在相同平台用 `python -m pip download "faster-drama3[server]" -d wheelhouse` 备齐依赖，再用 `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]"` 安装。
 
 退出 Python 会话再启动服务。在另一个终端检查 `http://127.0.0.1:8000/health`，按[接入已有应用](#接入已有应用)请求 WAV。
 
@@ -101,6 +101,16 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 专家全部驻留显卡且至少三路正在解码时才会尝试组批。各客户端可以发送固定的请求头，例如 `X-FD3-Client: editor-1`，让等待期限相近的用户轮流获得空闲会话。该标识只供排队调度使用，不提供身份认证，也不会抢占正在生成的会话。
 
 ## 性能实测
+
+**单张 RTX 4090 八路并发** · HTTP 流式输出，共享一份全驻留模型，紧凑 Tower，每路 1792 个位置，最大合批宽度 8。以下为源码构建实测，统计所有客户端合计吞吐，包含请求处理和音频传输。
+
+| 负载 | 完成请求 | 总吞吐 | 首包中位数 |
+|---|---:|---:|---:|
+| 同一长文同时生成八条 | 8/8 | **17.09×** | 717 ms |
+| 轮换已缓存角色 | 24/24 | **15.03×** | 87 ms |
+| 多用户混合到达，含排队 | 312/312 | **13.69×** | 2303 ms |
+
+长文测试约 20 秒生成合计 335 秒音频。混合负载的首包包含等待其他用户完成的时间。交互场景建议限制队列长度，或为新请求留出空闲会话。
 
 在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。以下为早期版本的通用基座实测，未开启 SSD 模式。
 

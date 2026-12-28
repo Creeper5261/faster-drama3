@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Real-time Fish Audio Drama-3 on a laptop. Two streams on one model.**
+**Real-time Fish Audio Drama-3 on a laptop. Up to 17.09× combined throughput on one RTX 4090.**
 
-Keep all **256 experts per layer** available on a 4 GiB VRAM budget. On an RTX 4060 Laptop, faster-drama3 streams speech at **2.06× real time**. On an RTX 4090, two concurrent requests reach **10.35× combined throughput**.
+Keep all **256 experts per layer** on a **4 GiB VRAM budget** with CPU offload. An RTX 4060 Laptop delivers **2.06×** steady streaming. With all experts on an RTX 4090, eight streams share one model and reach **15.03×** combined throughput while switching voices.
 
 - **Fit your GPU.** Keep hot experts on the GPU and run the rest on the CPU without pruning.
 - **Generate two takes at once.** Share weights across sessions, with separate text, voices and seeds.
@@ -76,7 +76,7 @@ Both lines use the default voice. To use different voices, register each with `p
 fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
 ```
 
-Use `plan` to test allocation for the 512-position SDK and service examples. The CLI sizes its context from the prompt, references and frame limit. Check its `cuda_auto` line for the actual position and slot counts. To troubleshoot a failed download, rerun pip with `--retries 8 --timeout 120`. For offline deployment, prepare a wheelhouse on the same platform with `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` and install with `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"`.
+Use `plan` to test allocation for the 512-position SDK and service examples. The CLI sizes its context from the prompt, references and frame limit. Check its `cuda_auto` line for the actual position and slot counts. To troubleshoot a failed download, rerun pip with `--retries 8 --timeout 120`. For offline deployment, prepare a wheelhouse on the same platform with `python -m pip download "faster-drama3[server]" -d wheelhouse` and install with `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]"`.
 
 Close the Python session before starting the service. Check `http://127.0.0.1:8000/health` in another terminal. See [Connect an app](#connect-an-app) to request a WAV.
 
@@ -101,6 +101,16 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 Batching starts with at least three active decoders and full expert residency. A client can send a stable header such as `X-FD3-Client: editor-1` to share queue turns with other callers facing similar deadlines. This scheduling hint grants no access rights. Running streams keep their sessions.
 
 ## Benchmarks
+
+**Eight streams on one RTX 4090** · HTTP streaming, one resident model, compact Tower, 1,792 positions per session and decode batches up to eight. These source-build measurements include request setup and audio delivery. Each row reports the combined rate across all clients.
+
+| Workload | Completed | Combined throughput | Median first PCM |
+|---|---:|---:|---:|
+| Long passage, eight concurrent takes | 8/8 | **17.09×** | 717 ms |
+| Rotating cached voices | 24/24 | **15.03×** | 87 ms |
+| Mixed client arrivals with queueing | 312/312 | **13.69×** | 2,303 ms |
+
+The long run delivered 335 seconds of audio in about 20 seconds. The mixed run includes waiting behind other users. For interactive clients, limit the queue or leave sessions available for new requests.
 
 An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. These base-model measurements come from an earlier build with SSD mode off.
 
