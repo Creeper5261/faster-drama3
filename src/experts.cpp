@@ -22,7 +22,7 @@ static_assert(fraction == 0 || fraction == 50 || fraction == 100);
 // The odd-ID split is a scheduling control, not an importance estimate.
 // Resolve once per 64 rows. Never split the worker team by format.
 template<class Fn>
-inline void dispatch(const Byte* const* w, const Byte* packed, int id, Fn fn) {
+inline void dispatch(HostWeights w, const Byte* packed, int id, Fn fn) {
     if constexpr (fraction != 0) {
         if (fraction == 100 || id%2) {
             auto p = packed + (fraction == 100 ? id : id/2)*3*q3_bytes;
@@ -31,8 +31,7 @@ inline void dispatch(const Byte* const* w, const Byte* packed, int id, Fn fn) {
         }
     }
     if constexpr (fraction != 100) {
-        size_t offset=id*blocks_per_matrix*144;
-        fn.template operator()<false>(w[0]+offset,w[1]+offset,w[2]+offset);
+        fn.template operator()<false>(w.get(id,0),w.get(id,1),w.get(id,2));
     }
 }
 
@@ -69,7 +68,7 @@ inline void fold(Lookup row, const float* probs, float* residual) {
 }
 
 template<bool use_vnni>
-void run(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input, const int* ids,
+void run(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* input, const int* ids,
          const float* probs, float* residual, unsigned mask=0, float* split=nullptr) {
     Block<use_int8> x[8], packed[8][2];
     for (int i=0; i<8; ++i) pack(x[i], input+i*256);
@@ -121,7 +120,7 @@ std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
     return data;
 }
 
-void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* bank, const float* input,
+void Experts::host(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* input,
                    const int* ids, const float* probs, float* residual) {
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
@@ -132,7 +131,7 @@ void Experts::host(ExpertTeam& team, const Byte* const* weights, const Byte* ban
 void Experts::merge(const std::array<const float*,8>& rows,const float* probs,float* residual) {
     fold([&](int k){ return rows[k]; },probs,residual);
 }
-void Experts::host_split(ExpertTeam& team, const Byte* const* w,const float* x,const int* ids,unsigned mask,float* out) {
+void Experts::host_split(ExpertTeam& team, HostWeights w,const float* x,const int* ids,unsigned mask,float* out) {
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
         return run<true>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
@@ -151,7 +150,7 @@ Experts::HostBatch::~HostBatch() = default;
 
 // Group token/rank pairs by expert. Each weight tile stays hot across all
 // its tokens. Scatter into rank order before doing the original reduction.
-const float* Experts::HostBatch::run(ExpertTeam& team,const Byte* const* w,int n,const float* input,
+const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const float* input,
                                      const int* ids,const float* probs,float* residual,const int* slots) {
     const int pairs=n*8;
     std::vector<int> order(pairs), boundaries{0};
@@ -170,14 +169,14 @@ const float* Experts::HostBatch::run(ExpertTeam& team,const Byte* const* w,int n
         team.run(pairs,[&](int i) noexcept { pack(x[i],input+i*256); });
         team.run(groups*8,[&](int k) noexcept {
             int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
-            size_t offset=ids[order[a]]*blocks_per_matrix*144;
+            int id=ids[order[a]];
             for (int j=start;j<start+64;++j) {
-                size_t p=offset+j*8*144;
+                size_t p=j*8*144;
                 prompt_pairs(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return x+(r/8)*8; },
                     [&](const int* rows,const auto& in) {
-                        auto gate=prompt_dot<v,8>(w[0]+p,in);
-                        auto up=prompt_dot<v,8>(w[1]+p,in);
+                        auto gate=prompt_dot<v,8>(w.get(id,0)+p,in);
+                        auto up=prompt_dot<v,8>(w.get(id,1)+p,in);
                         for(size_t k=0;k<in.size();++k) {
                             float g=gate[k];
                             mid[rows[k]*512+j]=expert_activation(g,up[k]);
@@ -191,7 +190,7 @@ const float* Experts::HostBatch::run(ExpertTeam& team,const Byte* const* w,int n
         });
         team.run(groups*32,[&](int k) noexcept {
             int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
-            auto down=w[2]+ids[order[a]]*blocks_per_matrix*144;
+            auto down=w.get(ids[order[a]],2);
             for (int j=start;j<start+64;++j)
                 prompt_pairs(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return packed+r*2; },

@@ -7,6 +7,17 @@ struct CUstream_st;
 struct CUevent_st;
 namespace fd3 {
 class ExpertTeam;
+
+// An optional packed row covers all three projections of one expert.
+struct HostWeights {
+    using Byte = unsigned char;
+    const Byte* const* planes;
+    const Byte* const* rows = nullptr;
+    const Byte* get(int id, int part) const {
+        constexpr size_t bytes = 4096 * 144;
+        return rows ? rows[id] + part * bytes : planes[part] + id * bytes;
+    }
+};
 // Single-stream executor. The mapped model must outlive this object.
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
@@ -54,13 +65,13 @@ private:
         std::unique_ptr<Buffers> buffers;
         HostBatch();
         ~HostBatch();
-        const float* run(ExpertTeam&, const unsigned char* const* weights, int count, const float* inputs,
+        const float* run(ExpertTeam&, HostWeights weights, int count, const float* inputs,
                          const int* ids, const float* probs, float* residuals, const int* slots=nullptr);
     };
     static void merge(const std::array<const float*,8>& rows,const float* probs,float* residual);
-    static void host_split(ExpertTeam&, const unsigned char* const* weights, const float* input, const int* ids,
+    static void host_split(ExpertTeam&, HostWeights weights, const float* input, const int* ids,
                            unsigned mask, float* outputs);
-    static void host(ExpertTeam&, const unsigned char* const* weights, const unsigned char* bank, const float* input,
+    static void host(ExpertTeam&, HostWeights weights, const unsigned char* bank, const float* input,
                      const int* ids, const float* probs, float* residual);
 };
 } // namespace fd3

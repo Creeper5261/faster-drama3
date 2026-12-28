@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#ifdef FD3_SSD_LAB
+#include <cstdlib>
+#endif
 #include <numeric>
 #include <ostream>
 #include <initializer_list>
@@ -681,6 +684,14 @@ void CudaBackbone::restore_prefix(size_t n, std::span<const float> src) { impl_-
 std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
     b.rebalance();
+#ifdef FD3_SSD_LAB
+    // Reuse the frozen bank when rebuilding a reference envelope. Initial
+    // calibration keeps the original tile boundaries and CPU routing.
+    if (!use_hot && b.experts.frozen()) {
+        const char* value=std::getenv("FD3_SSD_PREFIX");
+        use_hot=value && value[0]=='1' && !value[1];
+    }
+#endif
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
         if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");

@@ -1,4 +1,7 @@
 #include "experts.hpp"
+#ifdef FD3_SSD_LAB
+#include "ssd_cache.hpp"
+#endif
 #include "dispatch.hpp"
 #include "expert_team.hpp"
 #include "hot_layout.hpp"
@@ -192,6 +195,17 @@ struct Experts::Impl {
     bool hot, adaptive, frozen=false;
     ExpertTeam team{1};
     HostBatch host_batch;
+#ifdef FD3_SSD_LAB
+    std::unique_ptr<SsdCache> disk;
+#endif
+    HostWeights view(int layer, const int* ids, int count, const int* slots=nullptr,
+                     unsigned mask=0, bool decode=false) {
+        HostWeights result{banks[layer].weights};
+#ifdef FD3_SSD_LAB
+        if (disk) result.rows=disk->acquire(layer,ids,count,slots,mask,decode);
+#endif
+        return result;
+    }
     HotOffsets offsets{};
     int slots_in(int layer) const { return offsets[layer+1]-offsets[layer]; }
     double freeze_ms=0;
@@ -239,6 +253,9 @@ struct Experts::Impl {
                     std::to_string(i)+".mlp.experts."+part+"_proj.weight"].data;
             if (i<cpu) banks[i].packed=Experts::prepare(banks[i].weights);
         }
+#ifdef FD3_SSD_LAB
+        disk=SsdCache::open(model, cpu==40 && hot && !feedback && !lease && !FD3_HOST_Q3_PERCENT);
+#endif
         for (int i=0;i<=40;++i) offsets[i]=i*capacity;
         if (hot) {
             check(cudaMemset(routes.get(),0xff,(40*256+8)*sizeof(int)));
@@ -294,14 +311,19 @@ struct Experts::Impl {
                 auto left=score(a), right=score(c);
                 return left==right ? a<c : left>right;
             });
+            auto upload=view(layer,b.resident,count);
             for (int k=0; k<count; ++k) {
                 int id=b.resident[k];
                 b.slot[id]=k;
                 Byte* dest=cache->get()+size_t(offsets[layer]+k)*stride;
                 for (int p=0; p<3; ++p)
-                    check(cudaMemcpyAsync(dest+p*projection,b.weights[p]+id*projection,
+                    check(cudaMemcpyAsync(dest+p*projection,upload.get(id,p),
                                           projection,cudaMemcpyHostToDevice,stream));
             }
+#ifdef FD3_SSD_LAB
+            // A mapped cache may trim the previous upload on its next acquire.
+            if (disk) check(cudaStreamSynchronize(stream));
+#endif
         }
         check(cudaStreamSynchronize(stream));
         freeze_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -318,6 +340,9 @@ struct Experts::Impl {
         }
         check(cudaMemcpyAsync(routes.get(),table.data(),sizeof(table),cudaMemcpyHostToDevice,stream));
         check(cudaStreamSynchronize(stream));
+#ifdef FD3_SSD_LAB
+        if (disk) disk->device_residency(table.data());
+#endif
         frozen=true;
     }
 
@@ -335,7 +360,7 @@ struct Experts::Impl {
         }
         b.prompt_pairs+=n*8;
         if (!count) {
-            host_batch.run(team,b.weights,n,inputs,ids,probs,residual);
+            host_batch.run(team,view(layer,ids,n*8),n,inputs,ids,probs,residual);
             if (timing) timing->host_ms+=lap(t);
             return;
         }
@@ -352,7 +377,7 @@ struct Experts::Impl {
             timing->hits+=count;
             timing->enqueue_ms+=lap(t);
         }
-        auto other=host_batch.run(team,b.weights,n,inputs,ids,probs,residual,b.slot);
+        auto other=host_batch.run(team,view(layer,ids,n*8,b.slot),n,inputs,ids,probs,residual,b.slot);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(stream));
         if (timing) timing->join_ms+=lap(t);
@@ -397,7 +422,12 @@ struct Experts::Impl {
             host_before=timing->host_ms;
             join_before=timing->join_ms;
         }
-        if (count<8) Experts::host_split(team,b.weights,input,ids,mask,outputs);
+        // Even an all-GPU layer closes the previous layer's prediction.
+        auto weights=view(layer,ids,8,nullptr,mask,true);
+#ifdef FD3_SSD_LAB
+        if (disk && layer<39) disk->hint(layer+1,input,banks[layer+1].slot);
+#endif
+        if (count<8) Experts::host_split(team,weights,input,ids,mask,outputs);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
         if (timing) timing->join_ms+=lap(t);
@@ -480,6 +510,9 @@ Experts::Experts(Experts& source, ShareWeights tag) {
     auto& src=*source.impl_;
     if (src.cpu!=40 || FD3_HOST_Q3_PERCENT)
         throw std::invalid_argument("shared sessions require a static Q4_K bank");
+#ifdef FD3_SSD_LAB
+    if (src.disk) throw std::logic_error("SSD experiment requires a single session");
+#endif
     src.freeze();
     if (src.hot && !src.frozen) throw std::logic_error("warm up with at least two audio frames before sharing experts");
     impl_=std::make_unique<Impl>(src,tag);
@@ -636,7 +669,7 @@ void Experts::batch(int layer, int count, const float* inputs, const int* ids,
     if (count && impl_->frozen && device_inputs)
         return impl_->prompt(layer,count,inputs,ids,probs,residuals,device_inputs,timing);
     auto t=timing ? Clock::now() : Clock::time_point{};
-    if (count) impl_->host_batch.run(impl_->team,impl_->banks[layer].weights,count,inputs,ids,probs,residuals);
+    if (count) impl_->host_batch.run(impl_->team,impl_->view(layer,ids,count*8),count,inputs,ids,probs,residuals);
     if (timing) timing->host_ms+=lap(t);
 }
 
@@ -664,13 +697,16 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
     }
     if (layer<impl_->cpu) {
         auto t=timing ? Clock::now() : Clock::time_point{};
-        host(impl_->team,b.weights,b.packed.get(),input,ids,probs,residual);
+        host(impl_->team,impl_->view(layer,ids,8,nullptr,0,true),b.packed.get(),input,ids,probs,residual);
         if (timing) timing->host_ms+=lap(t);
     }
     else impl_->execute(layer,input,ids,probs,residual);
 }
 
 void Experts::report(std::ostream& out) const {
+#ifdef FD3_SSD_LAB
+    if (impl_->disk) impl_->disk->report(out);
+#endif
     out<<"host_q3_percent="<<FD3_HOST_Q3_PERCENT<<" activation_bits="<<activation_report()<<'\n';
     if (impl_->hot)
         out<<"expert_hot frozen="<<impl_->frozen<<" uploaded="<<impl_->uploaded<<" freeze_ms="<<impl_->freeze_ms<<'\n';
