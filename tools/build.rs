@@ -11,5 +11,8 @@ fn main() {
     } else {
         c.flags(["-mavx2", "-mf16c", "-mfma", "-ffp-contract=off"]);
     }
+    if std::env::var("TARGET").unwrap().ends_with("windows-gnu") {
+        c.cpp_link_stdlib_static(true);
+    }
     c.compile("fd3_quant");
 }
