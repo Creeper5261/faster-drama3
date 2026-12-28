@@ -103,6 +103,16 @@ class Downloads(unittest.TestCase):
                 self.assertFalse(redirected.has_header("Authorization"))
             self.assertEqual(self.dest.read_bytes(), self.data)
 
+    def test_hub_auth_scope(self):
+        with patch.object(models, "BASE_PIN", True), patch.dict(
+                os.environ, HF_TOKEN="", HF_HUB_DISABLE_IMPLICIT_TOKEN="1"):
+            self.assertIsNone(models._hub_token())
+            os.environ["HF_TOKEN"] = "test"
+            models._open("https://huggingface.co.example/file")
+            self.assertFalse(self.open.call_args.args[0].has_header("Authorization"))
+            models._open("https://huggingface.co/file")
+            self.assertTrue(self.open.call_args.args[0].has_header("Authorization"))
+
     def test_terms_fail_closed(self):
         with patch.object(models, "BASE_PIN", True):
             with self.assertRaisesRegex(ValueError, "official"):

@@ -53,10 +53,24 @@ def _digest(file):
     return digest.hexdigest()
 
 
+def _hub_token():
+    explicit = os.getenv("HF_TOKEN")
+    if explicit:
+        return explicit.strip()
+    if os.getenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").upper() in {"1", "ON", "YES", "TRUE"}:
+        return None
+    # Optional integration only. Standalone builds need no Hub SDK.
+    try:
+        from huggingface_hub import get_token
+    except ImportError:
+        return None
+    return get_token()
+
+
 def _open(url, **headers):
     request = Request(url, headers={"Accept-Encoding": "identity", **headers})
     if BASE_PIN and url.startswith("https://huggingface.co/"):
-        token = os.getenv("HF_TOKEN")
+        token = _hub_token()
         if token:
             # Signed CDN redirects must never receive the user's Hub credentials.
             request.add_unredirected_header("Authorization", "Bearer " + token)
