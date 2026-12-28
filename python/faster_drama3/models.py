@@ -133,6 +133,51 @@ def _registry():
     return (Path(home).expanduser() if home else Path.home() / ".faster-drama3") / "models.json"
 
 
+def _hub_file():
+    """Only consider the pinned snapshot or its content-addressed blob."""
+    cache = Path(os.getenv("XDG_CACHE_HOME", "~/.cache")).expanduser()
+    home = Path(os.getenv("HF_HOME", cache / "huggingface")).expanduser()
+    hub = Path(os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE") or home / "hub")
+    repo = hub.expanduser() / "models--Jmica--Drama-3-GGUF"
+    for file in (repo / "snapshots" / REVISION / FILE, repo / "blobs" / DIGEST):
+        if file.is_file() and file.stat().st_size == SIZE:
+            return file.resolve()
+
+
+def _destination(name):
+    return _registry().parent.absolute() / "models" / (name + ".gguf")
+
+
+def pull(*, output=None, mirror=False):
+    """Register the pinned GGUF in place. Explicit output bypasses discovery."""
+    name = "drama-3"
+    entries = _read()
+    existing = False
+    if output is not None:
+        path = Path(output).absolute()
+    elif name in entries:
+        path = Path(entries[name])
+        existing = True
+    else:
+        path = _destination(name)
+        if not path.exists():
+            cached = _hub_file()
+            if cached:
+                path, existing = cached, True
+    _available(entries, name, path.resolve())
+    if existing:
+        if not path.is_file():
+            raise ValueError("Missing model. Check the cache or run 'fd3 model remove drama-3'")
+        with path.open("rb") as file:
+            if path.stat().st_size != SIZE or _digest(file) != DIGEST:
+                raise FileExistsError("Existing model differs from the pinned GGUF. Kept unchanged")
+    else:
+        fetch(path, mirror=mirror)
+    path = path.resolve(strict=True)
+    _update(name, path)
+    return path
+
+
 def _read():
     path = _registry()
     if path.is_symlink():
@@ -252,24 +297,30 @@ def configure(commands):
     download = sub.add_parser("fetch", help="Download the pinned Jmica V2 GGUF. Repeat to resume")
     download.add_argument("path", type=Path, help="Destination GGUF file")
     download.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
-    sub.add_parser("list", help="Show local model names and paths")
+    listing = sub.add_parser("list", help="Show local model names and paths")
+    listing.add_argument("--json", action="store_true")
     remove = sub.add_parser("remove", help="Forget a name without deleting weights")
     remove.add_argument("name")
     register = sub.add_parser("import", help="Register a GGUF or convert an official checkpoint directory")
     register.add_argument("path", type=Path)
     register.add_argument("--name", default="drama-3", help="Local name (default: drama-3)")
     register.add_argument("--library")
-    register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: NAME.gguf here)")
+    register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: FD3_HOME/models/NAME.gguf)")
     pull = sub.add_parser("pull", help="Download, verify and register the pinned community GGUF")
     pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
-    pull.add_argument("-o", "--output", type=Path, default=Path("drama-3.gguf"))
+    pull.add_argument("-o", "--output", type=Path, help="Override registered, local and Hugging Face cache lookup")
     pull.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
     model.set_defaults(handler=run)
 
 
 def run(args):
     if args.action == "list":
-        for name, path in sorted(_read().items()):
+        entries = _read()
+        if args.json:
+            print(json.dumps([dict(name=n, path=p, present=Path(p).is_file())
+                              for n, p in sorted(entries.items())]))
+            return
+        for name, path in sorted(entries.items()):
             status = "present" if Path(path).is_file() else "missing"
             print(f"{name}\t{status}\t{path}")
         return
@@ -283,11 +334,12 @@ def run(args):
         convert = source.is_dir()
         if args.output and not convert:
             raise ValueError("Existing GGUF files are registered in place. Omit -o")
-        path = (args.output or Path(f"{args.name}.gguf")).absolute() if convert else source
+        path = (args.output or _destination(args.name)).absolute() if convert else source
         _available(_read(), args.name, path)
         if convert:
             if os.path.lexists(path):
                 raise FileExistsError("Conversion destination exists. Choose a new path with -o")
+            path.parent.mkdir(parents=True, exist_ok=True)
             result = subprocess.run([_tool("fd3-convert"), source, path])
             if result.returncode:
                 raise RuntimeError(f"Conversion failed (exit {result.returncode}). Model not registered")
@@ -301,10 +353,7 @@ def run(args):
           f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
           f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
     if args.action == "pull":
-        path = args.output.absolute()
-        _available(_read(), args.name, path.resolve())
-        print(fetch(path, mirror=args.mirror), path)
-        _update(args.name, path.resolve())
+        path = pull(output=args.output, mirror=args.mirror)
         print(f"Registered {args.name}: {path}")
     elif args.action == "fetch":
         print(fetch(args.path, mirror=args.mirror), args.path)

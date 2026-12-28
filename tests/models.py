@@ -164,6 +164,26 @@ class Registry(unittest.TestCase):
                     self.cli(action, "-m", "drama-3", *extra)
                 self.assertEqual(pool.call_args.args[0]["model"], str(self.source))
 
+    def test_reuse_pinned_hub_and_registered_weights(self):
+        hub = self.root / "hub"
+        digest = sha256(self.source.read_bytes()).hexdigest()
+        blob = hub / "models--Jmica--Drama-3-GGUF" / "blobs" / digest
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(self.source.read_bytes())
+        with patch.dict(os.environ, HF_HUB_CACHE=str(hub)), patch.multiple(
+                models, SIZE=8, DIGEST=digest), patch.object(models, "_download") as download:
+            self.assertEqual(models.pull(), blob)
+            self.assertIn('"present": true', self.cli("model", "list", "--json"))
+            with patch.object(models, "_hub_file", side_effect=AssertionError):
+                self.assertEqual(models.pull(), blob)
+            blob.write_bytes(b"GGUFxxxx")
+            with self.assertRaises(FileExistsError):
+                models.pull()
+            blob.rename(self.root / "removed")
+            with self.assertRaisesRegex(ValueError, "Missing model"):
+                models.pull()
+            download.assert_not_called()
+
     def test_pull_and_generate(self):
         with patch.multiple(models, SIZE=8, DIGEST=sha256(b"GGUFdemo").hexdigest()):
             self.cli("model", "pull", "drama-3", "-o", self.source)
