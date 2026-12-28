@@ -106,7 +106,7 @@ Batching starts with at least three active decoders and full expert residency. A
 
 | Workload | Completed | Combined throughput | Median first PCM |
 |---|---:|---:|---:|
-| Long passage, eight concurrent takes | 8/8 | **17.09×** | 717 ms |
+| Long passage, eight concurrent takes | 8/8 | **17.09×** | 716 ms |
 | Rotating cached voices | 24/24 | **15.03×** | 87 ms |
 | Mixed client arrivals with queueing | 312/312 | **13.69×** | 2,303 ms |
 
