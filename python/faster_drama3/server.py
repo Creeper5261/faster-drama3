@@ -63,10 +63,10 @@ class Handler(BaseHTTPRequestHandler):
         # Once audio starts, a missing chunk terminator signals truncation.
         if not self.started:
             self.connection.settimeout(self.timeout)
-            if self.legacy:
-                return self._json(status, {"error": message})
-            kind = "invalid_request_error" if status < 500 else "server_error"
             headers = {"Retry-After": "1"} if code == "busy" else {}
+            if self.legacy:
+                return self._json(status, {"error": message}, **headers)
+            kind = "invalid_request_error" if status < 500 else "server_error"
             error = dict(message=message, type=kind, param=param, code=code)
             self._json(status, {"error": error}, **headers)
 
@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
 
         output = Audio(req.fmt, req.rate, send)
-        wait = min(req.wait_s, self._remaining())
+        wait = min(req.wait_s, self.server.max_queue_wait_ms / 1000, self._remaining())
         finish = self.server.pool.speak(req.text, output.write, wait_s=wait,
                                         cancelled=self._cancelled, **req.settings)
         if self._cancelled():
@@ -163,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         wait, total = deadlines(body)
         self.deadline = self.start + total
         wav, transcript = registration(body)
-        wait = min(wait, self._remaining())
+        wait = min(wait, self.server.max_queue_wait_ms / 1000, self._remaining())
         result = self.server.pool.register_voice(name, wav, transcript, wait_s=wait,
                                                  cancelled=self._cancelled)
         self._prepare_write()
@@ -177,7 +177,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.stats_lock:
                 state["disconnects"] = self.server.disconnects
             state.update(service="faster-drama3", api_version=1, model=MODEL, ready=ready,
-                         instance_id=self.server.instance_id, queue_wait_ms=self.server.queue_wait_ms)
+                         instance_id=self.server.instance_id, queue_wait_ms=self.server.queue_wait_ms,
+                         max_queue_wait_ms=self.server.max_queue_wait_ms)
             return self._json(200 if ready else 503, state)
         if self.path == "/v1/models":
             model = dict(id=MODEL, object="model", owned_by="faster-drama3", created=0)
@@ -261,10 +262,11 @@ class Server(ThreadingHTTPServer):
 
     daemon_threads = False
 
-    def __init__(self, pool, port=0, *, queue_wait_ms=10000):
+    def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
-        self.queue_wait_ms = queue_wait_ms
+        self.max_queue_wait_ms = _int("max_queue_wait_ms", max_queue_wait_ms, 0, 60000)
+        self.queue_wait_ms = min(queue_wait_ms, max_queue_wait_ms)
         # listen() runs inside the base constructor. A backlog smaller than
         # a burst of admitted clients can add a full TCP retry before accept().
         capacity = pool.capacity + pool.state()["max_queue"] + 4
@@ -321,6 +323,9 @@ def _parser():
                         help="Hold the last CUDA session until each active stream emits this much audio")
     parser.add_argument("--queue-wait-ms", type=int, default=10000,
                         help="Default wait for OpenAI speech when busy (0 to reject immediately)")
+    parser.add_argument("--max-queue-wait-ms", type=int, default=60000,
+                        help="Cap speech and voice registration queue waits, including explicit wait_ms "
+                             "(0 to reject immediately when busy)")
     parser.add_argument("--exit-on-stdin-eof", action="store_true",
                         help="Stop accepting requests when the parent closes stdin")
     return parser
@@ -377,6 +382,7 @@ def _run(args):
             raise ValueError("--burst-after-ms requires two or more CUDA sessions")
         args["burst_after_ms"] = burst
     wait_ms = args.pop("queue_wait_ms")
+    max_wait_ms = _int("--max-queue-wait-ms", args.pop("max_queue_wait_ms", 60000), 0, 60000)
     if not 0 <= wait_ms <= 60000:
         raise ValueError("Expected a queue wait between 0 and 60000 ms")
     if not 0 <= port <= 65535:
@@ -399,7 +405,7 @@ def _run(args):
             pool.load_voices(voices)
         # A successful TCP connection must not sit in the backlog while
         # the potentially lengthy reference encoding pass is in progress.
-        with Server(pool, port, queue_wait_ms=wait_ms) as server:
+        with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms) as server:
             if owner is not None:
                 server.watch_stdin(owner)
             print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)

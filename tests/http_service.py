@@ -85,8 +85,8 @@ class Engine:
 
 
 @contextmanager
-def serving(engine):
-    with Server(engine) as server:
+def serving(engine, **options):
+    with Server(engine, **options) as server:
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         worker.start()
         try:
@@ -133,6 +133,20 @@ class Protocol(unittest.TestCase):
         with self.assertRaises(ValueError):
             Server(self.engine, queue_wait_ms=60001)
 
+    def test_server_queue_cap(self):
+        for cap in (0, 150):
+            with serving(self.engine, max_queue_wait_ms=cap) as port:
+                state = request(port, "GET", "/health")[2]
+                self.assertEqual((state["queue_wait_ms"], state["max_queue_wait_ms"]), (cap, cap))
+                for body, wait in ((RAW, cap), (dict(RAW, wait_ms=60000), cap),
+                                   (dict(RAW, params=dict(wait_ms=50)), min(cap, 50)),
+                                   (dict(input="Hi", wait_ms=60000), cap)):
+                    self.assertEqual(request(port, body=body)[0], 200)
+                    self.assertEqual(self.engine.calls[-1][1], wait / 1000)
+        for cap in (-1, 60001, True):
+            with self.assertRaises(ValueError):
+                Server(self.engine, max_queue_wait_ms=cap)
+
     def test_pool_queue_disconnect_and_distinct_timeouts(self):
         lane = SimpleNamespace(placement=Placement(128, 1, 0, False, 0, 0, 0, 0),
                                reusable=True, _reset_conditioning=lambda: None,
@@ -146,7 +160,7 @@ class Protocol(unittest.TestCase):
                 time.sleep(0.005)
             self.assertEqual(pool.state()["waiting"], count)
 
-        with Server(pool) as server, pool.reserve():
+        with Server(pool, max_queue_wait_ms=500) as server, pool.reserve():
             worker = Thread(target=server.serve_forever, args=(0.01,))
             worker.start()
             port = server.server_port
@@ -160,6 +174,9 @@ class Protocol(unittest.TestCase):
                 finally:
                     client.close()
                 wait_for(0)
+                status, headers, body = request(port, body=dict(RAW, wait_ms=60000))
+                self.assertEqual((status, headers["Retry-After"], body["error"]["code"]), (503, "1", "busy"))
+                self.assertEqual(pool.state()["waiting"], 0)
                 for wait, total, status in ((10, 5000, 503), (5000, 20, 504)):
                     body = dict(RAW, wait_ms=wait, timeout_ms=total)
                     self.assertEqual(request(port, body=body)[0], status)
@@ -257,6 +274,9 @@ with Server(Engine()) as server:
             burst = _parser().parse_args(["-m", "model", "--burst-after-ms", "1", *options])
             with self.assertRaisesRegex(ValueError, "burst-after-ms"):
                 _run(vars(burst))
+        invalid = _parser().parse_args(["-m", "model", "--max-queue-wait-ms", "60001"])
+        with self.assertRaisesRegex(ValueError, "max-queue-wait-ms"):
+            _run(vars(invalid))
         idle = _parser().parse_args(["-m", "model", "--idle-seconds", "0"])
         self.assertEqual((idle.device, idle.idle_s), ("cuda", 0))
 
@@ -307,7 +327,10 @@ with Server(Engine()) as server:
         path = VOICES + "/" + quote("角色.1")
         wav = self.call(body=dict(BASE, response_format="wav"))[2]
         rec = dict(audio=base64.b64encode(wav).decode(), transcript="One.")
-        self.assertEqual(self.call("PUT", path, rec)[0], 200)
+        with serving(self.engine, max_queue_wait_ms=200) as port, \
+                patch.object(self.engine, "register_voice", wraps=self.engine.register_voice) as register:
+            self.assertEqual(request(port, "PUT", path, dict(rec, wait_ms=60000))[0], 200)
+            self.assertEqual(register.call_args.kwargs["wait_s"], 0.2)
         self.assertEqual(self.call("GET", VOICES)[2]["voices"][-1], dict(id="角色.1", name="角色.1"))
         self.assertEqual(self.call(body=dict(RAW, voice={"id": "角色.1"}))[2], PCM)
         self.assertEqual(self.engine.calls[-1][2]["voice"], "角色.1")
@@ -324,7 +347,8 @@ with Server(Engine()) as server:
         legacy = dict(input="Long speech.")
         self.assertIsInstance(self.call(body=dict(legacy, seed=-1))[2]["error"], str)
         self.engine.failure = Busy("No free lane")
-        self.assertEqual(self.call(body=legacy)[2], {"error": "No free lane"})
+        status, headers, body = self.call(body=legacy)
+        self.assertEqual((status, headers["Retry-After"], body), (503, "1", {"error": "No free lane"}))
         self.engine.failure = None
         original = self.engine.speak
         with patch("faster_drama3.server.monotonic", return_value=0) as clock:
