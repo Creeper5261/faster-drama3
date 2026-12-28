@@ -1,0 +1,110 @@
+# faster-drama3
+
+[English](README.md) · **简体中文**
+
+在本机运行 Fish Audio Drama-3。输入一句台词生成 WAV，给整段剧本分角色配音，或把已有应用的语音合成地址指向本地服务。
+
+引擎保留全部 256 个专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
+
+[Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) · [模型下载](https://huggingface.co/Jmica/Drama-3-GGUF) · [源码构建](#源码构建)
+
+## Windows 快速开始
+
+当前私有预览仅供仓库所有者评测。第三方组件的再分发审查尚未完成，请勿转发。压缩包不含模型和录音。
+
+1. 解压 Windows x64 CUDA 13 版本，保留目录结构。
+2. 把兼容的单文件 Drama-3 GGUF 拖到 `bin\fd3-first-run.cmd` 上。脚本会检查模型、生成试听并显示保存位置。
+3. 想换成自己的台词，在 `bin` 目录打开 PowerShell。以下命令假设模型名为 `drama3.gguf`，也可以直接填现有模型的路径。
+
+```powershell
+.\faster-drama3.exe -m .\drama3.gguf -t "末班车七点就开了，我们还有五分钟。" --seed 17 --vram-mib 4096 --compact-tower -o hello.wav
+```
+
+输出为 44.1 kHz 单声道 PCM16 WAV。Windows 包已带服务运行环境，无需安装 WSL、PyTorch、Python 或 CUDA Toolkit。
+
+### 准备模型
+
+请选择包含主干、专家、语音塔和编解码器的单文件版本。拆分成主模型和投影文件的版本无法直接使用。没有权重时，先查看模型卡和许可条款，再下载指定的 Jmica 转换版本。下载中断后可重复执行续传。
+
+```powershell
+.\fd3.exe model info
+.\fd3.exe model fetch .\drama3.gguf
+.\fd3.exe model check .\drama3.gguf --verify
+```
+
+`--verify` 会检查指定版本的文件摘要。验证其他兼容文件时去掉这个选项。
+
+### 用参考录音配音
+
+选择一段有权使用的录音。`--ref-text` 填录音里的原话，`-t` 填要生成的新台词。
+
+```powershell
+.\faster-drama3.exe -m .\drama3.gguf --ref-wav .\ref.wav --ref-text "你还在吗？" -t "我给你留了个座位。" --seed 17 --compact-tower --vram-mib 4096 -o take.wav
+```
+
+## 多角色剧本配音
+
+连续生成时建议保持服务运行，让多条台词共享模型。在 `bin` 下新建 `voices` 文件夹，放入同名的录音和 UTF-8 转写文件，例如 `narrator.wav` 和 `narrator.txt`。文件名去掉扩展名就是角色名。只用默认声音时可省略 `--voices-dir`。
+
+```powershell
+.\fd3-server.exe -m .\drama3.gguf --voices-dir .\voices --vram 4G --compact-tower --positions 512
+```
+
+在 `bin` 下再打开一个 PowerShell 窗口。将以下内容以 UTF-8 保存为 `script.jsonl`，每行一条台词。
+
+```jsonl
+{"input":"站台上已经空无一人。","voice":"narrator","seed":17}
+{"input":"等等！你忘了拿票。","voice":"default","seed":901}
+```
+
+```powershell
+.\fd3.exe batch --port 8000 script.jsonl -o takes --resume
+```
+
+每条台词按行号生成 WAV 和回执。单角色也可以用每行一句的 UTF-8 文本。重试时保持服务实例和已完成行不变。更换角色录音或重启服务后，改用新的输出目录。
+
+## 接入已有应用
+
+| 应用 | 设置项 | 填写内容 |
+| --- | --- | --- |
+| Open WebUI | OpenAI TTS 基础地址 | `http://127.0.0.1:8000/v1` |
+| SillyTavern | OpenAI 兼容语音接口 | `http://127.0.0.1:8000/v1/audio/speech` |
+| 自研应用 | 模型 / 声音 | `drama-3` / `default` 或已注册的角色名 |
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+Invoke-RestMethod http://127.0.0.1:8000/v1/audio/voices
+$body = @{ model="drama-3"; input="准备好再来一遍了吗？"; voice="default"; response_format="wav"; speed=1.0 } | ConvertTo-Json
+Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body)) -OutFile take2.wav
+```
+
+目前语速使用 1.0。服务默认仅监听本机回环地址，没有身份认证，请勿暴露到公网。容器内的回环地址指向容器自身。
+
+## 硬件与测速
+
+预览版在 Windows 11 和 RTX 4060 Laptop 8 GB 上做过实机验证。CPU 需支持 x64、AVX2、FMA 和 F16C，显卡驱动需兼容 CUDA 13。其余已编译架构尚未逐卡实测。
+
+4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。完整模型建议配备 32 GB 系统内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
+
+```powershell
+.\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --brief --report run01.json
+```
+
+也可以将模型拖到 `fd3-bench.cmd` 上。每次测速请使用新报告名。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
+
+## 源码构建
+
+Linux x86-64 需要 CMake 3.20 或更新版、C++20 编译器、OpenMP、稳定版 Rust 和 Cargo。NVIDIA 构建还需要支持 C++20 的 CUDA Toolkit 和 cuBLAS。按显卡计算能力设置架构，测试机为 89。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/faster-drama3 -m drama3.gguf -t "你好。" --compact-tower --vram-mib 4096 -o hello.wav
+```
+
+构建 CPU 参考版本时省略两项 CUDA 配置，生成时去掉显卡参数。使用可选的 Python 工具时，在虚拟环境中运行 `python -m pip install '.[server]'`，再将 `FD3_LIBRARY` 指向构建出的动态库。
+
+## 许可
+
+项目代码见 [LICENSE](LICENSE)。模型权重、录音和第三方运行库各自适用独立条款。使用前请查看模型卡与 Windows 包内的许可说明。
