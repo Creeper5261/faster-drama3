@@ -2,7 +2,7 @@
 import random
 
 
-def arrivals(light=False):
+def arrivals(light=False, varied=False):
     """Independent renewal clocks followed by a staggered rush and a quiet tail."""
     events = []
     for user in range(12):
@@ -13,6 +13,8 @@ def arrivals(light=False):
             events.append((rng.uniform(0, 6), user, primary))
             events.append((rng.uniform(6, 14), user, secondary))
             continue
+        if varied:
+            primary = f"mix{user}"
         t = rng.uniform(0, 3)
         for key in (primary, secondary, primary):
             events.append((t, user, key))

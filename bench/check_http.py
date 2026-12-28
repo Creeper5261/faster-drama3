@@ -30,8 +30,8 @@ def audit(gold, file):
     rows = data["rows"]
     if data["before"]["placement"]["slots"] != 256:
         raise ValueError("Not fully resident")
-    if file.stem in ("arrivals", "light", "repeat"):
-        expected = arrivals(light=file.stem == "light")
+    if file.stem in ("arrivals", "light", "repeat", "varied", "varied_hot"):
+        expected = arrivals(light=file.stem == "light", varied=file.stem.startswith("varied"))
         observed = [(r["offset"], r["user"], r["case"]) for r in rows]
         if observed != expected or len({u for _, u, _ in expected}) != data["clients"]:
             raise ValueError(f"Unexpected arrival schedule: {file}")

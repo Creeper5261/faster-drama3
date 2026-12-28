@@ -33,6 +33,16 @@ def cases(story):
         tag = ("[laughs]", "[sighs]", "[whispers]", "", "[angry]", "[excited]")[user%6]
         item.update(input=(tag+" "+item["input"]).strip(), seed=619+user)
         items[f"user{user}"] = item
+    # Factorial controls share the same text, seed and sampling settings.
+    for i, ref in enumerate(("a", "ab", "ba", "abc")):
+        for j, tag in enumerate(("", "[laughs]", "[sighs]")):
+            item = make(0, ref)
+            item["input"] = (tag+" "+item["input"]).strip()
+            user = 3*i+j
+            items[f"ref{user}"] = item
+            varied = make((user+5)%12, ref)
+            varied.update(input=items[f"user{user}"]["input"], seed=619+user)
+            items[f"mix{user}"] = varied
     return items
 
 
@@ -59,6 +69,8 @@ def pcm_request(port, payload, gate, *, allow_busy=False):
             error = json.loads(resp.read())["error"]
             if error["code"] != "busy":
                 raise RuntimeError(error)
+            if resp.getheader("Retry-After") != "1":
+                raise RuntimeError("Missing retry guidance")
             return dict(start=start, connected=connected, end=now(), busy=True)
         if resp.status != 200:
             raise RuntimeError(resp.status, resp.read(512))
@@ -101,6 +113,8 @@ def run(args):
             for v, (audio, text) in voices.items():
                 pool.register_voice(v, audio, text)
             for key, item in items.items():
+                if args.refs_only and not key.startswith(("ref", "mix")):
+                    continue
                 if args.users_only and not key.startswith("user"):
                     continue
                 digest = hashlib.sha256()
@@ -119,7 +133,7 @@ def run(args):
 def serve(pool, args, voices, items):
     out = args.output
     observed, current, ids = {}, local(), itertools.count()
-    with Server(pool) as server:
+    with Server(pool, max_queue_wait_ms=args.queue_cap_ms) as server:
         port = server.server_port
         print("backlog", server.request_queue_size, flush=True)
         handler, reserve, speak = server.process_request_thread, pool.reserve, pool.speak
@@ -180,7 +194,7 @@ def serve(pool, args, voices, items):
             print(name, len(rows), round(sum(r["seconds"] for r in rows)/span, 3), flush=True)
 
         def replay(name):
-            schedule = arrivals(light=name=="light")
+            schedule = arrivals(light=name=="light", varied=name in ("varied", "varied_hot"))
             before = pool.state()
             origin = now()+.25
             rows = []
@@ -210,11 +224,13 @@ def serve(pool, args, voices, items):
                 phase("restored", ["a"], 1)
             for name in args.scenarios:
                 same = ["a"+str(i) for i in range(12)]
-                if name in ("arrivals", "light"):
+                if name in ("arrivals", "light", "varied", "varied_hot"):
                     replay(name)
                 elif name == "repeat":
                     # Retain the first pass, including any rejected requests.
                     replay("repeat")
+                elif name == "controls":
+                    phase(name, [f"ref{i}" for i in range(12)]*args.repeat, n)
                 elif name == "mixed":
                     phase(name, ["story"] + switch*args.repeat, n)
                 elif name == "long":
@@ -238,14 +254,17 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--library", required=True)
     parser.add_argument("--sessions", type=int, default=8)
-    parser.add_argument("--users-only", action="store_true", help="Generate only additional serial gold cases")
+    parser.add_argument("--queue-cap-ms", type=int, default=60000)
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--refs-only", action="store_true", help="Only serial multi-reference controls")
+    subset.add_argument("--users-only", action="store_true", help="Generate only additional serial gold cases")
     parser.add_argument("--gold", action="store_true")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--scenarios", nargs="+", default=["same", "switch", "mixed", "burst"])
     args = parser.parse_args()
-    if args.users_only and not args.gold:
-        parser.error("--users-only requires --gold")
+    if (args.users_only or args.refs_only) and not args.gold:
+        parser.error("Case filters require --gold")
     if args.gold and args.sessions != 1:
         parser.error("Use --sessions 1 for serial gold")
     if not 1 <= args.sessions <= 12 or args.repeat < 1:
