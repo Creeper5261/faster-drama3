@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Real-time Fish Audio Drama-3 on a laptop. Up to 17.09× combined throughput on one RTX 4090.**
+**Fish Audio Drama-3 streams at 2.06× real time in steady state on an RTX 4060 Laptop with a 4 GiB VRAM budget.**
 
-Keep all **256 experts per layer** on a **4 GiB VRAM budget** with CPU offload. An RTX 4060 Laptop delivers **2.06×** steady streaming. With all experts on an RTX 4090, eight streams share one model and reach **15.03×** combined throughput while switching voices.
+On a single RTX 4090, eight streams share one model and reach **17.09× real time in total**.
 
-- **Fit your GPU.** Keep hot experts on the GPU and run the rest on the CPU without pruning.
+- **Fit your GPU.** Keep hot experts on the GPU and run the rest on the CPU while retaining all 256 experts per layer.
 - **Generate two takes at once.** Share weights across sessions, with separate text, voices and seeds.
 - **Reuse a voice.** Encode a reference once and reuse its cached prefix across lines.
 - **Plug into your workflow.** Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app). No PyTorch or CUDA Toolkit required.
