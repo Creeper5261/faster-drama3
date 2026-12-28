@@ -1,5 +1,6 @@
 """Deadline-based admission to the independent lanes of one loaded model."""
 
+from collections import Counter
 from contextlib import contextmanager, ExitStack
 from dataclasses import asdict
 import heapq
@@ -8,10 +9,18 @@ import math
 from pathlib import Path
 from threading import Condition, Thread
 from time import monotonic, perf_counter
+from typing import NamedTuple
 
 from ._native import Error
 from .session import Placement, Session, _int
 from .voices import Voices, voice_id
+
+
+class _Ticket(NamedTuple):
+    deadline: float
+    order: int
+    client: str | None
+    admitted: int
 
 
 class Busy(RuntimeError):
@@ -43,6 +52,8 @@ class Pool:
         self._primed = set()
         self._condition = Condition()
         self._waiting = []
+        self._clients = Counter()
+        self._admissions = 0
         self._registrations = []
         self._registering = False
         self._order = itertools.count()
@@ -203,9 +214,9 @@ class Pool:
             return self.speak(text, wav.writeframesraw, **settings)
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
-              cancelled=None, **settings):
+              cancelled=None, client_id=None, **settings):
         """Reserve, condition and synthesize with one decoder, then drop the binding."""
-        with self.reserve(wait_s, cancelled) as lane:
+        with self.reserve(wait_s, cancelled, client_id=client_id) as lane:
             self._voices.condition(lane, voice, references, cancelled)
             try:
                 spare = lane.placement.positions - lane.prompt_rows(text)
@@ -259,7 +270,18 @@ class Pool:
         if cancelled and cancelled():
             raise ConnectionAbortedError("Client left before admission")
 
-    def _wait(self, queue, wait_s, cancelled, ready):
+    def _next(self, queue):
+        head = queue[0]
+        # Preserve earliest deadline for anonymous traffic, urgent calls,
+        # and tickets that have already waited through a full wave.
+        if head.client is None or self._admissions - head.admitted >= self.capacity:
+            return head
+        # Balance concurrent work, never reserve idle lanes. Limit overtaking
+        # to requests with similar deadlines. Preserve EDF within one client.
+        return min((t for t in queue if t.client is not None and t.deadline <= head.deadline + 1),
+                   key=lambda t: (self._clients[t.client], t.deadline, t.order))
+
+    def _wait(self, queue, wait_s, cancelled, ready, client=None):
         # Called with the condition held. Registration and generation use
         # separate bounded queues but the same deadline and cancellation rules.
         if not math.isfinite(wait_s) or wait_s < 0 or wait_s > 3600:
@@ -270,7 +292,10 @@ class Pool:
             return
         if not wait_s or len(queue) >= self._limit:
             raise Busy("No free lane or queue position")
-        ticket = (deadline, next(self._order))
+        # A short explicit wait keeps strict deadline priority. Use a
+        # fixed eligibility flag so the winner cannot change while asleep.
+        ticket = _Ticket(deadline, next(self._order), client if wait_s > 1 else None,
+                         self._admissions)
         heapq.heappush(queue, ticket)
         try:
             while True:
@@ -278,7 +303,7 @@ class Pool:
                 if remaining <= 0:
                     raise Busy("Queue deadline expired")
                 self._check(cancelled)
-                if queue[0] == ticket and ready():
+                if ready() and self._next(queue) == ticket:
                     return
                 self._condition.wait(min(remaining, 0.1) if cancelled else remaining)
         finally:
@@ -294,20 +319,31 @@ class Pool:
         return bool(self._idle) and (not self._burst_ms or self._active < self.capacity - 1
                                     or len(self._primed) == self._active)
 
-    def _admit(self, wait_s, cancelled):
+    def _admit(self, wait_s, cancelled, client):
         with self._condition:
-            self._wait(self._waiting, wait_s, cancelled, self._available)
+            self._wait(self._waiting, wait_s, cancelled, self._available, client)
+            self._admissions += 1
+            if client is not None:
+                self._clients[client] += 1
             self._active += 1
             if self._idle:
                 return self._idle.pop()
             self._phase = "restoring"
             return None
 
+    def _release_client(self, client):
+        if client is not None:
+            self._clients[client] -= 1
+            if not self._clients[client]:
+                del self._clients[client]
+
     @contextmanager
-    def reserve(self, wait_s=0.0, cancelled=None):
-        """Use the earliest queue deadline first, then insertion order."""
+    def reserve(self, wait_s=0.0, cancelled=None, *, client_id=None):
+        """Optional client_id shares lanes fairly across nearby deadlines."""
+        if client_id is not None and (not isinstance(client_id, str) or not 1 <= len(client_id) <= 128):
+            raise ValueError("Expected a client identifier of 1 to 128 characters")
         try:
-            session = self._admit(wait_s, cancelled)
+            session = self._admit(wait_s, cancelled, client_id)
         except BaseException:
             # A returning lane can defer release to the next ticket. If that
             # ticket leaves instead, no borrower remains to trigger cleanup.
@@ -318,7 +354,13 @@ class Pool:
                 self.suspend()
             raise
         if session is None:
-            session = self._restore()
+            try:
+                session = self._restore()
+            except BaseException:
+                with self._condition:
+                    self._release_client(client_id)
+                    self._condition.notify_all()
+                raise
         try:
             with self._condition:
                 self._check(cancelled)
@@ -336,6 +378,7 @@ class Pool:
             if retire:
                 session.close()
             with self._condition:
+                self._release_client(client_id)
                 self._primed.discard(id(session))
                 self._active -= 1
                 self._last_use = monotonic()

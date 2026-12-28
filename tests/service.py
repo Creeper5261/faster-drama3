@@ -131,6 +131,35 @@ class Admission(unittest.TestCase):
             self.assertIsNone(lane.reference)
         pool.close()
 
+    def test_bounded_fair_admission(self):
+        pool = Pool([Source(), Source()], 4)
+        self.addCleanup(pool.close)
+        order = []
+
+        def take(client):
+            with pool.reserve(5, client_id=client):
+                order.append(client)
+
+        with ThreadPoolExecutor(4) as threads, pool.reserve(client_id="batch"):
+            with pool.reserve():
+                jobs = []
+                for i, client in enumerate(("batch", "b", "c", "d")):
+                    jobs.append(threads.submit(take, client))
+                    wait_count(pool, i+1)
+            for job in jobs:
+                job.result(timeout=2)
+        self.assertEqual(order, ["b", "c", "batch", "d"])
+        self.assertFalse(pool._clients)
+
+    def test_client_header(self):
+        pool = Pool([Source()], 1)
+        self.addCleanup(pool.close)
+        with serving(pool) as port:
+            for client, expected in (("alice", 200), ("has space", 400), ("x"*129, 400)):
+                self.assertEqual(call(port, {"input": "Hi", "model": "drama-3", "voice": "default", "response_format": "wav"},
+                                      **{"X-FD3-Client": client})[0], expected)
+        self.assertFalse(pool._clients)
+
     def test_order_and_deadlines(self):
         pool = Pool([Source()], 2)
         order = []

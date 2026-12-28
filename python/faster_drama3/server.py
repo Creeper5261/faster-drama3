@@ -131,6 +131,11 @@ class Handler(BaseHTTPRequestHandler):
 
         output = Audio(req.fmt, req.rate, send)
         wait = min(req.wait_s, self.server.max_queue_wait_ms / 1000, self._remaining())
+        client = self.headers.get("X-FD3-Client")
+        if client is not None:
+            if not re.fullmatch(r"[!-~]{1,128}", client) or len(self.headers.get_all("X-FD3-Client")) != 1:
+                raise Problem("Expected one printable client identifier", "X-FD3-Client")
+            req.settings["client_id"] = client
         finish = self.server.pool.speak(req.text, output.write, wait_s=wait,
                                         cancelled=self._cancelled, **req.settings)
         if self._cancelled():
