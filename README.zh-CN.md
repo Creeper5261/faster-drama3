@@ -2,40 +2,38 @@
 
 [English](README.md) · **简体中文**
 
-在本机运行 Fish Audio Drama-3。输入一句台词生成 WAV，给整段剧本分角色配音，或把已有应用的语音合成地址指向本地服务。
+**笔记本实时运行 Fish Audio Drama-3，一份模型同时生成两路语音。**
+
+4 GiB 显存预算，保留每层全部 **256 个专家**。RTX 4060 Laptop 单路稳态达到 **2.06 倍实时**，RTX 4090 双路总吞吐达到 **10.35 倍实时**。
+
+- **按显存预算运行。** 热门专家驻留 GPU，其余交给 CPU，无需裁剪模型。
+- **两句台词同时生成。** 两个会话共享权重，文本、音色和种子可以分别设置。
+- **同一角色连续换句。** 参考音频只需编码一次，后续台词可复用缓存的前缀。
+- **接入现有应用。** 提供 CLI、Python SDK 和 [OpenAI 兼容语音接口](#接入已有应用)，无需安装 PyTorch 或 CUDA Toolkit。
 
 Built with Fish Audio.
 
-引擎保留每层全部 256 个路由专家。常用专家驻留在显卡上，其余由 CPU 执行。你可以按显存余量设定预算，无需裁剪模型。命令行、Python SDK 和 HTTP 服务共用同一套 C++ 推理实现。
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
-[性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+## 快速开始
 
-## 安装候选版
-
-可从 PyPI 安装 RC3 预览版，也可从 GitHub Releases 下载 Windows ZIP。
+```sh
+pip install faster-drama3
+```
 
 使用支持 AVX2 的 x86-64 机器、兼容的 NVIDIA 驱动和全新的 Python 3.12 虚拟环境。Windows 使用 CUDA 13，Linux 使用 CUDA 12 且要求 glibc 2.38 或更新版本。Linux 已在 WSL 的 RTX 4060 Laptop 上测试。建议从 Linux 文件系统加载权重，从 Windows 挂载目录首次加载可能需要数分钟。
 
-激活环境后执行以下命令。只用 SDK 和 CLI 可去掉 `[server]`。pip 会单独下载 NVIDIA 运行库，无需 CUDA Toolkit 或 PyTorch。
-
-```sh
-python -m pip install "faster-drama3[server]==0.1.0rc3"
-fd3 doctor --json
-```
+需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
 使用 **Windows RC3 ZIP** 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
 
-模型来源任选一种。已有完整单文件 GGUF 时，将 `model.gguf` 替换为实际路径。注册只记录路径，请保留原文件。
+任选一种方式将模型注册为 `drama-3`。
 
-```sh
-fd3 model import "model.gguf"
-fd3 model list --json
-fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
-```
+- **直接下载** — 在 [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF) 接受许可，设置有读取权限的 `HF_TOKEN`，执行 `fd3 model pull`。中断后重复执行即可续传。
+- **已有 GGUF** — 用实际文件路径执行 `fd3 model import "model.gguf"`。注册只记录路径，请保留原文件。
+- **官方 FP8 权重** — 将索引、分片、配置、分词器和 codec.pth 放在同一目录，执行 `fd3 model import "official-folder" --resume`。中断后重复执行即可继续转换。
 
-`plan` 按下文 SDK 和服务示例的 512 个位置测试显存分配。CLI 根据提示词、参考和帧上限自动调整上下文，实际位置数与专家槽数请看 `cuda_auto`。下载超时可给 pip 增加 `--retries 8 --timeout 120`。离线部署时，在相同平台用 `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` 备齐依赖，再用 `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"` 安装。
-
-官方 FP8 目录包含索引、分片、配置、分词器和 codec.pth 时可用 `fd3 model import "official-folder" --resume`，从首次运行就带上该参数。中断后重复执行，会校验输入和已完成的张量。旧版临时文件请用 `-o` 换新目标。下载纯基座 GGUF（Built with Fish Audio）前，先用 `fd3 model info` 查看模型页，在页面接受许可，设置有读取权限的 `HF_TOKEN`，再执行 `fd3 model pull`。导入本地权重无需登录。默认下载和转换目录为 `~/.faster-drama3/models`，可用 `FD3_HOME` 修改注册表和模型根目录。
+本地导入无需登录。可用 `fd3 model list --json` 检查注册结果，用 `FD3_HOME` 修改默认注册表与模型根目录（`~/.faster-drama3`）。
 
 第二条命令可使用第一条生成的 WAV 测试克隆，也可替换为有使用权的单声道 44.1 kHz PCM16 WAV 和准确转写。
 
@@ -44,15 +42,41 @@ fd3 generate -m drama-3 -t "The last train leaves at seven." --auto --compact-to
 fd3 generate -m drama-3 -t "I saved you a seat." --ref-wav first.wav --ref-text "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o clone.wav
 ```
 
-在 Python 中复用一个模型实例，每次保存请使用新的文件名。
+## 双路共享权重
+
+一份显存预算下，两句台词可以并行生成。两个会话共享模型权重，各自维护生成历史和采样状态，进度互不依赖。
+
+```text
+             Drama-3 共享权重
+              /           \
+   会话 A                   会话 B
+   英文台词 + 种子 17        中文台词 + 种子 901
+   train.wav               hurry.wav
+```
+
+注册好 `drama-3` 后，在没有这两个同名文件的目录里运行。先提交两条请求，再等待结果。
 
 ```python
+from concurrent.futures import ThreadPoolExecutor
 from faster_drama3 import cuda_pool
 
-with cuda_pool("drama-3", positions=512, vram_mib=4096, compact_tower=True) as pool:
-    result = pool.save("Take your time.", "sdk.wav", seed=17)
-    print(result.name)
+with cuda_pool("drama-3", positions=512, sessions=2,
+               vram_mib=4096, compact_tower=True) as pool:
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        a = workers.submit(pool.save, "The last train leaves at seven.", "train.wav", seed=17)
+        b = workers.submit(pool.save, "我们还有五分钟，快走吧！", "hurry.wav", seed=901)
+        print(a.result().name, b.result().name)
 ```
+
+示例两路均使用默认音色。要分别指定角色，先用 `pool.register_voice(name, wav_bytes, transcript)` 注册各自的参考录音和转写，再在两次提交时分别传入对应的 `voice=name`。
+
+## 启动服务与离线安装
+
+```sh
+fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
+```
+
+`plan` 按 SDK 和服务示例的 512 个位置测试显存分配。CLI 根据提示词、参考和帧上限自动调整上下文，实际位置数与专家槽数请看 `cuda_auto`。下载超时可给 pip 增加 `--retries 8 --timeout 120`。离线部署时，在相同平台用 `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` 备齐依赖，再用 `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"` 安装。
 
 退出 Python 会话再启动服务。在另一个终端检查 `http://127.0.0.1:8000/health`，按[接入已有应用](#接入已有应用)请求 WAV。
 
@@ -64,20 +88,27 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。以下为早期版本的通用基座实测，未开启 SSD 模式。
 
-| RTX 显卡 · 系统 | 配置 | 整句 | 稳态 | 首包中位数 | 新增显存 |
-|---|---|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | 168 ms | 3,938 MiB |
-| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | 163 ms | 5,973 MiB |
-| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | 181 ms | 3,970 MiB |
-| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | 165 ms | 5,996 MiB |
-| 4090 · Linux | 专家全驻留 | 7.55× | 8.09× | 33 ms | 20,797 MiB |
+| RTX 显卡 · 系统 | 配置 | 单路整句 | 单路稳态 | 双路总吞吐 | 单路首包¹ | 单路显存² |
+|---|---|---:|---:|---:|---:|---:|
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | — | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
+| 4090 · Linux | 专家全驻留 | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
-**1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。
+**1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。横线表示该配置没有双路实测数据。
 
 [执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
 
+**双路总吞吐**按两段音频的总时长除以从第一条请求开始到最后一条完成的耗时计算。两路只加载一份权重，每个会话仍需要独立的工作内存。
+
+| RTX 显卡 · 系统 | 请求对数 | 双路总吞吐 | 首包中位数 | 新增显存 |
+|---|---:|---:|---:|---:|
+| 4060 Laptop · WSL2 | 6 | 2.13× | 296 ms | 3,966 MiB |
+| 4090 · Linux | 6 | 10.35× | 57 ms | 21,004 MiB |
+
 <details>
-<summary>参考复用、长文、双路和测试条件</summary>
+<summary>参考复用、长文和测试条件</summary>
 
 参考换句测 3 次，复用已编码的参考和已缓存的前缀。长文为单次连续生成 140 字，输出 34 秒。两组在笔记本上使用 4 GiB 方案，4090 使用专家全驻留。
 
@@ -89,13 +120,6 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 | 4060 Laptop · Windows | 长文 | 1.77× | 1.93× | 1,656 ms | 3,973 MiB |
 | 4060 Laptop · WSL2 | 长文 | 1.92× | 2.00× | 722 ms | 3,987 MiB |
 | 4090 · Linux | 长文 | 6.46× | 6.77× | 250 ms | 20,891 MiB |
-
-双路共用同一模型。总吞吐按两路音频时长之和除以每对请求的实际耗时计算。
-
-| RTX 显卡 · 系统 | 请求对数 | 双路总吞吐 | 新增显存 |
-|---|---:|---:|---:|
-| 4060 Laptop · WSL2 | 6 | 2.13× | 3,966 MiB |
-| 4090 · Linux | 6 | 10.35× | 21,004 MiB |
 
 测试使用 Q4_K 专家权重和紧凑 Tower。短句为无参考单路生成，预热后将两句中文和一句英文重复三轮。种子依次为 17、901、17，温度 0.7，top-k 30，top-p 0.7。计时不含加载模型与文件写入。
 

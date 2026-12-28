@@ -2,40 +2,38 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Generate speech locally with Fish Audio Drama-3. Turn one line into a WAV, narrate a script with several voices, or point an existing TTS client at a local server.
+**Real-time Fish Audio Drama-3 on a laptop. Two streams on one model.**
+
+Keep all **256 experts per layer** available on a 4 GiB VRAM budget. On an RTX 4060 Laptop, faster-drama3 streams speech at **2.06× real time**. On an RTX 4090, two concurrent requests reach **10.35× combined throughput**.
+
+- **Fit your GPU.** Keep hot experts on the GPU and run the rest on the CPU without pruning.
+- **Generate two takes at once.** Share weights across sessions, with separate text, voices and seeds.
+- **Reuse a voice.** Encode a reference once and reuse its cached prefix across lines.
+- **Plug into your workflow.** Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app). No PyTorch or CUDA Toolkit required.
 
 Built with Fish Audio.
 
-The native engine runs the full model with 256 available experts per layer. It keeps frequently used experts on the GPU and runs the rest on the CPU. You can choose a GPU memory budget without pruning the model. The CLI, Python SDK and HTTP server share the same C++ runtime.
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
-[Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+## Quick start
 
-## Install a preview build
-
-Install the RC3 preview from PyPI or download the Windows ZIP from GitHub Releases.
+```sh
+pip install faster-drama3
+```
 
 Use an x86-64 machine with AVX2, a compatible NVIDIA driver and a fresh Python 3.12 environment. Windows uses CUDA 13 and Linux uses CUDA 12 with glibc 2.38 or newer. Linux GPU testing covers the RTX 4060 Laptop under WSL. For WSL, prefer a Linux filesystem for model weights. Allow several minutes on first load across a Windows mount.
 
-Run the following in your activated environment. Omit `[server]` if you only need the SDK and CLI. Pip downloads NVIDIA runtime dependencies separately. No CUDA Toolkit or PyTorch is required.
-
-```sh
-python -m pip install "faster-drama3[server]==0.1.0rc3"
-fd3 doctor --json
-```
+For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
 For the **Windows RC3 ZIP** instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
 
-Choose **one** model source. To use your existing single-file GGUF, replace `model.gguf` with its path. Registration stores the path, so keep the file in place.
+Choose **one** way to register the model as `drama-3`:
 
-```sh
-fd3 model import "model.gguf"
-fd3 model list --json
-fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
-```
+- **Download** — Accept the license on [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF), set `HF_TOKEN` with read access and run `fd3 model pull`. Run it again to resume.
+- **Existing GGUF** — Run `fd3 model import "model.gguf"` with your file path. Keep the original file in place.
+- **Official FP8 checkpoint** — Run `fd3 model import "official-folder" --resume` with the index, shards, config, tokenizer and codec.pth in that folder. Repeat the same command to resume.
 
-Use `plan` to test allocation for the 512-position SDK and service examples below. The CLI sizes its context from the prompt, references and frame limit. Check its `cuda_auto` line for the actual position and slot counts. To troubleshoot a failed download, rerun pip with `--retries 8 --timeout 120`. For offline deployment, prepare a wheelhouse on the same platform with `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` and install with `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"`.
-
-Alternatively run `fd3 model import "official-folder" --resume` for an official FP8 checkpoint with its index, shards, config, tokenizer and codec.pth. Use the same command from the first run through recovery. It checksums every input and resumes at a validated tensor boundary. Use a fresh destination with `-o` for old partial files. For the base GGUF (Built with Fish Audio), run `fd3 model info`, accept the license on the model page and set `HF_TOKEN` with read access before running `fd3 model pull`. Local imports require no Hub login. Downloads and conversions default to `~/.faster-drama3/models`. Set `FD3_HOME` to change the registry and model root.
+Local imports require no Hub login. Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
 
 Generate speech, then clone a voice using a mono 44.1 kHz PCM16 WAV you may use. Substitute its actual transcript. The first command also makes a synthetic reference you can use for this check.
 
@@ -44,15 +42,41 @@ fd3 generate -m drama-3 -t "The last train leaves at seven." --auto --compact-to
 fd3 generate -m drama-3 -t "I saved you a seat." --ref-wav first.wav --ref-text "The last train leaves at seven." --auto --compact-tower --vram-mib 4096 --seed 17 -o clone.wav
 ```
 
-Reuse a single model in Python. Use a new output path per take.
+## Two streams, one model
+
+Generate two lines in parallel with one GPU memory budget. The sessions share model weights. Each keeps its own generation history and sampling state, so the two lines can progress independently.
+
+```text
+             Drama-3 weights
+              /           \
+   Session A               Session B
+   text + seed 17          text + seed 901
+   train.wav               hurry.wav
+```
+
+After registering `drama-3`, run this in a folder where both output names are unused. Submit both requests before waiting for either result.
 
 ```python
+from concurrent.futures import ThreadPoolExecutor
 from faster_drama3 import cuda_pool
 
-with cuda_pool("drama-3", positions=512, vram_mib=4096, compact_tower=True) as pool:
-    result = pool.save("Take your time.", "sdk.wav", seed=17)
-    print(result.name)
+with cuda_pool("drama-3", positions=512, sessions=2,
+               vram_mib=4096, compact_tower=True) as pool:
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        a = workers.submit(pool.save, "The last train leaves at seven.", "train.wav", seed=17)
+        b = workers.submit(pool.save, "我们还有五分钟，快走吧！", "hurry.wav", seed=901)
+        print(a.result().name, b.result().name)
 ```
+
+Both lines use the default voice. To use different voices, register each with `pool.register_voice(name, wav_bytes, transcript)` before submitting the jobs, then pass the matching `voice=name` to each `pool.save` call.
+
+## Service and offline setup
+
+```sh
+fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
+```
+
+Use `plan` to test allocation for the 512-position SDK and service examples. The CLI sizes its context from the prompt, references and frame limit. Check its `cuda_auto` line for the actual position and slot counts. To troubleshoot a failed download, rerun pip with `--retries 8 --timeout 120`. For offline deployment, prepare a wheelhouse on the same platform with `python -m pip download "faster-drama3[server]==0.1.0rc3" -d wheelhouse` and install with `python -m pip install --no-index --find-links wheelhouse "faster-drama3[server]==0.1.0rc3"`.
 
 Close the Python session before starting the service. Check `http://127.0.0.1:8000/health` in another terminal. See [Connect an app](#connect-an-app) to request a WAV.
 
@@ -64,20 +88,27 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. These base-model measurements come from an earlier build with SSD mode off.
 
-| RTX GPU · OS | Configuration | Whole request | Steady stream | Median first PCM | Extra VRAM |
-|---|---|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | 168 ms | 3,938 MiB |
-| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | 163 ms | 5,973 MiB |
-| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | 181 ms | 3,970 MiB |
-| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | 165 ms | 5,996 MiB |
-| 4090 · Linux | GPU resident | 7.55× | 8.09× | 33 ms | 20,797 MiB |
+| RTX GPU · OS | Configuration | Single · whole | Single · steady | Two · combined | Single · first PCM¹ | Single · VRAM² |
+|---|---|---:|---:|---:|---:|---:|
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | — | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
+| 4090 · Linux | GPU resident | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
-**1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage.
+**1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
 
 [How it works](docs/performance.md) · [Benchmark details](docs/benchmark.md) · [Runtime settings](docs/runtime.md) · [Streaming from C](docs/streaming.md)
 
+**Two streams** share one set of weights. For each pair, divide the sum of both audio durations by the time from the first request starting to the last one finishing. This measures throughput across two jobs. Each session still needs its own working memory.
+
+| RTX GPU · OS | Pairs | Combined throughput | Median first PCM | Extra VRAM |
+|---|---:|---:|---:|---:|
+| 4060 Laptop · WSL2 | 6 | 2.13× | 296 ms | 3,966 MiB |
+| 4090 · Linux | 6 | 10.35× | 57 ms | 21,004 MiB |
+
 <details>
-<summary>Reference reuse, long text, two streams and test setup</summary>
+<summary>Reference reuse, long text and test setup</summary>
 
 Three requests reused the same encoded reference and cached prefix. The long-text run generated 34 seconds of continuous audio from a single 140-character passage. Both used a 4 GiB plan on the laptop and full GPU residency on the 4090.
 
@@ -89,13 +120,6 @@ Three requests reused the same encoded reference and cached prefix. The long-tex
 | 4060 Laptop · Windows | Long text | 1.77× | 1.93× | 1,656 ms | 3,973 MiB |
 | 4060 Laptop · WSL2 | Long text | 1.92× | 2.00× | 722 ms | 3,987 MiB |
 | 4090 · Linux | Long text | 6.46× | 6.77× | 250 ms | 20,891 MiB |
-
-Two sessions shared one model. Combined throughput counts both streams over the elapsed time of each pair.
-
-| RTX GPU · OS | Pairs | Combined throughput | Extra VRAM |
-|---|---:|---:|---:|
-| 4060 Laptop · WSL2 | 6 | 2.13× | 3,966 MiB |
-| 4090 · Linux | 6 | 10.35× | 21,004 MiB |
 
 The tests used Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
 
