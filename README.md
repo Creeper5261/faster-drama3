@@ -13,7 +13,7 @@ Keep all **256 experts per layer** on a **4 GiB VRAM budget** with CPU offload. 
 
 Built with Fish Audio.
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Windows preview](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -25,7 +25,7 @@ We recommend Python 3.12 in a virtual environment. Use an NVIDIA driver compatib
 
 For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
-For the **Windows RC3 ZIP** instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
+For the [**Windows RC4 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0-rc.4/faster-drama3-0.1.0rc4-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
 
 Choose **one** way to register the model as `drama-3`:
 
@@ -92,7 +92,7 @@ For two simultaneous requests on a laptop, start one server and point both clien
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
 ```
 
-**Source preview** · On a GPU that fits all experts, try grouping ready decode steps across busy sessions. Leave `FD3_DECODE_BATCH` unset on hybrid CPU/GPU setups.
+**RC4 · GPU batching** · On a GPU that fits all experts, try grouping ready decode steps across busy sessions. Leave `FD3_DECODE_BATCH` unset on hybrid CPU/GPU setups.
 
 ```sh
 FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
@@ -256,7 +256,7 @@ For the CPU reference build, omit both CUDA options and the GPU flags at generat
 
 ### Optional low-memory mode
 
-Windows RC3 includes an optional single-session SSD expert cache. It is off by default.
+Windows RC4 includes an optional single-session SSD expert cache. It is off by default.
 
 When building Windows CUDA from source, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
 

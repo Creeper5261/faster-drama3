@@ -13,7 +13,7 @@
 
 Built with Fish Audio.
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [Windows 预览版](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -25,7 +25,7 @@ pip install faster-drama3
 
 需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
-使用 **Windows RC3 ZIP** 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
+使用 [**Windows RC4 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0-rc.4/faster-drama3-0.1.0rc4-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
 
 任选一种方式将模型注册为 `drama-3`。
 
@@ -92,7 +92,7 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
 ```
 
-**源码预览** · 显存能容纳全部专家时，可以让多个会话合并执行已就绪的解码步骤。CPU 和 GPU 混合推理时，请保持 `FD3_DECODE_BATCH` 未设置。
+**RC4 · GPU 组批** · 显存能容纳全部专家时，可以让多个会话合并执行已就绪的解码步骤。CPU 和 GPU 混合推理时，请保持 `FD3_DECODE_BATCH` 未设置。
 
 ```sh
 FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
@@ -256,7 +256,7 @@ ctest --test-dir build --output-on-failure
 
 ### 可选低内存模式
 
-Windows RC3 已包含单会话 SSD 专家缓存，默认关闭。
+Windows RC4 已包含单会话 SSD 专家缓存，默认关闭。
 
 自行编译 Windows CUDA 版时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
 
