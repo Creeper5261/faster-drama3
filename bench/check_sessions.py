@@ -24,7 +24,19 @@ def audit(paths, buffer_ms):
             traces.extend((row, path / f"check-{i}.trace") for i, row in enumerate(rows))
         for row, trace in traces:
             lines = trace.read_text(encoding="utf-8").splitlines()
-            frames = [line.split()[2:12] for line in lines if line.startswith("frame ")]
+            if data.get("check_codes") and (
+                    data["placement"]["slots"] != 256 or
+                    any(line.startswith("timing phase=decode ") for line in lines)):
+                raise ValueError(f"Trace bypasses the resident path, check FD3_BATCH_BENCH: {trace}")
+            frames = []
+            for line in lines:
+                if line.startswith("frame "):
+                    fields = line.split()
+                    if len(fields) != 13 or int(fields[1]) != len(frames):
+                        raise ValueError(f"Malformed frame: {trace}")
+                    frames.append(tuple(map(int, fields[2:12])))
+            if not lines or lines[-1] != "finish eos":
+                raise ValueError(f"Missing EOS in {trace}")
             key = row["case"]
             if (not frames or any(len(frame) != 10 for frame in frames)
                     or len(frames) * 2048 != round(row["seconds"] * 44100)
