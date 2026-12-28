@@ -166,6 +166,20 @@ class Admission(unittest.TestCase):
             urgent = head._replace(deadline=now+.3)
             self.assertEqual(pool._next([urgent, peer._replace(deadline=now+.4)]), urgent)
 
+    def test_cancelled_client_leaves_no_priority_debt(self):
+        pool = Pool([Source()], 1)
+        self.addCleanup(pool.close)
+        with pool.reserve(client_id="owner"):
+            with self.assertRaises(ConnectionAbortedError):
+                with pool.reserve(5, cancelled=lambda: bool(pool._waiting), client_id="peer"):
+                    self.fail()
+            self.assertFalse(pool._waiting)
+            self.assertEqual(pool._clients, {"owner": 1})
+        with self.assertRaises(RuntimeError), pool.reserve(client_id="peer"):
+            raise RuntimeError("sink failed")
+        self.assertFalse(pool._clients)
+        self.assertEqual(pool.state()["active"], 0)
+
     def test_client_header(self):
         pool = Pool([Source()], 1)
         self.addCleanup(pool.close)

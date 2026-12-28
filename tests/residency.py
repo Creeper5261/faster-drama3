@@ -75,8 +75,9 @@ class Residency(unittest.TestCase):
 
         pool = self.managed(create=create)
         self.assertTrue(pool.suspend())
-        with self.assertRaises(RuntimeError), pool.reserve():
+        with self.assertRaises(RuntimeError), pool.reserve(client_id="failed"):
             self.fail()
+        self.assertFalse(pool._clients)
         self.assertEqual(pool.state()["active"], 0)
         self.assertEqual(pool.state()["residency"]["phase"], "suspended")
         with pool.reserve() as lane:
