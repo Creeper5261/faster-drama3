@@ -25,6 +25,23 @@ def codes(path):
     return result
 
 
+def client_metrics(rows):
+    """Keep rejected and late clients visible even when aggregate throughput rises."""
+    clients = {}
+    for row in rows:
+        user = clients.setdefault(row["user"], dict(offered=0, rejected=0, first=[]))
+        user["offered"] += 1
+        if row.get("busy"):
+            user["rejected"] += 1
+        else:
+            user["first"].append((row["packets"][0][0]-row["due"])*1000)
+    for user in clients.values():
+        samples = user.pop("first")
+        user.update(mean_ms=round(sum(samples)/len(samples), 1) if samples else None,
+                    worst_ms=round(max(samples), 1) if samples else None)
+    return clients
+
+
 def audit(gold, file):
     data = json.loads(file.read_text())
     rows = data["rows"]
@@ -93,7 +110,8 @@ def audit(gold, file):
                 audio_s=round(sum(r.get("seconds", 0) for r in rows), 3),
                 first_max_ms=round(max(first), 1), within_300ms=sum(x<=300 for x in first),
                 nonqueue95=p95(admitted_ms), reject95=p95(rejection_ms) if rejected else None,
-                slowest=round(min(rates), 2), gaps=gaps, hits=hits, rejected=rejected)
+                slowest=round(min(rates), 2), gaps=gaps, hits=hits, rejected=rejected,
+                clients=client_metrics(rows) if "user" in rows[0] else {})
 
 
 if __name__ == "__main__":
