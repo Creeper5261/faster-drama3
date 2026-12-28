@@ -23,7 +23,7 @@ class Downloads(unittest.TestCase):
         self.data = b"GGUF" + bytes(range(100))
         digest = sha256(self.data).hexdigest()
         self.part = self.dest.with_name(self.dest.name + "." + digest[:12] + ".part")
-        settings = patch.multiple(models, DIGEST=digest, SIZE=len(self.data), CHUNK=16, BASE_PIN=None)
+        settings = patch.multiple(models, DIGEST=digest, SIZE=len(self.data), CHUNK=16, TERMS={})
         settings.start()
         self.addCleanup(settings.stop)
         mock = patch.object(models, "build_opener")
@@ -91,7 +91,7 @@ class Downloads(unittest.TestCase):
         for reply in replies:
             reply.status, reply.headers = 200, {}
         self.open.side_effect = replies
-        with patch.multiple(models, BASE_PIN=True, TERMS=terms), patch.dict(os.environ, HF_TOKEN="test"):
+        with patch.multiple(models, TERMS=terms), patch.dict(os.environ, HF_TOKEN="test"):
             models.fetch(self.dest)
             for name, content in docs.items():
                 self.assertEqual((self.dest.parent / "demo.gguf.license" / name).read_bytes(), content)
@@ -104,7 +104,7 @@ class Downloads(unittest.TestCase):
             self.assertEqual(self.dest.read_bytes(), self.data)
 
     def test_hub_auth_scope(self):
-        with patch.object(models, "BASE_PIN", True), patch.dict(
+        with patch.dict(
                 os.environ, HF_TOKEN="", HF_HUB_DISABLE_IMPLICIT_TOKEN="1"):
             self.assertIsNone(models._hub_token())
             os.environ["HF_TOKEN"] = "test"
@@ -114,7 +114,7 @@ class Downloads(unittest.TestCase):
             self.assertTrue(self.open.call_args.args[0].has_header("Authorization"))
 
     def test_terms_fail_closed(self):
-        with patch.object(models, "BASE_PIN", True):
+        with patch.object(models, "TERMS", {"LICENSE": "invalid"}):
             with self.assertRaisesRegex(ValueError, "official"):
                 models.fetch(self.dest, mirror=True)
             self.open.assert_not_called()

@@ -18,18 +18,11 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _bundle
 
-# Switch only after the Hub commit and access policy have been verified.
-BASE_PIN = None  # (repository, immutable revision)
-REPO = "Jmica/Drama-3-GGUF"
-REVISION = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
-FILE = "drama-3-backbone-8bit-experts-Q4_K_S.gguf"
-SIZE = 24603394560
-DIGEST = "4ffc1028e0133497a551c5661a6b709639c4ac0da38b8d421ee51f52ab4b0574"
-if BASE_PIN:
-    REPO, REVISION = BASE_PIN
-    FILE = "drama3-Q4_K.gguf"
-    SIZE = 24615863136
-    DIGEST = "10834600dded71f04ed6f2c48eaa4c62cf529e06469c7a4b72428c02c46dfc5a"
+REPO = "dat218/faster-drama3-GGUF"
+REVISION = "0f31f7a20aa51bfa7c1fc16432972ef7998f8bb6"
+FILE = "drama3-Q4_K.gguf"
+SIZE = 24615863136
+DIGEST = "10834600dded71f04ed6f2c48eaa4c62cf529e06469c7a4b72428c02c46dfc5a"
 CARD = f"https://huggingface.co/{REPO}"
 TERMS = {
     "LICENSE": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
@@ -69,7 +62,7 @@ def _hub_token():
 
 def _open(url, **headers):
     request = Request(url, headers={"Accept-Encoding": "identity", **headers})
-    if BASE_PIN and url.startswith("https://huggingface.co/"):
+    if url.startswith("https://huggingface.co/"):
         token = _hub_token()
         if token:
             # Signed CDN redirects must never receive the user's Hub credentials.
@@ -78,7 +71,7 @@ def _open(url, **headers):
         return build_opener(_HTTPS).open(request, timeout=60)
     except HTTPError as exc:
         exc.close()
-        if exc.code in (401, 403) and BASE_PIN:
+        if exc.code in (401, 403):
             raise ValueError(f"Review and accept access terms at {CARD}, then set HF_TOKEN for downloads") from None
         raise
 
@@ -166,10 +159,9 @@ def fetch(path, *, mirror=False):
                     return "verified existing"
         raise FileExistsError("Different destination already exists. Use another name")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if BASE_PIN:
-        if mirror:
-            raise ValueError("Use the official Hub endpoint for the licensed base model")
-        _terms(path)
+    if mirror:
+        raise ValueError("Use the official Hub endpoint for the licensed base model")
+    _terms(path)
     partial = path.with_name(path.name + "." + DIGEST[:12] + ".part")
     if partial.is_symlink() or (partial.exists() and not partial.is_file()):
         raise ValueError("Invalid partial download path")
@@ -179,8 +171,7 @@ def fetch(path, *, mirror=False):
         identity = os.fstat(file.fileno())
         if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
             raise ValueError("Expected a private regular partial file")
-        source = CARD.replace("huggingface.co", "hf-mirror.com") if mirror else CARD
-        _download(file, f"{source}/resolve/{REVISION}/{FILE}", path.parent)
+        _download(file, f"{CARD}/resolve/{REVISION}/{FILE}", path.parent)
         file.flush()
         os.fsync(file.fileno())
         if file.tell() != SIZE or _digest(file) != DIGEST:
@@ -341,7 +332,7 @@ def check(path, library=None, verify=False):
         if file.read(4) != b"GGUF":
             raise ValueError("Expected GGUF weights. Check for an HTML error page or Git LFS pointer")
         if verify and (path.stat().st_size != SIZE or _digest(file) != DIGEST):
-            raise ValueError("Does not match the pinned community GGUF. Omit --verify for custom weights")
+            raise ValueError("Does not match the pinned base GGUF. Omit --verify for custom weights")
     # Let the native model loader validate the complete tensor inventory and tokenizer.
     with Session(path, library=library) as session:
         rows = session.prompt_rows("Hello.")
@@ -365,7 +356,7 @@ def configure(commands):
     verify.add_argument("--verify", action="store_true", help="Also require the pinned SHA-256")
     download = sub.add_parser("fetch", help="Download the pinned GGUF. Repeat to resume")
     download.add_argument("path", type=Path, help="Destination GGUF file")
-    download.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
+    download.add_argument("--mirror", action="store_true", help="Unavailable for gated downloads")
     listing = sub.add_parser("list", help="Show local model names and paths")
     listing.add_argument("--json", action="store_true")
     remove = sub.add_parser("remove", help="Forget a name without deleting weights")
@@ -376,10 +367,10 @@ def configure(commands):
     register.add_argument("--library")
     register.add_argument("--resume", action="store_true", help="Enable checkpoints from the first conversion. Repeat to resume")
     register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: FD3_HOME/models/NAME.gguf)")
-    pull = sub.add_parser("pull", help="Download, verify and register the pinned community GGUF")
+    pull = sub.add_parser("pull", help="Download, verify and register the pinned base GGUF")
     pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
     pull.add_argument("-o", "--output", type=Path, help="Override registered, local and Hugging Face cache lookup")
-    pull.add_argument("--mirror", action="store_true", help="Use hf-mirror.com instead of Hugging Face")
+    pull.add_argument("--mirror", action="store_true", help="Unavailable for gated downloads")
     model.set_defaults(handler=run)
 
 
@@ -423,6 +414,7 @@ def run(args):
     if args.action == "check":
         return check(args.path, args.library, args.verify)
     print(f"{REPO} GGUF (256 routed experts per layer). See {CARD}\n"
+          f"Built with Fish Audio. Accept the terms on the model page and set HF_TOKEN for downloads.\n"
           f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
           f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
     if args.action == "pull":
