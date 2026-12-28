@@ -158,14 +158,15 @@ Model::Model(const std::filesystem::path& path, bool preload) {
     std::vector<std::string> names, files;
     std::vector<uint64_t> offsets, dimensions;
     std::vector<uint32_t> ranks;
-    bool native = false, version = false;
+    bool legacy = false, native = false, version = false;
     View data;
     std::set<std::string> keys;
     bool drama = false;
     for (size_t i = 0; i < k; ++i) {
         auto key = r.str();
         require(keys.insert(key).second, "duplicate metadata");
-        bool used = key == "general.architecture" || key == "general.alignment" ||
+        bool used = key == "drama3.version" || key == "drama3.tensor_names" ||
+            key == "drama3.tokenizer" || key == "general.architecture" || key == "general.alignment" ||
             key == "audiocpp.model_spec.family" || key == "audiocpp.model_spec.version" ||
             key == "audiocpp.tensor_names" || key == "audiocpp.tensor_ranks" ||
             key == "audiocpp.tensor_shapes" || key.starts_with("audiocpp.embedded_files.");
@@ -173,7 +174,10 @@ Model::Model(const std::filesystem::path& path, bool preload) {
         auto t = r.read<uint32_t>();
         if (t == 8) {
             auto value = r.str();
-            if (key == "general.architecture") native = value == "audiocpp";
+            if (key == "general.architecture") {
+                legacy = value == "audiocpp";
+                native = value == "drama3";
+            }
             if (key == "audiocpp.model_spec.family") drama = value == "fish_drama3";
         } else if (t == 9) {
             auto el = r.read<uint32_t>();
@@ -183,7 +187,7 @@ Model::Model(const std::filesystem::path& path, bool preload) {
                 require(count <= 65536, "string array");
                 for (size_t j = 0; j < count; ++j) {
                     auto v = r.str();
-                    if (key == "audiocpp.tensor_names") names.push_back(v);
+                    if (key == "audiocpp.tensor_names" || key == "drama3.tensor_names") names.push_back(v);
                     if (key == "audiocpp.embedded_files.names") files.push_back(v);
                 }
             } else if (key == "audiocpp.tensor_ranks") {
@@ -198,7 +202,10 @@ Model::Model(const std::filesystem::path& path, bool preload) {
             } else {
                 auto bytes = r.take(count * r.width(el));
                 if (key == "audiocpp.embedded_files.data" && el == 0) data = bytes;
+                if (key == "drama3.tokenizer" && el == 0) tokenizer_ = bytes;
             }
+        } else if (key == "drama3.version") {
+            require(t == 4 && r.read<uint32_t>() == 1, "expected drama3.version=1");
         } else if (key == "audiocpp.model_spec.version") {
             version = t == 4 && r.read<uint32_t>() == 1;
             require(version, "expected audiocpp.model_spec.version=1");
@@ -206,25 +213,32 @@ Model::Model(const std::filesystem::path& path, bool preload) {
             require(t == 4 && r.read<uint32_t>() == 32, "alignment");
         } else r.take(r.width(t));
     }
-    require(native, "expected general.architecture=audiocpp");
-    require(drama, "expected audiocpp.model_spec.family=fish_drama3");
-    require(version, "expected audiocpp.model_spec.version=1");
-    require(names.size() == n, "expected one audiocpp.tensor_names entry per tensor");
-    require(std::set<std::string>(files.begin(), files.end()).size() == files.size(), "duplicate embedded file");
-    require(offsets.size() == files.size()+1 && offsets.front() == 0 && offsets.back() == data.size() &&
-            std::is_sorted(offsets.begin(), offsets.end()), "embedded file layout");
-    for (size_t i = 0; i < files.size(); ++i)
-        if (files[i] == "tokenizer.json")
-            tokenizer_ = data.subspan(offsets[i], offsets[i+1]-offsets[i]);
-    require(!tokenizer_.empty(), "missing tokenizer.json in audiocpp.embedded_files");
+    require(legacy || native, "expected general.architecture=audiocpp or drama3");
+    for (const auto& key : keys)
+        require(!key.starts_with(legacy ? "drama3." : "audiocpp."), "mixed architecture metadata");
+    require(names.size() == n, "expected one logical name per tensor");
+    if (native) {
+        require(keys.contains("drama3.version"), "missing drama3.version");
+        require(!tokenizer_.empty(), "missing drama3.tokenizer");
+    } else {
+        require(drama, "expected audiocpp.model_spec.family=fish_drama3");
+        require(version, "expected audiocpp.model_spec.version=1");
+        require(std::set<std::string>(files.begin(), files.end()).size() == files.size(), "duplicate embedded file");
+        require(offsets.size() == files.size()+1 && offsets.front() == 0 && offsets.back() == data.size() &&
+                std::is_sorted(offsets.begin(), offsets.end()), "embedded file layout");
+        for (size_t i = 0; i < files.size(); ++i)
+            if (files[i] == "tokenizer.json")
+                tokenizer_ = data.subspan(offsets[i], offsets[i+1]-offsets[i]);
+        require(!tokenizer_.empty(), "missing tokenizer.json in audiocpp.embedded_files");
+    }
     std::set<std::string> physical;
     std::map<size_t, Tensor*> ranges;
     size_t axis = 0;
-    require(ranks.size() == n, "missing rank metadata");
+    require(native || ranks.size() == n, "missing rank metadata");
     for (size_t i = 0; i < n; ++i) {
         auto name = r.str();
         require(physical.insert(name).second, "duplicate descriptor");
-        require(name == names[i] || name == "_audiocpp." + std::to_string(i), "invalid alias");
+        require(name == names[i] || name == (native ? "_fd3." : "_audiocpp.") + std::to_string(i), "invalid alias");
         auto rank = r.read<uint32_t>();
         require(rank && rank <= 4, "tensor rank");
         Tensor x{};
@@ -236,14 +250,16 @@ Model::Model(const std::filesystem::path& path, bool preload) {
             x.shape[--rank] = dim;
             count *= dim;
         }
-        // GGUF elides leading singleton axes (e.g. the shared expert gate).
-        size_t logical = ranks[i];
-        require(logical >= x.shape.size() && logical <= 4 && axis+logical <= dimensions.size(),
-                "invalid logical rank");
-        for (size_t j = 0; j < logical; ++j) {
-            size_t leading = logical - x.shape.size();
-            require(dimensions[axis++] == (j < leading ? 1 : x.shape[j-leading]),
-                    "logical shape conflict: " + names[i]);
+        if (legacy) {
+            // GGUF elides leading singleton axes (e.g. the shared expert gate).
+            size_t logical = ranks[i];
+            require(logical >= x.shape.size() && logical <= 4 && axis+logical <= dimensions.size(),
+                    "invalid logical rank");
+            for (size_t j = 0; j < logical; ++j) {
+                size_t leading = logical - x.shape.size();
+                require(dimensions[axis++] == (j < leading ? 1 : x.shape[j-leading]),
+                        "logical shape conflict: " + names[i]);
+            }
         }
         require(count <= SIZE_MAX / 4, "tensor overflow");
         x.type = r.read<uint32_t>();
@@ -305,6 +321,11 @@ const Tensor& Model::operator[](const std::string& key) const {
     if (it == tensors_.end()) throw std::runtime_error("missing tensor: "+key);
     return it->second;
 }
+const char* Model::architecture() const {
+    return std::find(fields_.begin(), fields_.end(), "used drama3.version") != fields_.end()
+        ? "drama3" : "audiocpp";
+}
+
 bool Model::has(const std::string& key) const {
     return tensors_.contains(key) || tensors_.contains("model_weights/"+key) ||
            tensors_.contains("codec_weights/"+key);

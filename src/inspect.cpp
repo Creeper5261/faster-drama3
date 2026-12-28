@@ -33,7 +33,7 @@ int main(int argc, char** argv) try {
             for (auto proj : {"gate_proj.weight", "up_proj.weight", "down_proj.weight"})
                 q4 += model[prefix + proj].type == 12;
         }
-        std::cout << "gguf=3 architecture=audiocpp family=fish_drama3 spec=1 layers=40"
+        std::cout << "gguf=3 architecture=" << model.architecture() << " family=fish_drama3 spec=1 layers=40"
                   << " experts_per_layer=256 q4_k_expert_tensors=" << q4 << "/120"
                   << " tokenizer_bytes=" << model.tokenizer().size() << '\n';
     }

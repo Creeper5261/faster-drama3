@@ -53,7 +53,19 @@ if missing.returncode != 1 or missing.stdout or b"usage:" not in missing.stderr:
 
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "输入 model.gguf"
+    # Native directories use physical shapes directly and one tokenizer blob.
+    native = (b"GGUF" + u(3) + q(1) + q(4)
+              + s("general.architecture") + u(8) + s("drama3")
+              + s("drama3.version") + u(4) + u(1)
+              + s("drama3.tokenizer") + u(9) + u(0) + q(2) + b"{}"
+              + s("drama3.tensor_names") + u(9) + u(8) + q(1) + s("example")
+              + s("_fd3.0") + u(1) + q(4) + u(1) + q(0))
+    native += bytes((-len(native)) % 32 + 8)
     for data, message in [
+        (native, b"missing tensor"),
+        (native.replace(b"drama3.version", b"drama3.missing"), b"missing drama3.version"),
+        (native.replace(b"drama3.tokenizer", b"drama3.no_tokens"), b"missing drama3.tokenizer"),
+        (native.replace(b"_fd3.0", b"_fd3.1"), b"invalid alias"),
         (b"", b"truncated header"),
         (b"not a GGUF model" * 2, b"invalid magic"),
         (fixture().replace(b"GGUF" + u(3), b"GGUF" + u(2)), b"expected GGUF v3"),
