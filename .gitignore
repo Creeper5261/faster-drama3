@@ -31,3 +31,4 @@ __pycache__/
 /checkpoints/
 /.cache/
 /tokenizer/target/
+/tools/target/
