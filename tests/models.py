@@ -184,6 +184,13 @@ class Registry(unittest.TestCase):
                 models.pull()
             download.assert_not_called()
 
+    def test_diagnose_missing_abi(self):
+        import json
+        with patch("faster_drama3._native.load", side_effect=OSError("missing")), \
+                patch.object(models, "_tool", return_value="tool"), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["doctor", "--json"]), 1)
+            self.assertEqual(json.loads(out.getvalue())["errors"], {"abi": "missing"})
+
     def test_pull_and_generate(self):
         with patch.multiple(models, SIZE=8, DIGEST=sha256(b"GGUFdemo").hexdigest()):
             self.cli("model", "pull", "drama-3", "-o", self.source)
