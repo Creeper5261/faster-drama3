@@ -40,6 +40,7 @@ def audit(gold, file):
             raise ValueError(f"Inconsistent clock: {file}")
     first, connect, wait, rates, dispatch, completion = [], [], [], [], [], []
     gaps = frames = rejected = 0
+    rejection_ms, admitted_ms = [], []
     for row in rows:
         scheduled = row.get("due", row["start"])
         timeline = [scheduled, row["start"], row["connected"]]
@@ -49,6 +50,7 @@ def audit(gold, file):
             raise ValueError(f"Invalid request timing at {file}")
         if row.get("busy"):
             rejected += 1
+            rejection_ms.append((row["end"]-scheduled)*1000)
             continue
         key = row["case"]
         if row["pcm"] != (gold/f"{key}.sha").read_text().strip():
@@ -64,6 +66,9 @@ def audit(gold, file):
         first.append((packets[0][0]-row.get("due", row["start"]))*1000)
         connect.append((row["connected"]-row["start"])*1000)
         wait.append(row["wait"]*1000)
+        if not isfinite(wait[-1]) or not 0 <= wait[-1] <= first[-1]:
+            raise ValueError(f"Invalid queue timing at {file}")
+        admitted_ms.append(first[-1]-wait[-1])
         dispatch.append((row["start"]-scheduled)*1000)
         completion.append((row["end"]-scheduled)*1000)
         rates.append(row["seconds"]/(row["end"]-scheduled))
@@ -79,10 +84,14 @@ def audit(gold, file):
     def p95(values):
         return round(sorted(values)[ceil(.95*len(values))-1], 1)
     hits = data["after"]["prefix_cache"]["hits"]-data["before"]["prefix_cache"]["hits"]
+    # Count the SLO against every scheduled request, including busy responses.
     return dict(run=file.parent.name, phase=file.stem, requests=len(rows), frames=frames,
                 speed=round(sum(r.get("seconds", 0) for r in rows)/elapsed, 3),
                 first_ms=round(median(first), 1), p95_ms=p95(first), connect95=p95(connect),
                 queue95=p95(wait), dispatch95=p95(dispatch), finish95=p95(completion),
+                audio_s=round(sum(r.get("seconds", 0) for r in rows), 3),
+                first_max_ms=round(max(first), 1), within_300ms=sum(x<=300 for x in first),
+                nonqueue95=p95(admitted_ms), reject95=p95(rejection_ms) if rejected else None,
                 slowest=round(min(rates), 2), gaps=gaps, hits=hits, rejected=rejected)
 
 
