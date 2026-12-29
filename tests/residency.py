@@ -6,10 +6,104 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from faster_drama3 import Busy, Placement, Pool
+from faster_drama3 import Busy, Error, Placement, Pool, cuda_pool
+
+
+class ForkBudget(unittest.TestCase):
+    budget = "insufficient CUDA budget for another session"
+
+    def setUp(self):
+        session = patch("faster_drama3.pool.Session")
+        self.host = session.start().return_value.__enter__.return_value
+        self.addCleanup(session.stop)
+
+    def lane(self, slots=99, estimate=10206):
+        lane = MagicMock()
+        lane.__enter__.return_value = lane
+        lane.prompt_rows.return_value = 10
+        lane.speak.side_effect = lambda text, sink, max_frames: sink(bytes(8192))
+
+        def plan(**kwargs):
+            lane.placement = Placement(**kwargs, slots=slots, estimated_mib=estimate,
+                                       scheduling=127, free_mib=11035)
+            return lane.placement
+
+        lane.cuda.side_effect = plan
+        lane.fork.side_effect = lambda: self.lane_with_plan(lane.placement)
+        return lane
+
+    def test_rebuild_after_late_fork(self):
+        first, sibling, retry = self.lane(), self.lane(), self.lane(97, 10071)
+        first.fork.side_effect = [sibling, Error(self.budget)]
+
+        def attempts():
+            yield first
+            sibling.__exit__.assert_called_once()
+            first.__exit__.assert_called_once()
+            yield retry
+
+        self.host.fork.side_effect = attempts()
+        with cuda_pool("model", positions=512, sessions=3, compact_tower=True,
+                       vram_mib=10240, expert_profile=iter([7])) as pool:
+            self.assertEqual(pool.capacity, 3)
+            self.assertEqual(pool.placement, retry.placement)
+            self.assertEqual(pool.placement.slots, 97)
+            retry.cuda.assert_called_once_with(positions=512, sessions=3,
+                                               compact_tower=True, vram_mib=10078)
+            for lane in (first, retry):
+                lane.rank_experts.assert_called_once_with((7,))
+                lane.speak.assert_called_once()
+
+    def lane_with_plan(self, plan):
+        lane = self.lane()
+        lane.placement = plan
+        return lane
+
+    def test_small_bank_and_restore(self):
+        first, retry, restored = self.lane(2, 3658), self.lane(1, 3591), self.lane(2, 3658)
+        first.fork.side_effect = Error(self.budget)
+        self.host.fork.side_effect = [first, retry, restored]
+        with cuda_pool("model", positions=512, sessions=2, vram_mib=3700) as pool:
+            self.assertEqual(pool.placement.vram_mib, 3657)
+            self.assertTrue(pool.suspend())
+            with pool.reserve() as lane:
+                self.assertEqual(lane.placement.vram_mib, 3700)
+                self.assertEqual(pool.placement, lane.placement)
+
+    def test_auto_budget_exhausts_retries(self):
+        attempts = [self.lane(99, 10206), self.lane(97, 10071), self.lane(95, 9936)]
+        self.host.fork.side_effect = attempts
+        for lane in attempts:
+            lane.fork.side_effect = Error(self.budget)
+        with self.assertRaisesRegex(Error, self.budget), cuda_pool("model", positions=512, sessions=2):
+            self.fail()
+        self.assertEqual([lane.cuda.call_args.kwargs["vram_mib"] for lane in attempts],
+                         [0, 10078, 9943])
+        for lane in attempts:
+            lane.__exit__.assert_called_once()
+
+    def test_last_slot_without_profile(self):
+        first, retry = self.lane(1, 3591), self.lane(0, 3500)
+        first.fork.side_effect = Error(self.budget)
+        self.host.fork.side_effect = [first, retry]
+        with cuda_pool("model", positions=512, sessions=2, vram_mib=3600) as pool:
+            self.assertEqual(pool.placement.slots, 0)
+            self.assertEqual(pool.placement.vram_mib, 3590)
+
+    def test_no_retry(self):
+        for op, slots, message in (("speak", 99, self.budget), ("fork", 99, "different error"),
+                                   ("fork", 0, self.budget), ("fork", 1, self.budget)):
+            with self.subTest(op=op, slots=slots):
+                lane = self.lane(slots)
+                getattr(lane, op).side_effect = Error(message)
+                self.host.fork.side_effect = [lane]
+                with self.assertRaisesRegex(Error, message), cuda_pool(
+                        "model", positions=512, sessions=2, expert_profile=[7] if slots == 1 else None):
+                    self.fail()
+                lane.__exit__.assert_called_once()
 
 
 class Lane:
