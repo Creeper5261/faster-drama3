@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import models
@@ -102,6 +103,36 @@ class Downloads(unittest.TestCase):
                                                                "https://cdn.example/file")
                 self.assertFalse(redirected.has_header("Authorization"))
             self.assertEqual(self.dest.read_bytes(), self.data)
+
+    def test_public_download_without_login(self):
+        self.reply(200, self.data)
+        with patch.object(models, "_hub_token", return_value=None):
+            self.assertEqual(models.fetch(self.dest), "downloaded")
+        self.open.assert_called_once()
+        self.assertFalse(self.open.call_args.args[0].has_header("Authorization"))
+
+    def test_expired_token_retries_public_range_once(self):
+        url = f"{models.CARD}/resolve/{models.REVISION}/{models.FILE}"
+        self.part.write_bytes(self.data[:2])
+        self.reply(206, self.data[2:], **{"Content-Range": "bytes 2-103/104"})
+        self.open.side_effect = [HTTPError(url, 401, "Expired", {}, None), self.open.return_value]
+        with patch.object(models, "_hub_token", return_value="expired"):
+            self.assertEqual(models.fetch(self.dest), "downloaded")
+        first, second = [call.args[0] for call in self.open.call_args_list]
+        self.assertTrue(first.has_header("Authorization"))
+        self.assertFalse(second.has_header("Authorization"))
+        self.assertEqual(second.get_header("Range"), "bytes=2-")
+        self.assertEqual(second.full_url, url)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+
+    def test_public_access_failure_is_bounded(self):
+        url = f"{models.CARD}/resolve/{models.REVISION}/Notice"
+        self.open.side_effect = [HTTPError(url, 403, "Forbidden", {}, None) for _ in range(2)]
+        with patch.object(models, "_hub_token", return_value="expired"):
+            with self.assertRaisesRegex(ValueError, "HTTP 403") as error:
+                models._open(url)
+        self.assertEqual(self.open.call_count, 2)
+        self.assertNotIn("HF_TOKEN", str(error.exception))
 
     def test_hub_auth_scope(self):
         with patch.dict(

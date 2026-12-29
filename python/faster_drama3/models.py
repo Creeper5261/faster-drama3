@@ -61,19 +61,23 @@ def _hub_token():
 
 
 def _open(url, **headers):
-    request = Request(url, headers={"Accept-Encoding": "identity", **headers})
-    if url.startswith("https://huggingface.co/"):
-        token = _hub_token()
+    token = _hub_token() if url.startswith("https://huggingface.co/") else None
+    opener = build_opener(_HTTPS)
+    while True:
+        request = Request(url, headers={"Accept-Encoding": "identity", **headers})
         if token:
             # Signed CDN redirects must never receive the user's Hub credentials.
             request.add_unredirected_header("Authorization", "Bearer " + token)
-    try:
-        return build_opener(_HTTPS).open(request, timeout=60)
-    except HTTPError as exc:
-        exc.close()
-        if exc.code in (401, 403):
-            raise ValueError(f"Review and accept access terms at {CARD}, then set HF_TOKEN for downloads") from None
-        raise
+        try:
+            return opener.open(request, timeout=60)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code not in (401, 403):
+                raise
+            if not token or not url.startswith(f"{CARD}/resolve/"):
+                raise ValueError(f"HTTP {exc.code} downloading the model. Check {CARD} and your network.") from None
+            # A stale local login must not block the public download. Retry once anonymously.
+            token = None
 
 
 def _terms(path):
@@ -356,7 +360,7 @@ def configure(commands):
     verify.add_argument("--verify", action="store_true", help="Also require the pinned SHA-256")
     download = sub.add_parser("fetch", help="Download the pinned GGUF. Repeat to resume")
     download.add_argument("path", type=Path, help="Destination GGUF file")
-    download.add_argument("--mirror", action="store_true", help="Unavailable for gated downloads")
+    download.add_argument("--mirror", action="store_true", help="Only the official Hub endpoint is supported")
     listing = sub.add_parser("list", help="Show local model names and paths")
     listing.add_argument("--json", action="store_true")
     remove = sub.add_parser("remove", help="Forget a name without deleting weights")
@@ -370,7 +374,7 @@ def configure(commands):
     pull = sub.add_parser("pull", help="Download, verify and register the pinned base GGUF")
     pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
     pull.add_argument("-o", "--output", type=Path, help="Override registered, local and Hugging Face cache lookup")
-    pull.add_argument("--mirror", action="store_true", help="Unavailable for gated downloads")
+    pull.add_argument("--mirror", action="store_true", help="Only the official Hub endpoint is supported")
     model.set_defaults(handler=run)
 
 
@@ -414,7 +418,7 @@ def run(args):
     if args.action == "check":
         return check(args.path, args.library, args.verify)
     print(f"{REPO} GGUF (256 routed experts per layer). See {CARD}\n"
-          f"Built with Fish Audio. Accept the terms on the model page and set HF_TOKEN for downloads.\n"
+          "Built with Fish Audio. Public download. No Hugging Face login or token required.\n"
           f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
           f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
     if args.action == "pull":
