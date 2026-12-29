@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from faster_drama3 import Finish, _resources
+from faster_drama3 import Finish, _community, _resources
 from faster_drama3.__main__ import main
 from faster_drama3.server import Server
 
@@ -66,7 +66,7 @@ class Tools(unittest.TestCase):
             main(["bench", *self.target, "--report", str(report)])
         self.assertEqual(len(self.engine.calls), 7)
 
-    def phase_run(self, *options):
+    def phase_run(self, *options, explicit=True):
         model = self.root / "model.gguf"
         model.touch()
         port = int(self.target[1])
@@ -76,7 +76,7 @@ class Tools(unittest.TestCase):
               patch.object(_resources, "_single_gpu", return_value=(None, "unavailable")),
               patch.object(_resources._host, "inventory", return_value={}),
               redirect_stdout(StringIO()) as out):
-            main(["bench", "-m", str(model), "--phases", *options])
+            main(["bench", "-m", str(model), *(["--phases"] if explicit else []), *options])
         return out.getvalue()
 
     def test_phases_are_disjoint_and_keep_single_packet_metrics(self):
@@ -116,6 +116,43 @@ class Tools(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.phase_run("--repeat", "1", "-t", "a", "-t", "b", "--report", str(report))
         self.assertFalse(report.exists())
+
+    def test_shareable_report_and_private_trace(self):
+        report = self.root / "local.json"
+        share = self.root / "public.md"
+        original = self.engine.state
+        self.engine.state = lambda: {**original(), "placement": {"sessions": 2, "slots": "PRIVATE_SLOT",
+                                                                  "notes": "PRIVATE_NOTES"}}
+        output = self.phase_run("-t", "PRIVATE_TEXT", "--voice", "PRIVATE_VOICE", "--warmup", "PRIVATE_PROMPT",
+                                "--repeat", "1", "--vram", "6G", "--community", str(share),
+                                "--report", str(report), explicit=False)
+        data = json.loads(report.read_text(encoding="utf-8"))
+        summary = data["summary"]
+        self.assertEqual(json.loads(output), summary)
+        self.assertEqual(summary["configuration"]["vram_mib"], 6144)
+        table = share.read_text(encoding="utf-8")
+        for field in ["Cold", "Warm", "Hot", "6144 MiB", "custom voice", "sample fingerprints", "OS file cache"]:
+            self.assertIn(field, table)
+        for private in ("PRIVATE", str(self.root), data["trials"]["cold"][0]["pcm_sha256"]):
+            self.assertNotIn(private, table)
+        summary["resources"]["hardware"]["cpu"] = "private/path|<b>hidden"
+        summary["resources"]["phases"]["warm"]["system_read_mib_s"] = float("nan")
+        table = _community.markdown(summary)
+        self.assertNotIn("private", table)
+        self.assertNotIn("nan", table)
+
+    def test_community_refuses_conflicts_and_failed_generation(self):
+        share = self.root / "report.md"
+        for options in (["--report", str(share)], ["-t", "limit"]):
+            with self.assertRaises(SystemExit):
+                self.phase_run("--community", str(share), *options)
+            self.assertFalse(share.exists())
+        self.assertEqual(len(self.engine.calls), 1)
+        share.write_bytes(b"existing")
+        with self.assertRaises(SystemExit):
+            self.phase_run("--community", str(share))
+        self.assertEqual(share.read_bytes(), b"existing")
+        self.assertEqual(len(self.engine.calls), 1)
 
     def test_phases_require_private_resident_pool(self):
         for settings in [self.target, ["-m", "demo.gguf", "--idle-seconds", "0"]]:

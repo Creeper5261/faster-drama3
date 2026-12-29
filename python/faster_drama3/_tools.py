@@ -138,6 +138,9 @@ def configure(commands):
     parser.add_argument("--phases", action="store_true",
                         help="With -m, time startup plus line 1 (Cold), then two identical batches "
                              "(Warm and Hot, each using --repeat). OS file cache is unchanged.")
+    parser.add_argument("--community", type=Path, metavar="FILE.md",
+                        help="Run --phases and write a local Markdown table for sharing. "
+                             "No upload, paths, prompts, voice names or PCM hashes.")
     parser.add_argument("--observe-gpu", type=int, metavar="INDEX",
                         help="Sample the physical board with nvidia-smi every 200 ms (does not select a device)")
     parser.add_argument("--report", type=Path, help="New JSON file with per-packet timings and PCM hashes")
@@ -157,15 +160,19 @@ def check(args):
 
 
 def benchmark(args):
+    args.phases = args.phases or args.community is not None
     check(args)
     if not 1 <= args.repeat <= 100:
         raise ValueError("Expected between 1 and 100 repetitions")
     if args.phases and (args.port is not None or args.idle_s is not None):
         raise ValueError("Phase benchmarks require a private -m runtime without --idle-seconds")
-    if args.report and not args.report.parent.is_dir():
-        raise ValueError("Create the parent directory for --report first")
-    if args.report and (args.report.exists() or args.report.is_symlink()):
-        raise FileExistsError(f"Report already exists at {args.report}")
+    for label, path in (("--report", args.report), ("--community", args.community)):
+        if path and not path.parent.is_dir():
+            raise ValueError(f"Create the parent directory for {label} first")
+        if path and (path.exists() or path.is_symlink()):
+            raise FileExistsError(f"Report already exists at {path}")
+    if args.report and args.community and args.report.resolve() == args.community.resolve():
+        raise ValueError("Choose separate files for --report and --community")
     if args.port is None and args.clients > args.sessions + args.max_queue:
         raise ValueError("Reduce --clients or increase --sessions or --max-queue")
     timeline = Timeline() if args.phases else None
@@ -190,13 +197,22 @@ def benchmark(args):
             for key in ("prefix_cache", "residency"):
                 result["summary"][key] = final.get(key)
     result["summary"]["resources"] = metrics
+    if timeline:
+        from . import _community
+        result["summary"]["configuration"] = _community.describe(args)
     if args.report:
         if timeline:
             result["telemetry"] = timeline.trace()
         with args.report.open("x", encoding="utf-8") as file:
             json.dump(result, file, allow_nan=False)
+    if args.community:
+        with args.community.open("x", encoding="utf-8") as file:
+            file.write(_community.markdown(result["summary"]))
+        print(f"Community report saved to {args.community}", file=sys.stderr)
     if args.brief:
         if args.phases:
+            for line in _community.hardware_lines(metrics):
+                print(line)
             _print_phases(result["summary"])
         else:
             _print_summary(result["summary"])
@@ -236,3 +252,11 @@ def _print_phases(s):
               f"steady {steady}, aggregate {row['throughput_x']:.2f}x, stalls {row['stalled_requests']}")
     print(f"All phases {s['total_audio_s']:.2f} s audio in {s['total_elapsed_s']:.2f} s "
           f"({s['total_throughput_x']:.2f}x), PCM verified for {s['pcm_verified_inputs']} inputs")
+    for name, resource in s["resources"]["phases"].items():
+        details = []
+        for label, key, unit in (("CPU", "average_cpu_cores", "cores"), ("peak RSS", "sampled_peak_rss_mib", "MiB"),
+                                 ("system reads", "system_read_mib_s", "MiB/s"),
+                                 ("board peak", "board_peak_mib", "MiB"), ("delta", "board_increase_mib", "MiB")):
+            if resource[key] is not None:
+                details.append(f"{label} {resource[key]:.2f} {unit}")
+        print(name.title(), ", ".join(details))
