@@ -8,13 +8,22 @@ struct CUevent_st;
 namespace fd3 {
 class ExpertTeam;
 
+// Both GGUF layouts use 256 activations per input block. Q8_0
+// carries eight separate 32-weight groups at that granularity.
+template<bool q8>
+inline constexpr size_t expert_block = q8 ? 8*34 : 144;
+constexpr size_t expert_projection(bool q8) {
+    return 4096 * (q8 ? expert_block<true> : expert_block<false>);
+}
+
 // An optional packed row covers all three projections of one expert.
 struct HostWeights {
     using Byte = unsigned char;
     const Byte* const* planes;
+    bool q8;
     const Byte* const* rows = nullptr;
     const Byte* get(int id, int part) const {
-        constexpr size_t bytes = 4096 * 144;
+        const size_t bytes = expert_projection(q8);
         return rows ? rows[id] + part * bytes : planes[part] + id * bytes;
     }
 };
@@ -48,9 +57,10 @@ public:
     bool frozen() const;
     bool resident(int layer) const;
     // Copy the frozen table once. The bank itself belongs to the shared model.
-    const unsigned char* resident_bank(int* table, CUstream_st*);
+    struct ResidentBank { const unsigned char* data; bool q8; };
+    ResidentBank resident_bank(int* table, CUstream_st*);
     static constexpr int group_words=3200; // float words per (session, rank)
-    static void capture_group(const unsigned char* bank, const int* table, int count,
+    static void capture_group(ResidentBank bank, const int* table, int count,
                               const float* logits, const float* input, float* residual,
                               float* workspace, CUstream_st*, bool paired, unsigned* stats);
     void capture_resident(int layer, const float* logits, const float* input,

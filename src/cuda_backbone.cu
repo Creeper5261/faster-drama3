@@ -451,7 +451,7 @@ struct GroupGraph {
     Device<DecodeRow> rows{max_group};
     Device<int> table{40*256};
     Device<float> scratch;
-    const unsigned char* weights;
+    Experts::ResidentBank weights;
     const bool paired=[] {
         auto v=std::getenv("FD3_PAIR_EXPERTS");
         return v && v[0]=='1' && !v[1];

@@ -48,7 +48,7 @@ inline float reduce(__m256 a) {
 // INT8 uses one signed byte per value. The reference path uses
 // signed 15-bit activations. Splitting q as 128*upper + lower permits two
 // exact AVX2 byte dot products without the error of an 8-bit activation.
-template<bool narrow>
+template<bool q8=false, bool narrow>
 void pack(Block<narrow>& block, const float* x) {
     __m256 peak = _mm256_setzero_ps();
     for (int j = 0; j < 256; j += 8)
@@ -71,7 +71,12 @@ void pack(Block<narrow>& block, const float* x) {
             auto q = _mm256_packs_epi16(_mm256_packs_epi32(a,b),_mm256_packs_epi32(c,d));
             return _mm256_permutevar8x32_epi32(q,_mm256_setr_epi32(0,4,1,5,2,6,3,7));
         };
-        if constexpr (narrow) {
+        if constexpr (q8 && !narrow) {
+            // Two signed 16-bit vectors in the same order as unpacklo/hi
+            // of the 32 signed weights. Pack once per input, not per row.
+            block.groups[j] = _mm256_permute4x64_epi64(_mm256_packs_epi32(q0,q2),0xd8);
+            block.low[j] = _mm256_permute4x64_epi64(_mm256_packs_epi32(q1,q3),0xd8);
+        } else if constexpr (narrow) {
             block.groups[j] = combine(q0,q1,q2,q3);
         } else {
             auto upper = [](__m256i v) { return _mm256_srai_epi32(v,7); };
@@ -80,7 +85,48 @@ void pack(Block<narrow>& block, const float* x) {
             block.low[j] = combine(lower(q0),lower(q1),lower(q2),lower(q3));
         }
     }
-    block.sums = _mm256_load_ps(sums);
+    if constexpr (!q8) block.sums = _mm256_load_ps(sums);
+}
+
+// A Q8_0 block stores one half scale and 32 signed bytes. Each lane
+// accumulates four adjacent products as in CUDA dp4a. Keep the same
+// 32 independent FMA chains and 16,8,4,2,1 reduction in both backends.
+template<int blocks, bool narrow, size_t rows>
+inline std::array<float,rows> q8_rows(const Byte* p,
+                                      const std::array<const Block<narrow>*,rows>& inputs) {
+    __m256 acc[rows][4]{};
+    for (int i=0;i<blocks;++i) {
+        for (int g=0;g<8;++g,p+=34) {
+            uint16_t bits;
+            std::memcpy(&bits,p,2);
+            float d=_cvtsh_ss(bits);
+            auto w=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p+2));
+            auto sign=_mm256_cmpgt_epi8(_mm256_setzero_si256(),w);
+            auto lo=_mm256_unpacklo_epi8(w,sign), hi=_mm256_unpackhi_epi8(w,sign);
+            for (size_t r=0;r<rows;++r) {
+                const auto& x=inputs[r][i];
+                __m256i a,b;
+                if constexpr (narrow) {
+                    auto v=x.groups[g];
+                    auto s=_mm256_cmpgt_epi8(_mm256_setzero_si256(),v);
+                    a=_mm256_unpacklo_epi8(v,s);
+                    b=_mm256_unpackhi_epi8(v,s);
+                } else {
+                    a=x.groups[g];
+                    b=x.low[g];
+                }
+                auto dot=_mm256_hadd_epi32(_mm256_madd_epi16(lo,a),_mm256_madd_epi16(hi,b));
+                auto& sum=acc[r][g%4];
+                sum=_mm256_fmadd_ps(_mm256_cvtepi32_ps(dot),_mm256_set1_ps(d*x.scale),sum);
+            }
+        }
+    }
+    std::array<float,rows> out;
+    for (size_t r=0;r<rows;++r) {
+        auto a=acc[r];
+        out[r]=reduce(_mm256_add_ps(_mm256_add_ps(a[0],a[2]),_mm256_add_ps(a[1],a[3])));
+    }
+    return out;
 }
 
 // Per 256 weights Q4_K packs eight six-bit scales followed by eight

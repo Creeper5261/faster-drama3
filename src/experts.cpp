@@ -35,16 +35,18 @@ inline void dispatch(HostWeights w, const Byte* packed, int id, Fn fn) {
     }
 }
 
-template<bool use_vnni, int blocks, bool three>
+template<bool use_vnni, int blocks, bool three, bool q8>
 inline float dot(const Byte* p, const Block<use_int8>* x) {
+    if constexpr (q8) return q8_rows<blocks>(p,std::array{x})[0];
 #if defined(__GNUC__) && __GNUC__ >= 12
     if constexpr (use_vnni) return vnni<blocks,use_int8,three>(p,x);
 #endif
     return avx2<blocks,use_int8,three>(p,x);
 }
 
-template<bool use_vnni, int blocks, size_t rows>
+template<bool use_vnni, int blocks, bool q8, size_t rows>
 inline auto prompt_dot(const Byte* p, const std::array<const Block<use_int8>*,rows>& x) {
+    if constexpr (q8) return q8_rows<blocks>(p,x);
 #if defined(__GNUC__) && __GNUC__ >= 12
     if constexpr (use_vnni) return vnni_rows<blocks,use_int8>(p,x);
 #endif
@@ -67,11 +69,11 @@ inline void fold(Lookup row, const float* probs, float* residual) {
     accumulate_ranks(row,probs,residual);
 }
 
-template<bool use_vnni>
+template<bool use_vnni,bool q8=false>
 void run(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* input, const int* ids,
          const float* probs, float* residual, unsigned mask=0, float* split=nullptr) {
     Block<use_int8> x[8], packed[8][2];
-    for (int i=0; i<8; ++i) pack(x[i], input+i*256);
+    for (int i=0; i<8; ++i) pack<q8>(x[i], input+i*256);
     alignas(64) float outputs[8*2048], mid[8][512];
     auto out = split ? split : outputs;
     int active[8], count=0;
@@ -82,21 +84,21 @@ void run(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* i
         int e=active[k/chunks], start=(k%chunks)*tile;
         dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
             for (int j=start; j<start+tile; ++j) {
-                size_t pos=j*8*(q ? 112 : 144);
-                float g=dot<use_vnni,8,q>(gate+pos,x);
-                mid[e][j]=expert_activation(g,dot<use_vnni,8,q>(up+pos,x));
+                size_t pos=j*8*(q ? 112 : expert_block<q8>);
+                float g=dot<use_vnni,8,q,q8>(gate+pos,x);
+                mid[e][j]=expert_activation(g,dot<use_vnni,8,q,q8>(up+pos,x));
             }
         });
     });
     team.run(count*2,[&](int k) noexcept {
         int e=active[k/2];
-        pack(packed[e][k%2],mid[e]+(k%2)*256);
+        pack<q8>(packed[e][k%2],mid[e]+(k%2)*256);
     });
     team.run(count*16,[&](int k) noexcept {
         int e=active[k/16], start=k%16*128;
         dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {
             for (int j=start; j<start+128; ++j)
-                out[e*2048+j]=dot<use_vnni,2,q>(down+j*2*(q ? 112 : 144),packed[e]);
+                out[e*2048+j]=dot<use_vnni,2,q,q8>(down+j*2*(q ? 112 : expert_block<q8>),packed[e]);
         });
     });
     if (split) return;
@@ -122,6 +124,7 @@ std::unique_ptr<Byte[]> Experts::prepare(const Byte* const* w) {
 
 void Experts::host(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* input,
                    const int* ids, const float* probs, float* residual) {
+    if (weights.q8) return run<false,true>(team,weights,bank,input,ids,probs,residual);
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
         return run<true>(team,weights,bank,input,ids,probs,residual);
@@ -132,6 +135,7 @@ void Experts::merge(const std::array<const float*,8>& rows,const float* probs,fl
     fold([&](int k){ return rows[k]; },probs,residual);
 }
 void Experts::host_split(ExpertTeam& team, HostWeights w,const float* x,const int* ids,unsigned mask,float* out) {
+    if (w.q8) return run<false,true>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni"))
         return run<true>(team,w,nullptr,x,ids,nullptr,nullptr,mask,out);
@@ -165,18 +169,18 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
     if (!buffers) buffers=std::make_unique_for_overwrite<Buffers>();
     auto& [x,mid,out]=*buffers;
     auto packed=x+pairs;
-    auto compute=[&]<bool v>() {
-        team.run(pairs,[&](int i) noexcept { pack(x[i],input+i*256); });
+    auto compute=[&]<bool v,bool q8=false>() {
+        team.run(pairs,[&](int i) noexcept { pack<q8>(x[i],input+i*256); });
         team.run(groups*8,[&](int k) noexcept {
             int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
             int id=ids[order[a]];
             for (int j=start;j<start+64;++j) {
-                size_t p=j*8*144;
+                size_t p=j*8*expert_block<q8>;
                 prompt_pairs(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return x+(r/8)*8; },
                     [&](const int* rows,const auto& in) {
-                        auto gate=prompt_dot<v,8>(w.get(id,0)+p,in);
-                        auto up=prompt_dot<v,8>(w.get(id,1)+p,in);
+                        auto gate=prompt_dot<v,8,q8>(w.get(id,0)+p,in);
+                        auto up=prompt_dot<v,8,q8>(w.get(id,1)+p,in);
                         for(size_t k=0;k<in.size();++k) {
                             float g=gate[k];
                             mid[rows[k]*512+j]=expert_activation(g,up[k]);
@@ -186,7 +190,7 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
         });
         team.run(int(order.size()),[&](int i) noexcept {
             int r=order[i];
-            for(int j=0;j<2;++j) pack(packed[2*r+j],mid+r*512+j*256);
+            for(int j=0;j<2;++j) pack<q8>(packed[2*r+j],mid+r*512+j*256);
         });
         team.run(groups*32,[&](int k) noexcept {
             int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
@@ -195,7 +199,7 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
                 prompt_pairs(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return packed+r*2; },
                     [&](const int* rows,const auto& in) {
-                        auto y=prompt_dot<v,2>(down+j*2*144,in);
+                        auto y=prompt_dot<v,2,q8>(down+j*2*expert_block<q8>,in);
                         for(size_t k=0;k<in.size();++k) out[rows[k]*2048+j]=y[k];
                     });
         });
@@ -203,6 +207,8 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
             fold([&](int k){ return out+(i*8+k)*2048; },probs+i*8,residual+i*2048);
         });
     };
+    if (w.q8) compute.template operator()<false,true>();
+    else
 #if defined(__GNUC__) && __GNUC__ >= 12
     if (__builtin_cpu_supports("avxvnni")) compute.template operator()<true>();
     else

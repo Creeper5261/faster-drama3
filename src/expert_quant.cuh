@@ -44,12 +44,42 @@ __global__ void pack_activation(const float* src, Activation* dst, const int* sl
     if (t%8==0) dst[b].sums[t/8]=float(sum);
 }
 
+// A half scale precedes every signed 32-byte group. Only two-byte
+// alignment is guaranteed. Each warp quarter owns one group per step.
+template<int blocks,bool paired=false>
+__device__ float q8_row_dot(const unsigned char* p,const Activation* x,
+                            const Activation* other=nullptr,float* second=nullptr) {
+    int lane=threadIdx.x%32;
+    float acc=0,acc2=0;
+    #pragma unroll 2
+    for (int i=0;i<blocks*2;++i) {
+        auto group=reinterpret_cast<const unsigned short*>(p+(i*4+lane/8)*34);
+        auto bytes=group+1+(lane%8)*2;
+        int w=int(unsigned(bytes[0])|(unsigned(bytes[1])<<16));
+        float d=__half2float(__ushort_as_half(group[0]));
+        int at=(i%2)*32+lane;
+        auto apply=[&](const Activation& a,float sum) {
+            int v=128*__dp4a(w,a.high[at],0)+__dp4a(w,a.low[at],0);
+            return __fmaf_rn(float(v),__fmul_rn(d,a.scale),sum);
+        };
+        acc=apply(x[i/2],acc);
+        if constexpr (paired) acc2=apply(other[i/2],acc2);
+    }
+    for (int j=16;j;j/=2) {
+        acc+=__shfl_xor_sync(0xffffffff,acc,j);
+        if constexpr (paired) acc2+=__shfl_xor_sync(0xffffffff,acc2,j);
+    }
+    if constexpr (paired) *second=acc2;
+    return acc;
+}
+
 // One warp per Q4_K row. Each quarter handles two 32-element groups.
 // Reunite integer partial products before conversion. Eight float lanes
 // then perform exactly the AVX2 scale/min FMAs and 4,2,1 reduction.
-template<int blocks,bool paired=false>
+template<int blocks,bool paired=false,bool q8=false>
 __device__ float row_dot(const unsigned char* p,const Activation* x,
                          const Activation* other=nullptr,float* second=nullptr) {
+    if constexpr (q8) return q8_row_dot<blocks,paired>(p,x,other,second);
     int lane=threadIdx.x%32, col=lane%8;
     float acc=0,acc2=0;
     #pragma unroll 2

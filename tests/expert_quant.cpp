@@ -66,6 +66,40 @@ void test(const Byte* a,const Byte* b,const float* x) {
     verify<n,true,true>(a,b,x);
 }
 
+// Decode the GGUF bytes independently and reproduce CUDA's 32 lane
+// reduction, including signed -128 and partially aligned scale fields.
+template<int n,bool narrow>
+void verify_q8(const Byte* w,const float* x) {
+    Block<narrow> first[n],second[n];
+    float lane[32]{};
+    for (int b=0;b<n;++b) {
+        auto v=x+b*256;
+        pack<true>(first[b],v);
+        pack<true>(second[b],x+(n-1-b)*256);
+        float peak=0;
+        for (int i=0;i<256;++i) peak=std::max(peak,std::abs(v[i]));
+        float limit=narrow ? 127.f : 16383.f;
+        for (int j=0;j<64;++j) {
+            auto p=w+(8*b+j/8)*34;
+            uint16_t bits;
+            std::memcpy(&bits,p,2);
+            int dot=0;
+            for (int k=0;k<4;++k) {
+                int q=peak ? int(std::nearbyint(v[4*j+k]*(limit/peak))) : 0;
+                dot+=int(int8_t(p[2+(j%8)*4+k]))*q;
+            }
+            lane[j%32]=std::fma(float(dot),_cvtsh_ss(bits)*(peak/limit),lane[j%32]);
+        }
+    }
+    for (int s=16;s;s/=2)
+        for (int i=0;i<s;++i) lane[i]+=lane[i+s];
+    const Block<narrow> *a=first,*b=second;
+    auto pair=q8_rows<n>(w,std::array{a,b});
+    if (pair[0]!=lane[0] || pair[0]!=q8_rows<n>(w,std::array{a})[0] ||
+        pair[1]!=q8_rows<n>(w,std::array{b})[0])
+        throw std::runtime_error("Q8_0 expert differs from scalar or single-row result");
+}
+
 void test_merge() {
     std::mt19937 rng(901);
     std::vector<float> values(8*2048+8), residual(2048+2);
@@ -93,10 +127,20 @@ int main() {
     }
     repack(packed.data(),raw.data());
     std::array<float,2048> x{};
+    std::array<Byte,8*272> q8{};
     for (size_t i=0;i<blocks_per_matrix;i+=8) {
         auto a=raw.data()+i*144, b=packed.data()+i*112;
         test<8>(a,b,x.data());
         test<2>(a,b,x.data());
+        for (auto& v:q8) v=Byte(rng());
+        for (size_t j=0;j<q8.size();j+=34) {
+            auto scale=_cvtss_sh(float(rng()%127)/4096,0);
+            std::memcpy(q8.data()+j,&scale,2);
+        }
+        verify_q8<8,false>(q8.data(),x.data());
+        verify_q8<2,false>(q8.data(),x.data());
+        verify_q8<8,true>(q8.data(),x.data());
+        verify_q8<2,true>(q8.data(),x.data());
         for (auto& v:x) v=float(int(rng()%2001)-1000)/1000;
     }
 }
