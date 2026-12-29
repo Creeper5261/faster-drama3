@@ -17,7 +17,7 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows 0.1.0](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ pip install faster-drama3
 
 需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
-使用 [**Windows RC4 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0-rc.4/faster-drama3-0.1.0rc4-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
+使用 [**Windows 0.1.0 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0/faster-drama3-0.1.0-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
 
 任选一种方式将模型注册为 `drama-3`。
 
@@ -37,7 +37,7 @@ pip install faster-drama3
 - **已有 GGUF** — 用实际文件路径执行 `fd3 model import "model.gguf"`。注册只记录路径，请保留原文件。
 - **官方 FP8 权重** — 将索引、分片、配置、分词器和 codec.pth 放在同一目录，执行 `fd3 model import "official-folder" --resume`。中断后重复执行即可继续转换。
 
-**可选 Q8_0** · [从最新源码构建](#源码构建)后，运行 `fd3 model pull drama-3-q8`，生成时指定 `-m drama-3-q8`。只有路由专家的权重格式发生变化，默认的 `drama-3` 仍用 Q4_K。RC4 安装包和 ZIP 仅支持 Q4_K。[下载与转换](docs/runtime.md#q8_0-routed-experts)
+**可选 Q8_0** · 运行 `fd3 model pull drama-3-q8`，生成时用 `-m drama-3-q8` 切换。两个模型可以同时保留，只有路由专家的权重格式不同。默认的 `drama-3` 使用 Q4_K。[下载与转换](docs/runtime.md#q8_0-routed-experts)
 
 可用 `fd3 model list --json` 检查注册结果，用 `FD3_HOME` 修改默认注册表与模型根目录（`~/.faster-drama3`）。
 
@@ -98,7 +98,7 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
 ```
 
-**RC4 · GPU 组批** · 显存能容纳全部专家时，可以让多个会话合并执行已就绪的解码步骤。CPU 和 GPU 混合推理时，请保持 `FD3_DECODE_BATCH` 未设置。
+**GPU 组批** · 显存能容纳全部专家时，可以让多个会话合并执行已就绪的解码步骤。CPU 和 GPU 混合推理时，请保持 `FD3_DECODE_BATCH` 未设置。
 
 ```sh
 FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
@@ -136,19 +136,13 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 ### 一键测速与提交结果
 
-想知道自己的显卡能跑多快？按[快速开始](#快速开始)安装 Python 包并注册 `drama-3`，解压[主分支源码](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip)，在仓库根目录运行一条命令。可直接复用 pip 安装的 RC4，无需编译。
-
-```sh
-python bench/community.py
-```
-
-默认按 **4 GiB、单路** 测试冷启动、预热和热态，共 13 次请求，自动记录硬件、首包、实时倍率和资源占用。已有 GGUF 可在命令后加 `-m "model.gguf"`。
-
-如果 `fd3 bench --help` 里已有 `--community`，也可以直接运行下面这条等效命令，省去下载源码这一步。
+完成[快速开始](#快速开始)后，在任意可写目录运行以下命令。
 
 ```sh
 fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
 ```
+
+默认按 **4 GiB、单路** 测试冷启动、预热和热态，共 13 次请求，自动记录硬件、首包、实时倍率和资源占用。已有 GGUF 可把 `drama-3` 换成文件路径。
 
 打开生成的 **`fd3-bench.md`**，检查后将全文粘贴到 [GitHub Issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20)，标题可用 `[Bench] RTX 4060 Laptop · Windows · 4 GiB`。命令不会自动上传。请保留三个阶段的表格，原始 JSON、音频和模型留在本地。
 
@@ -173,8 +167,8 @@ fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --communi
 注册模型后，等 GPU 空闲时在仓库根目录依次运行以下命令，查看报告 **Hot** 行的 **Aggregate x**。复测时请换用新的报告文件名。
 
 ```sh
-python bench/community.py --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
-python bench/community.py --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
+fd3 bench -m drama-3 --compact-tower --positions 512 --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
+fd3 bench -m drama-3 --compact-tower --positions 512 --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
 ```
 
 在 Linux 上运行下面的命令，查看八路短句总吞吐 `throughput_x`。
@@ -227,7 +221,7 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 
 已有模型可以直接复用。请选择包含主干、全部专家、语音塔和编解码器的单文件 GGUF。拆分的主模型和投影文件无法直接使用。
 
-运行以下命令下载并校验 [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF)。RC4 仍会提示设置令牌，公开下载可直接忽略此提示。中断后重复执行 `fetch` 即可续传。
+运行以下命令下载并校验 [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF)。中断后重复执行 `fetch` 即可续传。
 
 ```powershell
 .\fd3.exe model info
@@ -291,7 +285,7 @@ CPU 需支持 x86-64、AVX2、FMA 和 F16C。
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。Q4_K 建议配备 32 GB 系统内存，Q8_0 的笔记本测试使用了 48 GB 内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 
-Windows RC4 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
+Windows 0.1.0 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
 
 ## 源码构建
 
@@ -308,7 +302,7 @@ ctest --test-dir build --output-on-failure
 
 ### 可选低内存模式
 
-Windows RC4 已包含单会话 SSD 专家缓存，默认关闭。
+Windows 版提供单会话 SSD 专家缓存，默认关闭。
 
 自行编译 Windows CUDA 版时添加 `-DFD3_SSD_LAB=ON`，然后在可执行文件目录新开 PowerShell 窗口运行以下命令。预算只约束保留的专家数据，整机还需额外内存。
 

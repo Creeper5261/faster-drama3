@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NATIVE = ("fd3_api.dll", "faster-drama3.exe", "fd3.exe", "fd3-server.exe", "fd3-inspect.exe", "fd3-convert.exe")
-NOTICE = """This preview includes the FD3 binaries and Python sources. See LICENSE and licenses/
+NOTICE = """This package includes the FD3 binaries and Python sources. See LICENSE and licenses/
 for the project, Arm routines, Rust dependencies, toolchain and vendor notices.
 No model, driver or standalone third-party runtime package is included.
 

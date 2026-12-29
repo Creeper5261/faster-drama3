@@ -4,20 +4,16 @@
 
 ## Run a local check
 
-Use the Python environment from [Quick start](../README.md#quick-start). With the wheel installed and `drama-3` registered, extract the [main branch ZIP](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip) and open a terminal in its root. Run either command, or run both in sequence on an idle GPU.
-
-```sh
-python bench/community.py
-python bench/community.py --sessions 2 --clients 2 --community fd3-bench-dual.md
-```
-
-The first command writes **`fd3-bench.md`** for one stream. The second measures two simultaneous clients sharing one model and one 4 GiB budget. Each command starts its own local server and closes it afterwards. Use a fresh filename on each run. To use a GGUF without registering it, append `-m "model.gguf"` with your own file path.
-
-The [launcher](../bench/community.py) uses the checkout's Python client and the installed wheel's native library. It works with RC4 without a compiler or a separate server. The RC4 wheel and Windows ZIP predate the `--community` flag. If `fd3 bench --help` already lists it, the equivalent single-stream command works from any writable directory.
+After [Quick start](../README.md#quick-start), run either command from a writable directory. Run both in sequence on an idle GPU for a comparison.
 
 ```sh
 fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --sessions 2 --clients 2 --community fd3-bench-dual.md
 ```
+
+The first command measures one stream. The second measures two simultaneous clients sharing one model and one 4 GiB budget. Each command starts and closes its own local server. Use a fresh filename for each report. To use a GGUF directly, replace `drama-3` with its path.
+
+For the older RC4 wheel, use [the source launcher](../bench/community.py) from the repository root with `python bench/community.py`.
 
 ### Share a result
 
@@ -123,7 +119,7 @@ This Linux run used an RTX 4090, two Xeon Silver 4316 CPUs and 256 GB of RAM. Th
 
 ### Reproduce the expert comparison
 
-To reproduce, [build the current CLI and native runtime together](runtime.md#q8_0-routed-experts). Run `fd3 model pull` and `fd3 model pull drama-3-q8`. For each command below, switch between `-m drama-3` and `-m drama-3-q8` and among `--vram 4G`, `--vram 6G` and `--vram 22G` according to the device. The brief and community reports include the expert format read from all 120 routed projections. In JSON look for `summary.placement.expert_format`. Older libraries omit the label or return `null`.
+To reproduce, [install the latest wheel](runtime.md#q8_0-routed-experts). Run `fd3 model pull` and `fd3 model pull drama-3-q8`. For each command below, switch between `-m drama-3` and `-m drama-3-q8` and among `--vram 4G`, `--vram 6G` and `--vram 22G` according to the device. The brief and community reports include the expert format read from all 120 routed projections. In JSON look for `summary.placement.expert_format`. Older libraries omit the label or return `null`.
 
 ```sh
 fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --sessions 1 --clients 1 --repeat 4 --seed 17 --phases --brief

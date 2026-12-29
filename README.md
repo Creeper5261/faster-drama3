@@ -17,7 +17,7 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows 0.1.0](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -29,7 +29,7 @@ We recommend Python 3.12 in a virtual environment. Use an NVIDIA driver compatib
 
 For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
-For the [**Windows RC4 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0-rc.4/faster-drama3-0.1.0rc4-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
+For the [**Windows 0.1.0 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0/faster-drama3-0.1.0-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
 
 Choose **one** way to register the model as `drama-3`:
 
@@ -37,7 +37,7 @@ Choose **one** way to register the model as `drama-3`:
 - **Existing GGUF** — Run `fd3 model import "model.gguf"` with your file path. Keep the original file in place.
 - **Official FP8 checkpoint** — Run `fd3 model import "official-folder" --resume` with the index, shards, config, tokenizer and codec.pth in that folder. Repeat the same command to resume.
 
-**Optional Q8_0** · With the [current source build](#build-from-source), run `fd3 model pull drama-3-q8` and use `-m drama-3-q8`. Only routed expert weights change. The default `drama-3` stays on Q4_K. The RC4 wheel and ZIP support Q4_K. [Setup and conversion](docs/runtime.md#q8_0-routed-experts)
+**Optional Q8_0** · Run `fd3 model pull drama-3-q8` and select it with `-m drama-3-q8`. Only routed expert weights change. Both models can stay installed. The default `drama-3` uses Q4_K. [Setup and conversion](docs/runtime.md#q8_0-routed-experts)
 
 Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
 
@@ -98,7 +98,7 @@ For two simultaneous requests on a laptop, start one server and point both clien
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G --sessions 2
 ```
 
-**RC4 · GPU batching** · On a GPU that fits all experts, try grouping ready decode steps across busy sessions. Leave `FD3_DECODE_BATCH` unset on hybrid CPU/GPU setups.
+**GPU batching** · On a GPU that fits all experts, try grouping ready decode steps across busy sessions. Leave `FD3_DECODE_BATCH` unset on hybrid CPU/GPU setups.
 
 ```sh
 FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessions 8 --max-queue 16 --max-queue-wait-ms 10000
@@ -136,19 +136,13 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds
 
 ### Benchmark your GPU
 
-Follow [Quick start](#quick-start) to install the Python wheel and register `drama-3`. Extract the [main branch ZIP](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip) and run one command from the repository root. This works with the RC4 wheel and requires no build.
-
-```sh
-python bench/community.py
-```
-
-The default **4 GiB, single-stream** run measures Cold, Warm and Hot over 13 requests. It records hardware, time to first audio, real-time speed and resource use. To use an existing GGUF directly, append `-m "model.gguf"`.
-
-If `fd3 bench --help` lists `--community`, you can run the same check without a checkout.
+After [Quick start](#quick-start), run this command from any writable directory.
 
 ```sh
 fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
 ```
+
+The default **4 GiB, single-stream** run measures Cold, Warm and Hot over 13 requests. It records hardware, time to first audio, real-time speed and resource use. To use an existing GGUF directly, replace `drama-3` with its path.
 
 Review **`fd3-bench.md`** and paste the full report into a [GitHub issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20) titled, for example, `[Bench] RTX 4060 Laptop · Windows · 4 GiB`. Nothing is uploaded automatically. Include all three phases and keep raw JSON, audio and model files local.
 
@@ -173,8 +167,8 @@ For the laptop, extra VRAM is the largest increase in total GPU memory usage acr
 After registering the model, run these commands one at a time from the repository root on an idle GPU. Read **Aggregate x** in the **Hot** row. Choose new report names for a second run.
 
 ```sh
-python bench/community.py --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
-python bench/community.py --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
+fd3 bench -m drama-3 --compact-tower --positions 512 --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
+fd3 bench -m drama-3 --compact-tower --positions 512 --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
 ```
 
 For a quick eight-stream check on Linux, read `throughput_x` in the report.
@@ -227,7 +221,7 @@ For offline setup, save the files listed in `runtime.lock.json` under their orig
 
 Reuse an existing single-file GGUF that includes the backbone, all experts, speech tower and codec. Split model and projector files are unsupported.
 
-Download and verify the pinned [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) with the commands below. You can ignore RC4’s token reminder for this public file. Repeat `fetch` to resume an interrupted download.
+Download and verify the pinned [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) with the commands below. Repeat `fetch` to resume an interrupted download.
 
 ```powershell
 .\fd3.exe model info
@@ -291,7 +285,7 @@ Use an x86-64 CPU with AVX2, FMA and F16C.
 
 A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for Q4_K. Q8_0 was tested with 48 GB on the laptop. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
-For a quick check with the Windows RC4 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
+For a quick check with the Windows 0.1.0 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
 
 ## Build from source
 
@@ -308,7 +302,7 @@ For the CPU reference build, omit both CUDA options and the GPU flags at generat
 
 ### Optional low-memory mode
 
-Windows RC4 includes an optional single-session SSD expert cache. It is off by default.
+Windows includes an optional single-session SSD expert cache. It is off by default.
 
 When building Windows CUDA from source, add `-DFD3_SSD_LAB=ON` at configuration time. Run the following in a fresh PowerShell window from the build's executable directory. The budget applies to retained expert data, not total system memory.
 

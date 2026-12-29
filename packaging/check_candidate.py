@@ -1,4 +1,4 @@
-"""Validate a local Windows preview ZIP + platform wheel pair before publishing."""
+"""Validate a local Windows ZIP + platform wheel pair before publishing."""
 import argparse
 import base64
 import csv

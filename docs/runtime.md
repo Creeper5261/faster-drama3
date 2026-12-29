@@ -1,6 +1,6 @@
 # Choosing a runtime configuration
 
-[First run](../README.md#quick-start-on-windows) · [Benchmarks](benchmark.md) · [C streaming](streaming.md)
+[First run](../README.md#quick-start) · [Benchmarks](benchmark.md) · [C streaming](streaming.md)
 
 Start with one session. A larger VRAM budget lets the planner keep more routed experts on the GPU. Leave headroom for the display, other models and changes in their workloads. An application can fail to allocate memory even if its estimated plan fits.
 
@@ -15,12 +15,10 @@ Start with one session. A larger VRAM budget lets the planner keep more routed e
 
 Use Q4_K for the default model (`drama-3`). The optional `drama-3-q8` has its own [Hugging Face file](https://huggingface.co/dat218/faster-drama3-GGUF), pinned revision, checksums and cache entry. Both models can stay registered. See the [matched benchmarks](benchmark.md#q4_k-and-q8_0-routed-experts) before choosing a format for concurrent playback.
 
-Q8_0 needs the current native runtime and Python CLI together. The published RC4 binaries predate it. On Linux, [build the CUDA targets](../README.md#build-from-source), then run the following in a fresh virtual environment from the repository root.
+Both the 0.1.0 wheel and Windows ZIP include Q8_0 support. To upgrade from a preview wheel and try the model, run
 
 ```sh
-python -m pip install .
-export PATH="$PWD/build:$PWD/build/cargo/release:$PATH"
-export FD3_LIBRARY="$PWD/build/libfd3_api.so"
+python -m pip install -U faster-drama3
 fd3 model pull drama-3-q8
 fd3 model check drama-3-q8 --verify
 fd3 generate -m drama-3-q8 -t "The last train leaves at seven." --auto --compact-tower --vram-mib 6144 --seed 17 -o q8.wav
@@ -61,12 +59,12 @@ The example uses a 9 GiB expert target. Test with the actual desktop workload an
 
 ## Replay the eight-stream HTTP benchmarks
 
-Use a Linux GPU with room for all 256 experts per layer and eight sessions. Run from the repository root with the RC4 server wheel installed. The harness starts its own loopback service and checks full GPU residency. Stop other GPU workloads first.
+Use a Linux GPU with room for all 256 experts per layer and eight sessions. Run from the repository root with the server wheel installed. The harness starts its own loopback service and checks full GPU residency. Stop other GPU workloads first.
 
 Put a compatible base model at `drama3.gguf` or change the path below. In `refs/`, supply three short mono 44.1 kHz PCM16 clips named `a.wav`, `b.wav`, `c.wav` with matching UTF-8 transcripts `a.txt`, `b.txt`, `c.txt`. Add `story.txt` with a passage lasting about 42 seconds. The original clips encoded to 71, 105 and 72 frames. Use your own material. The workload is reproducible, but the audio length, routing and timings will vary.
 
 ```sh
-python -m pip install "faster-drama3[server]==0.1.0rc4"
+python -m pip install "faster-drama3[server]==0.1.0"
 export FD3_DECODE_BATCH=8
 LIB=$(python -c 'from faster_drama3 import _bundle; print(_bundle.library())')
 python bench/http_sweep.py drama3.gguf refs takes --library "$LIB" --sessions 8 --repeat 2 --scenarios same switch mixed burst long
