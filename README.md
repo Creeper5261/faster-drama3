@@ -17,7 +17,7 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -33,11 +33,11 @@ For the [**Windows RC4 ZIP**](https://github.com/Creeper5261/faster-drama3/relea
 
 Choose **one** way to register the model as `drama-3`:
 
-- **Download** — Accept the license on [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF), set `HF_TOKEN` with read access and run `fd3 model pull`. Run it again to resume.
+- **Download** — Run `fd3 model pull` to download and verify the model from [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF). No login or token required. Repeat the command to resume.
 - **Existing GGUF** — Run `fd3 model import "model.gguf"` with your file path. Keep the original file in place.
 - **Official FP8 checkpoint** — Run `fd3 model import "official-folder" --resume` with the index, shards, config, tokenizer and codec.pth in that folder. Repeat the same command to resume.
 
-Local imports require no Hub login. Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
+Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
 
 Generate speech, then clone a voice using a mono 44.1 kHz PCM16 WAV you may use. Substitute its actual transcript. The first command also makes a synthetic reference you can use for this check.
 
@@ -211,7 +211,7 @@ For offline setup, save the files listed in `runtime.lock.json` under their orig
 
 Reuse an existing single-file GGUF that includes the backbone, all experts, speech tower and codec. Split model and projector files are unsupported.
 
-For the pinned [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF), accept the license on Hugging Face and set `HF_TOKEN` with read access. Repeat `fetch` to resume an interrupted download.
+Download and verify the pinned [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) with the commands below. You can ignore RC4’s token reminder for this public file. Repeat `fetch` to resume an interrupted download.
 
 ```powershell
 .\fd3.exe model info
@@ -308,4 +308,4 @@ This mode uses the original GGUF. For explicit reads, build a lossless expert pa
 
 ## Licensing
 
-The engine code is licensed under [MIT](LICENSE). Drama-3 weights and their quantized derivatives are subject to the [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE). Review Section III before commercial use. Hosted Services as defined there require a separate written license. Recordings and third-party runtimes have their own terms.
+The engine code is licensed under [MIT](LICENSE). Drama-3 weights and their quantized derivatives are subject to the [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE). Review Section III before commercial use. Hosted Services as defined there require a separate written license. If you offer speech generation to others, bind users to the restrictions in Section IV(b) or stronger terms. Recordings and third-party runtimes have their own terms.

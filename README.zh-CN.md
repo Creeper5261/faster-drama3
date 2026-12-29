@@ -17,7 +17,7 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -33,11 +33,11 @@ pip install faster-drama3
 
 任选一种方式将模型注册为 `drama-3`。
 
-- **直接下载** — 在 [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF) 接受许可，设置有读取权限的 `HF_TOKEN`，执行 `fd3 model pull`。中断后重复执行即可续传。
+- **直接下载** — 执行 `fd3 model pull`，从 [Hugging Face](https://huggingface.co/dat218/faster-drama3-GGUF) 下载并校验模型。无需登录或设置令牌。中断后重复执行即可续传。
 - **已有 GGUF** — 用实际文件路径执行 `fd3 model import "model.gguf"`。注册只记录路径，请保留原文件。
 - **官方 FP8 权重** — 将索引、分片、配置、分词器和 codec.pth 放在同一目录，执行 `fd3 model import "official-folder" --resume`。中断后重复执行即可继续转换。
 
-本地导入无需登录。可用 `fd3 model list --json` 检查注册结果，用 `FD3_HOME` 修改默认注册表与模型根目录（`~/.faster-drama3`）。
+可用 `fd3 model list --json` 检查注册结果，用 `FD3_HOME` 修改默认注册表与模型根目录（`~/.faster-drama3`）。
 
 第二条命令可使用第一条生成的 WAV 测试克隆，也可替换为有使用权的单声道 44.1 kHz PCM16 WAV 和准确转写。
 
@@ -211,7 +211,7 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 
 已有模型可以直接复用。请选择包含主干、全部专家、语音塔和编解码器的单文件 GGUF。拆分的主模型和投影文件无法直接使用。
 
-下载 [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) 前请在模型页面接受许可，并设置有读取权限的 `HF_TOKEN`。中断后重复执行 `fetch` 即可续传。
+运行以下命令下载并校验 [Drama-3 GGUF](https://huggingface.co/dat218/faster-drama3-GGUF)。RC4 仍会提示设置令牌，公开下载可直接忽略此提示。中断后重复执行 `fetch` 即可续传。
 
 ```powershell
 .\fd3.exe model info
@@ -308,4 +308,4 @@ $env:FD3_SSD_PREFIX = "1"
 
 ## 许可
 
-引擎代码采用 [MIT](LICENSE) 许可。Drama-3 权重及量化版本适用 [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE)。商用前请查看第 III 节。向第三方提供符合协议定义的托管服务需要单独取得书面许可。录音与第三方运行库另有使用条款。
+引擎代码采用 [MIT](LICENSE) 许可。Drama-3 权重及量化版本适用 [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE)。商用前请查看第 III 节。向第三方提供符合协议定义的托管服务需要单独取得书面许可。向他人提供语音生成功能时，须以有约束力的条款落实第 IV(b) 节或更严格的使用限制。录音与第三方运行库另有使用条款。
