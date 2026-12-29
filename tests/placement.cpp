@@ -22,11 +22,29 @@ int main() {
     check(three && three->slots==3 && three->total==111);
     auto full=PoolCost{90,10,5,3}.fit(std::numeric_limits<Bytes>::max(),1);
     check(full && full->slots==256 && full->total==860);
-    // Half MiB units. A 65 MiB deficit at 512 rows costs two 67.5 MiB
-    // steps, with the second reserved for variance on the next warmup.
+    // 512 positions, compact Tower, two Windows sessions. Keep byte
+    // precision between the live probe and the next whole-MiB plan cap.
+    constexpr Bytes mib=1u<<20;
+    const PoolCost desktop{3474620960,206*mib,73864224,70778880};
+    const auto paired=desktop.fit(10240*mib,2);
+    check(paired && paired->slots==99 && (paired->total+mib-1)/mib==10206);
+    const auto replay=[&](Bytes free, unsigned slots, Bytes cap) {
+        const auto required=384*mib+desktop.sibling;
+        auto next=free*mib>=required ? paired : desktop.retry(paired->total,2,required-free*mib);
+        check(next && next->slots==slots && (next->total+mib-1)/mib==cap);
+        const auto replan=desktop.fit(cap*mib,2);
+        check(replan && replan->slots==slots);
+    };
+    replay(530,97,10071);
+    replay(514,96,10003);
+    replay(525,97,10071);
+    replay(590,99,10206);
+    replay(636,99,10206);
+    const auto laptop=desktop.fit(4096*mib,2);
+    check(laptop && laptop->slots==8);
+    const auto reduced=desktop.retry(laptop->total,2,65*mib);
+    check(reduced && reduced->slots==6 && (reduced->total+mib-1)/mib==3928);
     const PoolCost price{5940,412,155,135};
-    auto retry=price.retry(20412,2,130);
-    check(retry && retry->total==20142 && retry->slots==102);
     check(!price.retry(20412,2,0));
     check(!price.retry(20412,2,20413));
     check(!price.retry(6352,2,1));
