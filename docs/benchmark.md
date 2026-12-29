@@ -30,6 +30,21 @@ The [client](../python/faster_drama3/_benchmark.py) times local HTTP delivery, r
 
 The [playback calculation](../python/faster_drama3/_playback.py) simulates consumption at 44.1 kHz. It excludes the output device and player. At nine trials, nearest-rank P95 is the slowest observation.
 
+## Windows HTTP measurements on an RTX 5070
+
+These runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The host ran Windows 11 on a Core i5-14600KF with 32 GB RAM and a desktop RTX 5070 (12 GB, driver 621.24).
+
+Run the two local checks above with `--observe-gpu 0` on both commands, then repeat with `--vram 6G` and fresh report names. Each row covers one warm-up followed by nine measured requests (the three default lines repeated three times, seed 17). Each input produced the same PCM hash across all repeats and configurations.
+
+| Plan | Clients / sessions | First PCM / 200 ms ready (median ms) | Whole per request | Steady | Aggregate | Stalls at 200 ms | Extra VRAM (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 4 GiB | 1 / 1 | 265 / 386 | 1.67× | 1.85× | 1.67× | 0/9 | 4,096 |
+| 4 GiB | 2 / 2 | 356 / 532 | 1.08× | 1.20× | 2.08× | 2/9 | 4,421 |
+| 6 GiB | 1 / 1 | 201 / 307 | 1.86× | 2.09× | 1.86× | 0/9 | 6,057 |
+| 6 GiB | 2 / 2 | 311 / 469 | 1.32× | 1.49× | 2.54× | 2/9 | 6,129 |
+
+Extra VRAM is the sampled board peak minus initial board usage. With 6 GiB, two clients delivered 36.50 seconds of audio in 14.37 seconds, compared with 19.60 seconds for one client. The simulated 200 ms playback buffer ran dry on two of the nine requests with two clients.
+
 ## Historical base-model measurements
 
 The [README tables](../README.md#benchmarks) use an earlier native build with all 256 experts per layer, Q4_K routed weights and compact Tower. The laptop used a calibrated expert profile. The 4090 held all experts on one GPU. These measurements predate RC2 and do not evaluate SSD mode.
