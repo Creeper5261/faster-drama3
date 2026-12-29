@@ -116,17 +116,17 @@ Batching starts with at least three active decoders and full expert residency. A
 
 The long run delivered 335 seconds of audio in about 20 seconds. The mixed run includes waiting behind other users. For interactive clients, limit the queue or leave sessions available for new requests.
 
-An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. The Windows 4 GiB two-stream result comes from RC4. Other rows and single-stream results use earlier builds. SSD mode was off.
+An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. We retested both two-stream configurations on the same laptop under Windows and WSL2. Single-stream and RTX 4090 figures come from earlier builds. SSD mode was off.
 
 | RTX GPU · OS | Configuration | Single · whole | Single · steady | Two · combined | Single · first PCM¹ | Single · VRAM² |
 |---|---|---:|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.19×** | 168 ms | 3,938 MiB |
-| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
-| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
-| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.28×** | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | **2.45×** | 163 ms | 5,973 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.23×** | 181 ms | 3,970 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | **2.41×** | 165 ms | 5,996 MiB |
 | 4090 · Linux | GPU resident | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
-**1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
+**1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM.
 
 **16 GiB process limit.** On the RTX 4060 Laptop with a 4 GiB VRAM budget, Windows RC4 reached **1.86× whole, 2.09× steady** and 165 ms median first PCM. With the [SSD cache](#optional-low-memory-mode), peak working set fell from 16.0 to 13.5 GiB at 1.56× whole and 1.80× steady. Each mode ran six hot requests on a 48 GB host. The limit applied to the process working set only. Windows could still cache the model in spare RAM.
 
@@ -152,11 +152,28 @@ Review **`fd3-bench.md`** and paste the full report into a [GitHub issue](https:
 
 ### Benchmark concurrent streams
 
-After registering the model, run on an idle GPU. The first command repeats the Windows 4 GiB two-stream test. The second is a quick eight-stream check on Linux. Each starts its own server and reports `throughput_x`.
+**Combined throughput** is the total duration of audio from both streams divided by elapsed wall time. The two sessions share model weights and keep separate generation state.
 
-```powershell
-fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 2 -t "I saved you a seat." -t "Please close the door." --report paired.json
+| RTX GPU · OS | Configuration | Requests | Combined throughput | Median first PCM | Extra VRAM |
+|---|---|---:|---:|---:|---:|
+| 4060 Laptop · Windows | 4 GiB | 24 | 2.28× | 251 ms | 3,976 MiB |
+| 4060 Laptop · Windows | 6 GiB | 24 | 2.45× | 238 ms | 6,011 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 24 | 2.23× | 244 ms | 4,489 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 24 | 2.41× | 228 ms | 6,014 MiB |
+| 4090 · Linux | GPU resident | 12 | 10.35× | 57 ms | 21,004 MiB |
+
+On the RTX 4060 Laptop, we ran the bilingual workload from [`42162b6`](https://github.com/Creeper5261/faster-drama3/commit/42162b68efd887a4f2446628faf9d81963e371e2) twice per configuration. Each fresh start included one cold request, 12 warm-up requests and 12 hot requests. Throughput and first PCM cover all 24 hot requests. The 4090 result comes from six pairs in an earlier native API test.
+
+For the laptop, extra VRAM is the largest increase in total GPU memory usage across both runs, including other processes. WSL2 read the same GGUF from a mounted Windows drive. With a 4 GiB budget, the increase peaked at 4,489 MiB during warm-up and 4,067 MiB during hot requests.
+
+After registering the model, run these commands one at a time from the repository root on an idle GPU. Read **Aggregate x** in the **Hot** row. Choose new report names for a second run.
+
+```sh
+python bench/community.py --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
+python bench/community.py --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
 ```
+
+For a quick eight-stream check on Linux, read `throughput_x` in the report.
 
 ```sh
 FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessions 8 --clients 8 --repeat 8 --report eight.json
@@ -165,13 +182,6 @@ FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessi
 [Replay the three 4090 HTTP workloads](docs/runtime.md#replay-the-eight-stream-http-benchmarks) with reference clips and a long passage. The quick check above uses short lines only.
 
 [How it works](docs/performance.md) · [Benchmark details](docs/benchmark.md) · [Runtime settings](docs/runtime.md) · [Streaming from C](docs/streaming.md)
-
-**Two streams** share one set of weights. For each pair, divide the sum of both audio durations by the time from the first request starting to the last one finishing. This measures throughput across two jobs. Each session still needs its own working memory.
-
-| RTX GPU · OS | Pairs | Combined throughput | Median first PCM | Extra VRAM |
-|---|---:|---:|---:|---:|
-| 4060 Laptop · WSL2 | 6 | 2.13× | 296 ms | 3,966 MiB |
-| 4090 · Linux | 6 | 10.35× | 57 ms | 21,004 MiB |
 
 <details>
 <summary>Reference reuse, long text and test setup</summary>
@@ -187,7 +197,7 @@ Three requests reused the same encoded reference and cached prefix. The long-tex
 | 4060 Laptop · WSL2 | Long text | 1.92× | 2.00× | 722 ms | 3,987 MiB |
 | 4090 · Linux | Long text | 6.46× | 6.77× | 250 ms | 20,891 MiB |
 
-The tests used Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
+The tests used Q4_K experts and compact Tower. The single-stream test for short prompts repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
 
 RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · calibrated expert placement. RTX 4090 24 GB · Xeon Silver 4316 · Linux. [Run your own benchmark](#benchmark-your-gpu).
 

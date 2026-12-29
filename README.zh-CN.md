@@ -116,17 +116,17 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 长文测试约 20 秒生成合计 335 秒音频。混合负载的首包包含等待其他用户完成的时间。交互场景建议限制队列长度，或为新请求留出空闲会话。
 
-在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后共用 **17.3 秒生成 32.3 秒语音**（9 次短句请求）。Windows 4 GiB 双路数据来自 RC4，其余为早期版本实测，均未开启 SSD 模式。
+在 Windows 上，RTX 4060 Laptop 使用 4 GiB 显存方案，预热后用 **17.3 秒生成 32.3 秒语音**（9 次单路短句请求）。下表中，4060 Laptop 的四组双路数据来自同机复测，单路和 4090 数据沿用早期版本的结果。测试均关闭 SSD 模式。
 
 | RTX 显卡 · 系统 | 配置 | 单路整句 | 单路稳态 | 双路总吞吐 | 单路首包¹ | 单路显存² |
 |---|---|---:|---:|---:|---:|---:|
-| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.19×** | 168 ms | 3,938 MiB |
-| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | — | 163 ms | 5,973 MiB |
-| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.13×** | 181 ms | 3,970 MiB |
-| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | — | 165 ms | 5,996 MiB |
+| 4060 Laptop · Windows | 4 GiB | 1.87× | 2.06× | **2.28×** | 168 ms | 3,938 MiB |
+| 4060 Laptop · Windows | 6 GiB | 2.10× | 2.30× | **2.45×** | 163 ms | 5,973 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 1.83× | 1.99× | **2.23×** | 181 ms | 3,970 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 2.01× | 2.19× | **2.41×** | 165 ms | 5,996 MiB |
 | 4090 · Linux | 专家全驻留 | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
-**1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。横线表示该配置没有双路实测数据。
+**1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。
 
 **进程工作集限制为 16 GiB 时**，RTX 4060 Laptop 在 4 GiB 显存预算下跑出 **整句 1.86×、稳态 2.09×**，首包中位数为 165 ms。开启 [SSD 缓存](#可选低内存模式)后，工作集峰值从 16.0 降至 13.5 GiB，整句 1.56×、稳态 1.80×。两种模式均用 Windows RC4 测了 6 次热请求。实机装有 48 GB 内存，Windows 仍可用进程限额外的内存缓存模型文件。
 
@@ -152,11 +152,28 @@ fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --communi
 
 ### 复现并发测试
 
-注册模型后，在空闲 GPU 上运行。第一条复现 Windows 4 GiB 双路短句测试，第二条在 Linux 上快速检查八路总吞吐。两条命令都会启动独立服务，结果查看 `throughput_x`。
+两个会话共享模型权重，各自保留生成状态。**双路总吞吐**等于两路生成的音频总时长除以实际耗时。
 
-```powershell
-fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 2 -t "I saved you a seat." -t "Please close the door." --report paired.json
+| RTX 显卡 · 系统 | 配置 | 请求数 | 双路总吞吐 | 首包中位数 | 新增显存 |
+|---|---|---:|---:|---:|---:|
+| 4060 Laptop · Windows | 4 GiB | 24 | 2.28× | 251 ms | 3,976 MiB |
+| 4060 Laptop · Windows | 6 GiB | 24 | 2.45× | 238 ms | 6,011 MiB |
+| 4060 Laptop · WSL2 | 4 GiB | 24 | 2.23× | 244 ms | 4,489 MiB |
+| 4060 Laptop · WSL2 | 6 GiB | 24 | 2.41× | 228 ms | 6,014 MiB |
+| 4090 · Linux | 专家全驻留 | 12 | 10.35× | 57 ms | 21,004 MiB |
+
+4060 Laptop 使用 [`42162b6`](https://github.com/Creeper5261/faster-drama3/commit/42162b68efd887a4f2446628faf9d81963e371e2) 的中英短句测试。每档独立启动两次，每次跑 1 条冷启动请求、12 条预热请求和 12 条热态请求。两轮共 24 条热态请求用于计算吞吐和首包中位数。4090 沿用此前通过原生接口测得的 6 对并发请求结果。
+
+笔记本的新增显存取两轮全程的整卡最大增量，包含其他进程的影响。WSL2 从挂载的 Windows 盘读取同一份 GGUF。在 WSL2 的 4 GiB 档，预热时整卡增量达到 4,489 MiB，热态峰值为 4,067 MiB。
+
+注册模型后，等 GPU 空闲时在仓库根目录依次运行以下命令，查看报告 **Hot** 行的 **Aggregate x**。复测时请换用新的报告文件名。
+
+```sh
+python bench/community.py --vram 4G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-4g.md
+python bench/community.py --vram 6G --sessions 2 --clients 2 --repeat 4 --seed 17 --community paired-6g.md
 ```
+
+在 Linux 上运行下面的命令，查看八路短句总吞吐 `throughput_x`。
 
 ```sh
 FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessions 8 --clients 8 --repeat 8 --report eight.json
@@ -165,13 +182,6 @@ FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessi
 [复现 4090 表格中的三种 HTTP 负载](docs/runtime.md#replay-the-eight-stream-http-benchmarks) · 长文八路、缓存角色轮换和 312 次混合请求需要参考音频和长文。上面的快速检查只使用短句。
 
 [执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
-
-**双路总吞吐**按两段音频的总时长除以从第一条请求开始到最后一条完成的耗时计算。两路只加载一份权重，每个会话仍需要独立的工作内存。
-
-| RTX 显卡 · 系统 | 请求对数 | 双路总吞吐 | 首包中位数 | 新增显存 |
-|---|---:|---:|---:|---:|
-| 4060 Laptop · WSL2 | 6 | 2.13× | 296 ms | 3,966 MiB |
-| 4090 · Linux | 6 | 10.35× | 57 ms | 21,004 MiB |
 
 <details>
 <summary>参考复用、长文和测试条件</summary>
