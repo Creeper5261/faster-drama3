@@ -32,7 +32,7 @@ The [playback calculation](../python/faster_drama3/_playback.py) simulates consu
 
 ## Windows measurements on a desktop RTX 5070
 
-These runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
+The initial runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
 
 | Component | Test system |
 |---|---|
@@ -42,7 +42,7 @@ These runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://githu
 | Model storage | Samsung SSD 990 EVO Plus 2 TB, NVMe |
 | Software | Windows 11 build 26300, Balanced power plan, NVIDIA driver 621.24 |
 
-### Local HTTP
+### RC1 local HTTP
 
 Run the two local checks above with `--observe-gpu 0` on both commands, then repeat with `--vram 6G` and fresh report names. Each row covers one warm-up followed by nine measured requests (the three default lines repeated three times, seed 17). Each input produced the same PCM hash across all repeats and configurations.
 
@@ -55,7 +55,7 @@ Run the two local checks above with `--observe-gpu 0` on both commands, then rep
 
 Extra VRAM is the sampled board peak minus initial board usage. With 6 GiB, two clients delivered 36.50 seconds of audio in 14.37 seconds, compared with 19.60 seconds for one client. The simulated 200 ms playback buffer ran dry on two of the nine requests with two clients.
 
-### Single-session warm-up check
+### RC1 single-session warm-up check
 
 The [historical laptop results](#historical-base-model-measurements) used native generation with a different seed schedule. To explore the gap, I timed synchronous `pool.speak` calls in a fresh RC1 process per row. I used the [three-line workload](../bench/session_sweep.py) with seeds 17, 901 and 17, the sampling settings below, compact Tower, 512 positions, one session and the default voice. I used the SDK's default expert placement warm-up without an external profile.
 
@@ -69,6 +69,40 @@ Before timing the same nine calls, I either generated line 1 once or generated l
 | 6 GiB | 1, 2, 3 | 181 | 2.07× | 2.49× | 2.33× | 14.66 | 26.75 |
 
 At 6 GiB, warming all three inputs cut the nine measured calls by 1.99 seconds but added 5.98 seconds to the batch including warm-up. This check measures reuse of known prompts. Each configuration ran once, with a shared OS file cache. The historical laptop used a calibrated profile and generated 32.32 seconds. Its exact build and profile were unavailable for this check, so the figures cannot isolate GPU performance.
+
+### RC4 follow-up at DDR4-3200
+
+The same desktop now reported 3,200 MT/s on both DIMMs. The driver, GGUF, and 512-position compact Tower settings were unchanged. I used the Windows CUDA 13 wheel from [RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4). Each completed SDK launch created a fresh pool and ran zero, one or three extra serial requests before timing nine calls with the per-line seeds above. The SDK still performed its internal calibration. Windows file caching was shared across launches.
+
+The three speed columns use **steady rate** for one client and **aggregate throughput** for two. The remaining columns describe the three-line warm-up. Stalls count requests that exhausted a simulated 200 ms buffer.
+
+| Clients | Budget | No extra warm-up | One line | Three lines | Median first PCM (ms) | Stalls | Median GPU use | Min free VRAM (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 4 GiB | 1.92× | 2.63× | 2.67× | 152 | 0/9 | 51% | 6314 |
+| 1 | 6 GiB | 3.07× | 2.99× | 3.20× | 137 | 0/9 | 60% | 4292 |
+| 1 | 8 GiB | 3.37× | 3.52× | 3.57× | 122 | 0/9 | 66% | 2153 |
+| 1 | 10 GiB | 3.73× | 3.89× | 3.81× | 111 | 0/9 | 73% | 165 |
+| 2 | 4 GiB | 2.85× | 2.94× | 2.85× | 256 | 0/9 | 62% | 6230 |
+| 2 | 6 GiB | 3.42× | 3.53× | 3.63× | 217 | 0/9 | 74% | 4246 |
+| 2 | 8 GiB | 4.09× | 4.18× | 4.26× | 186 | 0/9 | 82% | 2289 |
+| 2 | 9.75 GiB | 4.43× | 4.64× | 4.76× | 164 | 0/9 | 86% | 637 |
+
+The first 4 GiB run was the first model load of this sweep. From pool creation to first PCM it took 17.84 s. A fresh process repeating that zero-warm-up test later took 4.56 s and measured 2.57× steady. The original observation stays in the table.
+
+The 10 GiB two-session plan selected 99 slots and estimated 10,206 MiB. Only one of ten ordinary SDK launches created both sessions. That run warmed one line and reached 4.51× combined with 0/9 stalls. The other nine failed **before** application warm-up, so there is no zero- or three-line rate at this budget. The first CLI run succeeded at 4.60× combined. A later CLI run at the same cap also failed to create the second session.
+
+At 512 positions the [fork check](../src/session.cpp#L413-L427) needs 206 MiB plus a [384 MiB reserve](../src/session.cpp#L313-L343). In two additional SDK launches, `cudaMemGetInfo` returned 530 and 514 MiB immediately before the second fork. Both failed. Separate initialization probes failed at 525 MiB and succeeded twice at 636 MiB. The 9.75 GiB (9,984 MiB) control used 95 slots and the probe showed 880 MiB free. The reserve was unchanged.
+
+I also reran RC1 with the current memory configuration. The table compares single-client steady rates.
+
+| Budget | Lines warmed | RC1, 2667 MT/s | RC1, 3200 MT/s | RC4, 3200 MT/s |
+|---:|---:|---:|---:|---:|
+| 4 GiB | 1 | 1.85× | 2.59× | 2.63× |
+| 4 GiB | 3 | 2.20× | 2.67× | 2.67× |
+| 6 GiB | 1 | 2.31× | 3.16× | 2.99× |
+| 6 GiB | 3 | 2.60× | 3.15× | 3.20× |
+
+The earlier RC1 checks reached 397 MiB of available host RAM. The minimum across the four RC1 repeats was 2,587 MiB. Memory pressure, the OS cache and background load also changed. These observations cannot separate a DRAM speed effect from those other changes. Each cell is a single nine-call sweep.
 
 ## Historical base-model measurements
 
