@@ -17,7 +17,7 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -128,6 +128,26 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
 
+### Benchmark your GPU
+
+Follow [Quick start](#quick-start) to install the Python wheel and register `drama-3`. Extract the [main branch ZIP](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip) and run one command from the repository root. This works with the RC4 wheel and requires no build.
+
+```sh
+python bench/community.py
+```
+
+The default **4 GiB, single-stream** run measures Cold, Warm and Hot over 13 requests. It records hardware, time to first audio, real-time speed and resource use. To use an existing GGUF directly, append `-m "model.gguf"`.
+
+If `fd3 bench --help` lists `--community`, you can run the same check without a checkout.
+
+```sh
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
+```
+
+Review **`fd3-bench.md`** and paste the full report into a [GitHub issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20) titled, for example, `[Bench] RTX 4060 Laptop · Windows · 4 GiB`. Nothing is uploaded automatically. Include all three phases and keep raw JSON, audio and model files local.
+
+[Two-stream test and how to read the results](docs/benchmark.md#run-a-local-check)
+
 ### Benchmark concurrent streams
 
 After registering the model, run on an idle GPU. The first command repeats the Windows 4 GiB two-stream test. The second is a quick eight-stream check on Linux. Each starts its own server and reports `throughput_x`.
@@ -167,7 +187,7 @@ Three requests reused the same encoded reference and cached prefix. The long-tex
 
 The tests used Q4_K experts and compact Tower. The short test repeated two Chinese lines and one English line three times after warm-up, without a reference. Seeds 17, 901, 17 · temperature 0.7 · top-k 30 · top-p 0.7. Excludes model loading and file writes.
 
-RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · calibrated expert placement. RTX 4090 24 GB · Xeon Silver 4316 · Linux. [Run your own benchmark](#hardware-and-performance).
+RTX 4060 Laptop 8 GB · Core i7-13650HX · 48 GB RAM · Windows 11 / WSL2 · calibrated expert placement. RTX 4090 24 GB · Xeon Silver 4316 · Linux. [Run your own benchmark](#benchmark-your-gpu).
 
 </details>
 
@@ -249,15 +269,13 @@ Use speed 1.0. The server listens on loopback without authentication. Keep it of
 
 ## Hardware and performance
 
-Use an x86-64 CPU with AVX2, FMA and F16C. On WSL, store weights in the Linux filesystem for faster loading.
+Use an x86-64 CPU with AVX2, FMA and F16C.
+
+**WSL 2.** Keep the GGUF in the Linux filesystem for faster startup. FD3 memory-maps the weights. When a page is missing from the Linux cache, reading it from a mounted Windows drive adds a trip across the filesystem boundary. Expect the largest delays at startup or under memory pressure. [How to check storage effects](docs/benchmark.md#wsl-2-and-model-location)
 
 A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for the full model. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
-```powershell
-.\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --brief --report run01.json
-```
-
-Drag the model onto `fd3-bench.cmd` for the same workflow. Use a fresh report filename each time. For long scripts, split at sentence boundaries. The reference, text and generated audio share the context limit.
+For a quick check with the Windows RC4 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
 
 ## Build from source
 

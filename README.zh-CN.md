@@ -17,7 +17,7 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows RC4](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.4) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -128,6 +128,26 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 **1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。横线表示该配置没有双路实测数据。
 
+### 一键测速与提交结果
+
+想知道自己的显卡能跑多快？按[快速开始](#快速开始)安装 Python 包并注册 `drama-3`，解压[主分支源码](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip)，在仓库根目录运行一条命令。可直接复用 pip 安装的 RC4，无需编译。
+
+```sh
+python bench/community.py
+```
+
+默认按 **4 GiB、单路** 测试冷启动、预热和热态，共 13 次请求，自动记录硬件、首包、实时倍率和资源占用。已有 GGUF 可在命令后加 `-m "model.gguf"`。
+
+如果 `fd3 bench --help` 里已有 `--community`，也可以直接运行下面这条等效命令，省去下载源码这一步。
+
+```sh
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
+```
+
+打开生成的 **`fd3-bench.md`**，检查后将全文粘贴到 [GitHub Issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20)，标题可用 `[Bench] RTX 4060 Laptop · Windows · 4 GiB`。命令不会自动上传。请保留三个阶段的表格，原始 JSON、音频和模型留在本地。
+
+[双路测速与结果解读](docs/benchmark.md#run-a-local-check)
+
 ### 复现并发测试
 
 注册模型后，在空闲 GPU 上运行。第一条复现 Windows 4 GiB 双路短句测试，第二条在 Linux 上快速检查八路总吞吐。两条命令都会启动独立服务，结果查看 `throughput_x`。
@@ -167,7 +187,7 @@ FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessi
 
 测试使用 Q4_K 专家权重和紧凑 Tower。短句为无参考单路生成，预热后将两句中文和一句英文重复三轮。种子依次为 17、901、17，温度 0.7，top-k 30，top-p 0.7。计时不含加载模型与文件写入。
 
-RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WSL2 和校准后的专家布局。RTX 4090 24 GB 搭配 Xeon Silver 4316，运行 Linux。[在自己的设备上测速](#硬件与测速)。
+RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WSL2 和校准后的专家布局。RTX 4090 24 GB 搭配 Xeon Silver 4316，运行 Linux。[在自己的设备上测速](#一键测速与提交结果)。
 
 </details>
 
@@ -249,15 +269,13 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 ## 硬件与测速
 
-CPU 需支持 x86-64、AVX2、FMA 和 F16C。使用 WSL 时，建议把权重放在 Linux 文件系统中以加快加载。
+CPU 需支持 x86-64、AVX2、FMA 和 F16C。
+
+**使用 WSL 2 时，建议把 GGUF 放在 Linux 文件系统里。** FD3 默认通过内存映射按需读取权重。从挂载的 Windows 盘加载模型时，Linux 缓存里缺少的权重页要跨系统读取，冷启动慢一些很正常。内存紧张时，已经读过的页也可能被回收，生成过程中就得重新读取。[如何判断模型存放位置的影响](docs/benchmark.md#wsl-2-and-model-location)
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。完整模型建议配备 32 GB 系统内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 
-```powershell
-.\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --brief --report run01.json
-```
-
-也可以将模型拖到 `fd3-bench.cmd` 上。每次测速请使用新报告名。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
+Windows RC4 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
 
 ## 源码构建
 

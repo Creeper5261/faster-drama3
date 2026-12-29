@@ -2,37 +2,94 @@
 
 [Performance overview](performance.md) · [Published results](../README.md#benchmarks) · [Runtime settings](runtime.md)
 
-For interactive speech, measure how long it takes to fill a playback buffer. For a batch of clips, measure elapsed time until the last clip finishes. Both can differ substantially from the speed observed after the first packet.
-
 ## Run a local check
 
-From the Windows `bin` directory after setup, use a new report filename for each run.
+Use the Python environment from [Quick start](../README.md#quick-start). With the wheel installed and `drama-3` registered, extract the [main branch ZIP](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip) and open a terminal in its root. Run either command, or run both in sequence on an idle GPU.
+
+```sh
+python bench/community.py
+python bench/community.py --sessions 2 --clients 2 --community fd3-bench-dual.md
+```
+
+The first command writes **`fd3-bench.md`** for one stream. The second measures two simultaneous clients sharing one model and one 4 GiB budget. Each command starts its own local server and closes it afterwards. Use a fresh filename on each run. To use a GGUF without registering it, append `-m "model.gguf"` with your own file path.
+
+The [launcher](../bench/community.py) uses the checkout's Python client and the installed wheel's native library. It works with RC4 without a compiler or a separate server. The RC4 wheel and Windows ZIP predate the `--community` flag. If `fd3 bench --help` already lists it, the equivalent single-stream command works from any writable directory.
+
+```sh
+fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --community fd3-bench.md
+```
+
+### Share a result
+
+1. Open the Markdown file and review the hardware, driver, RAM, sampled model and library fingerprints, and measurements. The command only saves files locally.
+2. [Open a benchmark issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20). Use a title such as `[Bench] RTX 5070 · Windows · 4 GiB`. Paste the full Markdown directly into the issue body so the tables render. Include both reports in one issue if you tested two configurations.
+3. Mention the installation method, any non-default flags and relevant conditions such as battery power, other GPU loads or a WSL-mounted Windows drive. For a source build, include the commit if known. Keep local paths, credentials, recordings, weights and raw JSON private.
+
+If a hardware reading shows `n/a`, add it manually if known. If a run fails, include the last error and the command with personal paths removed. For a budget failure, include the session count and any free/required MiB the error reports. A failed run has no throughput score.
+
+### What the default run measures
+
+The `--community` option enables `--phases`. The [client](../python/faster_drama3/_benchmark.py) runs 13 local HTTP requests on one pool with compact Tower, 512 positions, the default voice, seed 17, temperature 0.7, top-k 30 and top-p 0.7. The `bilingual-v1` workload has two Chinese lines and one English line.
+
+| Phase | Default requests | What to look at |
+|---|---:|---|
+| Cold | 1 | Time from runtime start to first PCM and 200 ms of buffered audio, including model loading and calibration |
+| Warm | 6 | Two passes over all three lines, including the first use of lines two and three |
+| Hot | 6 | The same two passes again on the resident pool, with no intervening restart |
+
+Cold leaves the OS file cache intact. Its wall time and aggregate rate include startup. The table's first PCM, ready and whole-request metrics start at the HTTP request. Read the separate **From start** line for the full wait. Each request must reach EOS, and repeated inputs must produce matching PCM hashes within the run.
+
+| To change the run | Option |
+|---|---|
+| Test another GPU budget | `--vram 6G --community fd3-bench-6g.md` |
+| Collect nine requests in each of Warm and Hot | `--repeat 3` |
+| Replace the three standard lines | Repeat `-t "Your own line."` for each input. The report labels this workload custom. |
+| Monitor a particular board | `--observe-gpu 0` selects the physical monitoring index. It does not select the CUDA execution device. |
+| Save a private diagnostic trace | `--report fd3-bench-local.json` adds packet timings, PCM hashes and resource samples. Use a different filename from the Markdown report. |
+
+With the direct CLI, `--phases` also works without a Markdown file. Phased measurements need a private `-m` runtime that stays resident. Use the classic check below for a running server.
+
+## Reading the report
+
+For a single listener, start with **Ready** and **Stalled**. For a queue of jobs, compare **Aggregate** at the same concurrency. A 4× aggregate rate for two clients describes their combined output.
+
+| Column | JSON field | Calculation |
+|---|---|---|
+| First PCM | `first_ms` | Request start to first nonempty PCM packet |
+| Ready | `ready_ms` | Time to accumulate 8,820 samples (200 ms), or completion for a shorter clip |
+| Whole | `whole_x` | Total audio duration divided by summed request times, including queueing |
+| Steady | `steady_x` | Audio after each first packet divided by summed first-to-last packet intervals. Unavailable if any clip has only one packet |
+| Aggregate | `throughput_x` | Total audio duration divided by elapsed wall time across all clients in that phase |
+| Stalled | `stalled_requests` | Requests that would exhaust a simulated 200 ms playback buffer |
+
+The [playback calculation](../python/faster_drama3/_playback.py) runs at 44.1 kHz and excludes the output device. At six or nine requests, nearest-rank P95 is the slowest observation.
+
+**GPU budget.** Compare the requested limit, effective cap and plan estimate with the sampled board delta. After the first session calibrates, the pool can make up to two more attempts with fewer expert slots to admit the remaining sessions. It keeps the session count, context and Tower precision. Retries count towards startup. A current native library reports free MiB and the requirement including reserve. The RC4 library only reports refusal, so those readings are unavailable.
+
+**Resources.** Sampling runs about every 200 ms and can miss short spikes. CPU and resident memory cover the process. Available RAM and disk reads are system-wide. Board delta is the sampled peak minus usage before loading, including changes from other apps. The client detects a single GPU with `nvidia-smi`. Missing readings appear as `n/a`. WSL reports guest RAM.
+
+### WSL 2 and model location
+
+A slower Cold run is common when WSL 2 reads a GGUF from a mounted Windows drive. By default, [FD3 memory-maps the model](../src/model.cpp). When a mapped page is missing from the Linux file cache, WSL must request the data from Windows through the shared filesystem, even if the host already has it in memory. A switch to previously unused experts can trigger more reads. With enough RAM, cached pages can serve later requests directly. Under memory pressure, evicted pages may need to be read again.
+
+To isolate this cost, keep the same WSL 2 environment, GGUF and settings. Compare a Windows mount (often `9p`) with the Linux filesystem (usually `ext4`). Use separate report names and repeat in reverse order to check cache effects. Compare startup and time to first PCM from launch, then compare Hot steady speed and stalls. A large startup gap with similar Hot speed points to loading overhead. Guest disk counters can miss Windows-side reads, even when the report shows zero. Run `findmnt -n -o FSTYPE -T model.gguf` with your GGUF path and share just the filesystem type.
+
+[Microsoft's WSL filesystem guidance](https://learn.microsoft.com/en-us/windows/wsl/filesystems#file-storage-and-performance-across-file-systems) recommends keeping files on the same operating system as the tools that read them.
+
+## Classic check and RC4
+
+Without `--phases` or `--community`, `fd3 bench` times one warm-up separately and reports the remaining requests as one group. Its default text differs from `bilingual-v1`. Keep these results separate from the three-phase reports. For an existing server, use `fd3 bench --port 8000 --brief` with the server's port.
+
+The Windows RC4 ZIP also supports dragging a GGUF onto `bin\fd3-bench.cmd`. To reproduce the classic checks used in the desktop measurements below, run these commands from `bin` after setup with fresh filenames.
 
 ```powershell
 .\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --repeat 3 --observe-gpu 0 --brief --report single.json
 .\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 3 --brief --report paired.json
 ```
 
-The first command samples GPU 0 with `nvidia-smi` every 200 ms. Change the index to match your GPU or omit `--observe-gpu 0`. This flag selects the monitor only. The second command requests two sessions sharing one model. Each needs its own generation state.
-
-The [client](../python/faster_drama3/_benchmark.py) times local HTTP delivery, records one warm-up separately and checks PCM hashes on repeated inputs. Use repeated `-t` arguments to replace the three default lines. Each invocation uses one seed. This is a local service check. The historical measurements below timed native generation with per-line seeds.
-
-## Reading the report
-
-| Summary field | Calculation |
-|---|---|
-| `first_ms` | Request start to first nonempty PCM packet |
-| `ready_ms` | Time to accumulate 8,820 samples (200 ms), or completion for a shorter clip |
-| `whole_x` | Total audio duration divided by summed request times, including queueing |
-| `steady_x` | Audio after each first packet divided by summed first-to-last packet intervals. Unavailable if any clip has only one packet |
-| `throughput_x` | Total audio duration divided by elapsed time across all warm clients |
-| `stalled_requests` | Requests that would exhaust a 200 ms starting buffer given the recorded arrivals |
-
-The [playback calculation](../python/faster_drama3/_playback.py) simulates consumption at 44.1 kHz. It excludes the output device and player. At nine trials, nearest-rank P95 is the slowest observation.
-
 ## Windows measurements on a desktop RTX 5070
 
-The initial runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
+The initial runs used the Windows x64 CUDA 13 package for [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/tree/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
 
 | Component | Test system |
 |---|---|
@@ -91,7 +148,7 @@ The first 4 GiB run was the first model load of this sweep. From pool creation t
 
 The 10 GiB two-session plan selected 99 slots and estimated 10,206 MiB. Only one of ten ordinary SDK launches created both sessions. That run warmed one line and reached 4.51× combined with 0/9 stalls. The other nine failed **before** application warm-up, so there is no zero- or three-line rate at this budget. The first CLI run succeeded at 4.60× combined. A later CLI run at the same cap also failed to create the second session.
 
-At 512 positions the [fork check](../src/session.cpp#L413-L427) needs 206 MiB plus a [384 MiB reserve](../src/session.cpp#L313-L343). In two additional SDK launches, `cudaMemGetInfo` returned 530 and 514 MiB immediately before the second fork. Both failed. Separate initialization probes failed at 525 MiB and succeeded twice at 636 MiB. The 9.75 GiB (9,984 MiB) control used 95 slots and the probe showed 880 MiB free. The reserve was unchanged.
+At 512 positions the [RC4 fork check](https://github.com/Creeper5261/faster-drama3/blob/v0.1.0-rc.4/src/session.cpp#L413-L427) needs 206 MiB plus a [384 MiB reserve](https://github.com/Creeper5261/faster-drama3/blob/v0.1.0-rc.4/src/session.cpp#L313-L343). In two additional SDK launches, `cudaMemGetInfo` returned 530 and 514 MiB immediately before the second fork. Both failed. Separate initialization probes failed at 525 MiB and succeeded twice at 636 MiB. The 9.75 GiB (9,984 MiB) control used 95 slots and the probe showed 880 MiB free. The reserve was unchanged.
 
 I also reran RC1 with the current memory configuration. The table compares single-client steady rates.
 
@@ -106,9 +163,9 @@ The earlier RC1 checks reached 397 MiB of available host RAM. The minimum across
 
 ## Historical base-model measurements
 
-The [README tables](../README.md#benchmarks) use an earlier native build with all 256 experts per layer, Q4_K routed weights and compact Tower. The laptop used a calibrated expert profile. The 4090 held all experts on one GPU. These measurements predate RC2 and do not evaluate SSD mode.
+The historical single-stream results in the [README](../README.md#benchmarks) use an earlier native build with all 256 experts per layer, Q4_K routed weights and compact Tower. The laptop used a calibrated expert profile. The 4090 held all experts on one GPU. These measurements predate RC2 and do not evaluate SSD mode.
 
-Nine warm requests repeated the default Chinese, Chinese and English lines three times with respective seeds 17, 901 and 17. Temperature was 0.7, top-k 30 and top-p 0.7. The frame cap was 420. Model loading and file output were excluded.
+Nine warm requests repeated two Chinese lines and one English line three times with respective seeds 17, 901 and 17. Temperature was 0.7, top-k 30 and top-p 0.7. The frame cap was 420. Model loading and file output were excluded.
 
 | GPU and OS | Plan | Audio / elapsed (s) | First PCM / 200 ms ready (median ms) | Board peak (MiB) | Peak process RAM (MiB) | Mean CPU cores |
 |---|---|---:|---:|---:|---:|---:|
