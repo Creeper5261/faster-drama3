@@ -3,6 +3,8 @@
 /models/
 /runs/
 /bench-results/
+/fd3-bench*.md
+/fd3-bench*.json
 CMakeUserPresets.json
 compile_commands.json
 *.gguf
