@@ -60,6 +60,8 @@ def load(path=None):
         raise Error("Incompatible fd3_api ABI")
     declare("open", P, c.c_char_p)
     declare("open_preloaded", P, c.c_char_p)
+    if hasattr(lib, "fd3_expert_format"):
+        declare("expert_format", c.c_char_p, P)
     declare("fork", P, P)
     if hasattr(lib, "fd3_fork_pool"):
         declare("fork_pool", P, P, c.POINTER(Pressure))

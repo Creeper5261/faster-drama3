@@ -62,12 +62,14 @@ def _budget(mib):
 
 def placement_lines(plan, requested=None):
     """Use only fixed reasons and numeric plan fields, including on legacy servers."""
+    experts = plan.get("expert_format")
+    lines = [f"Routed expert weights {experts}"] if experts in ("Q4_K", "Q8_0", "other") else []
     if plan.get("device") == "cpu" or ("vram_mib" not in plan and requested is None):
-        return []
+        return lines
     requested = plan.get("requested_vram_mib", requested)
-    lines = [f"VRAM requested {_budget(requested)}, effective cap {_budget(plan.get('vram_mib'))}, "
-             f"plan estimate {_num(plan.get('estimated_mib'))} MiB, {_num(plan.get('slots'))} slots, "
-             f"{_num(plan.get('positions'))} positions"]
+    lines.append(f"VRAM requested {_budget(requested)}, effective cap {_budget(plan.get('vram_mib'))}, "
+                 f"plan estimate {_num(plan.get('estimated_mib'))} MiB, {_num(plan.get('slots'))} slots, "
+                 f"{_num(plan.get('positions'))} positions")
     retries = plan.get("fallbacks")
     if isinstance(retries, (list, tuple)):
         for step, event in enumerate(retries, 1):

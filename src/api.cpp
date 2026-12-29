@@ -88,6 +88,18 @@ uint32_t fd3_version() { return FD3_ABI_VERSION; }
 const char* fd3_error() { return error_text; }
 void fd3_close(fd3_model* model) { delete model; }
 
+const char* fd3_expert_format(const fd3_model* model) try {
+    if (!model) throw std::invalid_argument("null model");
+    const auto [q4, q8] = model->resources->weights.expert_counts();
+    return q4 == 120 ? "Q4_K" : q8 == 120 ? "Q8_0" : "other";
+} catch (const std::exception& e) {
+    failed(e.what());
+    return nullptr;
+} catch (...) {
+    failed("failed to inspect expert format");
+    return nullptr;
+}
+
 int fd3_defaults(fd3_options* options, uint32_t size) {
     if (!options || size != sizeof(fd3_options)) return failed("incompatible fd3_options");
     *options = {size, 17, 2048, FD3_STANDARD, .7f, 30, .7f, -1.f, nullptr};

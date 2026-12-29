@@ -331,6 +331,19 @@ bool Model::has(const std::string& key) const {
     return tensors_.contains(key) || tensors_.contains("model_weights/"+key) ||
            tensors_.contains("codec_weights/"+key);
 }
+std::array<size_t, 2> Model::expert_counts() const {
+    size_t q4 = 0, q8 = 0;
+    for (int layer = 0; layer < 40; ++layer) {
+        auto prefix = "model.language_model.layers." + std::to_string(layer) + ".mlp.experts.";
+        for (auto proj : {"gate_proj.weight", "up_proj.weight", "down_proj.weight"}) {
+            auto type = (*this)[prefix + proj].type;
+            q4 += type == 12;
+            q8 += type == 8;
+        }
+    }
+    return {q4, q8};
+}
+
 void Model::inspect(std::ostream& out) const {
     std::map<int,size_t> counts;
     std::map<std::string,size_t> budgets;

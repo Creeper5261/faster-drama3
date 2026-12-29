@@ -45,6 +45,7 @@ class Placement:
     estimated_mib: int
     device: str = "cuda"
     fallbacks: tuple[PoolRetry, ...] = ()
+    expert_format: str | None = None
 
     @property
     def requested_vram_mib(self):
@@ -112,6 +113,12 @@ class Session:
         self._handle = handle
         self._lock = threading.Lock()
         self.placement = placement
+        self.expert_format = None
+        if hasattr(lib, "fd3_expert_format"):
+            value = lib.fd3_expert_format(handle)
+            if not value:
+                raise native.error(lib)
+            self.expert_format = value.decode("ascii")
 
     def __enter__(self):
         if not self._release.alive:
@@ -250,7 +257,7 @@ class Session:
                 raise native.error(self._lib)
             self.placement = Placement(plan.positions, sessions, vram_mib, compact_tower,
                                        plan.slots, plan.scheduling, plan.free_mib,
-                                       plan.estimated_mib)
+                                       plan.estimated_mib, expert_format=self.expert_format)
             return self.placement
 
     def rank_experts(self, counts):

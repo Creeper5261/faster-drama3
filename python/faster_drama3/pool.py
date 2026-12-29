@@ -523,7 +523,8 @@ def cpu_pool(model, *, positions, sessions=1, max_queue=0, library=None, preload
     _int("max_queue", max_queue)
     with ExitStack() as stack:
         first = stack.enter_context(Session(model, library=library, preload=preload))
-        first.placement = Placement(positions, sessions, 0, False, 0, 0, 0, 0, "cpu")
+        first.placement = Placement(positions, sessions, 0, False, 0, 0, 0, 0, "cpu",
+                                    expert_format=first.expert_format)
         lanes = [first] + [stack.enter_context(first.fork()) for _ in range(sessions-1)]
         pool = Pool(lanes, max_queue)
         stack.pop_all()

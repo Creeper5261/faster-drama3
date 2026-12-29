@@ -147,7 +147,7 @@ class Tools(unittest.TestCase):
         retry = dict(reason="post_calibration_headroom", lane=2, slots=8, retry_mib=3928,
                      free_mib=525, required_mib=590)
         plan = dict(sessions=2, positions=512, slots=6, device="cuda", requested_vram_mib=4096,
-                    vram_mib=3928, estimated_mib=3928, fallbacks=[retry])
+                    vram_mib=3928, estimated_mib=3928, fallbacks=[retry], expert_format="Q8_0")
         self.engine.state = lambda: {**original(), "placement": plan}
         report, share = self.root / "local.json", self.root / "public.md"
         brief = self.phase_run("--vram", "4G", "--positions", "385", "--sessions", "2", "--brief",
@@ -158,7 +158,7 @@ class Tools(unittest.TestCase):
         with redirect_stdout(StringIO()) as classic:
             main(["bench", *self.target, "--brief"])
         for output in (brief, classic.getvalue(), share.read_text(encoding="utf-8")):
-            for field in ("requested 4096 MiB", "effective cap 3928 MiB", "plan estimate 3928 MiB",
+            for field in ("Routed expert weights Q8_0", "requested 4096 MiB", "effective cap 3928 MiB", "plan estimate 3928 MiB",
                           "6 slots, 512 positions", "lane 2", "after calibration", "525 MiB free",
                           "590 MiB needed including reserve", "Previous slots 8"):
                 self.assertIn(field, output)
@@ -169,6 +169,9 @@ class Tools(unittest.TestCase):
         self.assertIn("live headroom unavailable", lines)
         self.assertNotIn("525", lines)
         self.assertEqual(_community.placement_lines({"device": "cpu", "vram_mib": 0}), [])
+        self.assertEqual(_community.placement_lines({"device": "cpu", "expert_format": "Q4_K"}),
+                         ["Routed expert weights Q4_K"])
+        plan["expert_format"] = "PRIVATE_PATH"
         plan["fallbacks"] = [{"reason": "PRIVATE_NOTE", "lane": "PRIVATE_LANE"}, None]
         self.assertNotIn("PRIVATE", " ".join(_community.placement_lines(plan)))
         self.assertNotIn("Fallback", " ".join(_community.placement_lines(dict(plan, fallbacks=[]))))

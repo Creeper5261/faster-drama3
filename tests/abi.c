@@ -46,7 +46,7 @@ static int schedule_test(fd3_model* m, fd3_options opt) {
 
 int main(int argc, char** argv) {
     fd3_options opt;
-    if (fd3_version() != FD3_ABI_VERSION || fd3_reusable(NULL) ||
+    if (fd3_version() != FD3_ABI_VERSION || fd3_reusable(NULL) || fd3_expert_format(NULL) ||
         fd3_defaults(&opt, 1) != FD3_ERROR || !strlen(fd3_error()) ||
         fd3_defaults(&opt, sizeof opt) != FD3_OK || opt.top_k != 30 ||
         fd3_fork(NULL) || !strlen(fd3_error()) ||
@@ -65,6 +65,10 @@ int main(int argc, char** argv) {
     fd3_model* model = fd3_open(argv[1]);
     if (!model) {
         fprintf(stderr, "%s\n", fd3_error());
+        return 2;
+    }
+    if (!fd3_expert_format(model)) {
+        fd3_close(model);
         return 2;
     }
     int calls = 0;

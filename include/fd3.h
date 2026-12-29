@@ -48,6 +48,9 @@ FD3_API int fd3_defaults(fd3_options* options, uint32_t size);
 FD3_API fd3_model* fd3_open(const char* path);
 /* Eager host memory load, requires a known available RAM budget. */
 FD3_API fd3_model* fd3_open_preloaded(const char* path);
+/* Static string describing all routed expert weights: Q4_K, Q8_0 or other.
+   Returns NULL on error. Does not inspect activations or the speech Tower. */
+FD3_API const char* fd3_expert_format(const fd3_model* model);
 /* Create a sibling with independent stream state over the same model.
    CUDA requires 40 CPU layers and a warm-up. For a calibrated pool let
    the decoder feed back a generated frame (at least two PCM frames).
