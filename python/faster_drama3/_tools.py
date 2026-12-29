@@ -135,6 +135,9 @@ def configure(commands):
     options(parser)
     parser.add_argument("-t", "--text", dest="texts", action="append", help="Repeat to replace the test set")
     parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--phases", action="store_true",
+                        help="With -m, time startup plus line 1 (Cold), then two identical batches "
+                             "(Warm and Hot, each using --repeat). OS file cache is unchanged.")
     parser.add_argument("--observe-gpu", type=int, metavar="INDEX",
                         help="Sample the physical board with nvidia-smi every 200 ms (does not select a device)")
     parser.add_argument("--report", type=Path, help="New JSON file with per-packet timings and PCM hashes")
@@ -157,31 +160,43 @@ def benchmark(args):
     check(args)
     if not 1 <= args.repeat <= 100:
         raise ValueError("Expected between 1 and 100 repetitions")
+    if args.phases and (args.port is not None or args.idle_s is not None):
+        raise ValueError("Phase benchmarks require a private -m runtime without --idle-seconds")
     if args.report and not args.report.parent.is_dir():
         raise ValueError("Create the parent directory for --report first")
     if args.report and (args.report.exists() or args.report.is_symlink()):
         raise FileExistsError(f"Report already exists at {args.report}")
     if args.port is None and args.clients > args.sessions + args.max_queue:
         raise ValueError("Reduce --clients or increase --sessions or --max-queue")
-    with measure(args.port is None, args.observe_gpu) as metrics, endpoint(args) as (port, state, setup):
-        if args.clients > _capacity(state):
-            raise ValueError("Too many clients for this server's session and queue capacity")
-        result = _benchmark.run(port, args.texts or _benchmark.TEXTS, clients=args.clients,
-                                repeat=args.repeat, seed=args.seed, voice=args.voice, timeout=args.timeout)
-        result["summary"].update(platform=platform.system(), machine=platform.machine(),
-                                 placement=state["placement"], startup_s=setup,
-                                 warmup_ms=result["warmup"]["wall_ms"])
-        final = _health(port)
-        if generation_id(final) != generation_id(state):
-            raise ValueError("Server or voice registry changed during measurement")
-        for key in ("prefix_cache", "residency"):
-            result["summary"][key] = final.get(key)
+    with measure(args.port is None, args.observe_gpu) as metrics:
+        start = perf_counter()
+        with endpoint(args) as (port, state, setup):
+            if args.clients > _capacity(state):
+                raise ValueError("Too many clients for this server's session and queue capacity")
+            if args.phases:
+                result = _benchmark.phases(port, args, start, setup)
+            else:
+                result = _benchmark.run(port, args.texts or _benchmark.TEXTS, clients=args.clients,
+                                        repeat=args.repeat, seed=args.seed, voice=args.voice, timeout=args.timeout)
+                result["summary"]["warmup_ms"] = result["warmup"]["wall_ms"]
+            result["summary"].update(platform=platform.system(), machine=platform.machine(),
+                                     placement=state["placement"], startup_s=setup)
+            final = _health(port)
+            if generation_id(final) != generation_id(state):
+                raise ValueError("Server or voice registry changed during measurement")
+            if args.phases and (final.get("retired") or final.get("residency") != state.get("residency")):
+                raise ValueError("Session residency changed during measurement")
+            for key in ("prefix_cache", "residency"):
+                result["summary"][key] = final.get(key)
     result["summary"]["resources"] = metrics
     if args.report:
         with args.report.open("x", encoding="utf-8") as file:
             json.dump(result, file, allow_nan=False)
     if args.brief:
-        _print_summary(result["summary"])
+        if args.phases:
+            _print_phases(result["summary"])
+        else:
+            _print_summary(result["summary"])
     else:
         print(json.dumps(result["summary"], indent=2, allow_nan=False))
 
@@ -204,3 +219,17 @@ def _print_summary(s):
     if board := resources.get("board"):
         print(f"Board {board['index']} ({board['device']}) sampled peak {board['peak_mib']} MiB, "
               f"change from baseline {board['increase_mib']:+d} MiB")
+
+
+def _print_phases(s):
+    cold = s["phases"]["cold"]
+    print(f"Cold (runtime start, OS cache unchanged)  first PCM {cold['to_first_ms']:.0f} ms, "
+          f"ready {cold['to_ready_ms']:.0f} ms, complete {cold['elapsed_s']:.2f} s")
+    for name in ("warm", "hot"):
+        row = s["phases"][name]
+        steady = "n/a" if row["steady_x"] is None else f"{row['steady_x']:.2f}x"
+        print(f"{name.title()}  {row['requests']} requests, peak {row['peak_outstanding']} outstanding, "
+              f"first PCM {row['first_ms']['median']:.0f} ms, whole {row['whole_x']:.2f}x, "
+              f"steady {steady}, aggregate {row['throughput_x']:.2f}x, stalls {row['stalled_requests']}")
+    print(f"All phases {s['total_audio_s']:.2f} s audio in {s['total_elapsed_s']:.2f} s "
+          f"({s['total_throughput_x']:.2f}x), PCM verified for {s['pcm_verified_inputs']} inputs")

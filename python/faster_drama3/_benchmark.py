@@ -8,6 +8,7 @@ from ._playback import playback_summary
 
 TEXTS = ("明天早上八点十七分，我在车站等你。", "你听，外面下雨了。",
          "The last train leaves at seven. We have five minutes.")
+PHASE_TEXTS = (TEXTS[0], "雨停了，我们走吧。", "I saved you a seat.")
 
 
 def run(port, texts, *, repeat=2, clients=1, seed=17, voice="default", timeout=180):
@@ -16,13 +17,19 @@ def run(port, texts, *, repeat=2, clients=1, seed=17, voice="default", timeout=1
     if not 1 <= clients <= 64 or not 1 <= repeat <= 100:
         raise ValueError("expected 1 to 64 clients and 1 to 100 repetitions")
     cold = speak(port, texts[0], seed, voice, timeout)
-    checks = {0: cold["pcm_sha256"]}
+    data = _batch(port, texts, repeat, clients, seed, voice, timeout, {0: cold["pcm_sha256"]})
+    return dict(warmup=cold, **data)
+
+
+def _batch(port, texts, repeat, clients, seed, voice, timeout, checks):
+    """Drain all workers before another measurement window can start."""
 
     def trial(i):
         begin = perf_counter()
         row = speak(port, texts[i], seed, voice, timeout)
         return dict(row, index=i, begin_ms=(begin - start) * 1000, end_ms=(perf_counter() - start) * 1000)
 
+    known = len(checks)
     with ThreadPoolExecutor(max_workers=clients) as executor:
         start = perf_counter()
         rows = list(executor.map(trial, list(range(len(texts))) * repeat))
@@ -39,7 +46,35 @@ def run(port, texts, *, repeat=2, clients=1, seed=17, voice="default", timeout=1
         outstanding += change
         peak = max(peak, outstanding)
     metrics = playback_summary(rows)
-    return dict(warmup=cold, trials=rows, summary=dict(
+    return dict(trials=rows, summary=dict(
         **metrics, clients=clients, peak_outstanding=peak, seed=seed, elapsed_s=span,
         throughput_x=metrics["audio_s"]/span,
-        repeated_inputs=len(texts) if repeat > 1 else 1))
+        repeated_inputs=len(texts) if repeat > 1 else known))
+
+
+def phases(port, args, start, setup):
+    """One cold request, then two equal workloads on the same runtime."""
+    texts = args.texts or PHASE_TEXTS
+    begin = perf_counter()
+    row = speak(port, texts[0], args.seed, args.voice, args.timeout)
+    end = perf_counter()
+    offset = (begin - start) * 1000
+    row.update(index=0, begin_ms=offset, end_ms=(end - start) * 1000)
+    cold = playback_summary([row])
+    # Packet clocks remain relative to the HTTP request, as in the classic report.
+    cold.update(startup_s=setup, to_first_ms=offset + row["first_ms"],
+                to_ready_ms=offset + row["ready_ms"], elapsed_s=end - start,
+                throughput_x=row["audio_s"] / (end - start), clients=1, peak_outstanding=1)
+    data = {"cold": dict(summary=cold, trials=[row])}
+    checks = {0: row["pcm_sha256"]}
+    for name in ("warm", "hot"):
+        data[name] = _batch(port, texts, args.repeat, args.clients, args.seed,
+                            args.voice, args.timeout, checks)
+    elapsed = perf_counter() - start
+    audio = sum(item["summary"]["audio_s"] for item in data.values())
+    summary = dict(schema="fd3.phases.v1", input_count=len(texts), seed=args.seed,
+                   workload="custom" if args.texts else "bilingual-v1",
+                   repeat_per_phase=args.repeat, total_elapsed_s=elapsed, total_audio_s=audio,
+                   total_throughput_x=audio / elapsed, pcm_verified_inputs=len(checks),
+                   phases={key: value["summary"] for key, value in data.items()})
+    return dict(summary=summary, trials={key: value["trials"] for key, value in data.items()})

@@ -66,6 +66,56 @@ class Tools(unittest.TestCase):
             main(["bench", *self.target, "--report", str(report)])
         self.assertEqual(len(self.engine.calls), 7)
 
+    def phase_run(self, *options):
+        model = self.root / "model.gguf"
+        model.touch()
+        port = int(self.target[1])
+        from faster_drama3 import _tools
+        target = (port, _tools._health(port), 0.0)
+        with patch.object(_tools, "endpoint", return_value=nullcontext(target)), redirect_stdout(StringIO()) as out:
+            main(["bench", "-m", str(model), "--phases", *options])
+        return out.getvalue()
+
+    def test_phases_are_disjoint_and_keep_single_packet_metrics(self):
+        path = self.root / "run.json"
+        summary = json.loads(self.phase_run("--report", str(path), "--repeat", "1",
+                                            "-t", "a", "-t", "b"))
+        self.assertEqual([t for t, _ in self.engine.calls], ["a", "a", "b", "a", "b"])
+        self.assertEqual(summary["pcm_verified_inputs"], 2)
+        report = json.loads(path.read_text())
+        self.assertEqual(summary, report["summary"])
+        for name, count in (("cold", 1), ("warm", 2), ("hot", 2)):
+            stage = summary["phases"][name]
+            self.assertEqual(stage["requests"], count)
+            self.assertIsNone(stage["steady_x"])
+            self.assertAlmostEqual(stage["throughput_x"], count*2048/44100/stage["elapsed_s"])
+            self.assertEqual(len(report["trials"][name]), count)
+        cold = summary["phases"]["cold"]
+        first = report["trials"]["cold"][0]
+        self.assertAlmostEqual(cold["to_first_ms"], first["begin_ms"]+first["first_ms"])
+        self.assertAlmostEqual(cold["to_ready_ms"], first["begin_ms"]+first["wall_ms"])
+        self.assertGreaterEqual(summary["total_elapsed_s"], sum(
+            m["elapsed_s"] for m in summary["phases"].values()))
+
+    def test_phases_reject_change_even_on_last_hot_input(self):
+        original = self.engine.speak
+        def changed(text, sink, **kwargs):
+            if text == "b" and len(self.engine.calls) == 4:
+                sink(b"xx")
+            return original(text, sink, **kwargs)
+
+        self.engine.speak = changed
+        report = self.root / "result.json"
+        with self.assertRaises(SystemExit):
+            self.phase_run("--repeat", "1", "-t", "a", "-t", "b", "--report", str(report))
+        self.assertFalse(report.exists())
+
+    def test_phases_require_private_resident_pool(self):
+        for settings in [self.target, ["-m", "demo.gguf", "--idle-seconds", "0"]]:
+            with self.assertRaises(SystemExit):
+                main(["bench", "--phases", *settings])
+        self.assertFalse(self.engine.calls)
+
     def test_capacity_with_a_reserved_burst_session(self):
         from faster_drama3._tools import _capacity
 
