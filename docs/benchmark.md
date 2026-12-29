@@ -110,7 +110,20 @@ All 400 requests reached EOS. On each OS, PCM and packet lengths matched across 
 
 With two sessions, the planner reserved an average of 8 and 38 GPU slots per layer at 4 and 6 GiB for Q4_K, versus 4 and 20 for Q8_0. Peak process RSS in Hot was 18.2 GiB for Q4_K and 30.0 GiB for Q8_0 on Windows, and 18.5 and 30.3 GiB on WSL2. These are observations for three short prompts. A wider variety of inputs may touch more expert pages.
 
-To reproduce, [convert the original checkpoint](runtime.md#q8_0-routed-experts) and register the models as `drama-3` and `drama-3-q8`. Run each command separately for both models and both budgets. When sharing a report, include the expert format from `fd3-inspect model.gguf --summary`.
+### RTX 4090 with a 22 GiB budget
+
+| Experts | Single whole | Single steady | Single first PCM | Two combined | Two first PCM | Two stalled |
+|---|---:|---:|---:|---:|---:|---:|
+| Q4_K | 7.39× | 8.13× | 39 ms | 10.50× | 48 ms | 0/12 |
+| Q8_0 | 4.12× | 4.82× | 96 ms | 5.36× | 160 ms | 0/12 |
+
+At the same budget, Q4_K held all 256 experts per layer on the GPU. Q8_0 had room for an average of 148 per layer with one session and 147 with two. The CPU handled the remaining routes. In the single-stream Hot phase, CPU use averaged 1.79 cores with Q4_K and 10.71 with Q8_0. The difference in speed includes that change in placement.
+
+This Linux run used an RTX 4090, two Xeon Silver 4316 CPUs and 256 GB of RAM. The CLI used the same bilingual prompts, seed, sampling defaults and compact Tower as the laptop comparison. We ran one pass of the three phases per configuration, 100 requests in total. Each model was staged in RAM and verified against its published SHA-256 before loading. Staging and model loading are excluded from the Hot numbers. Within each format, repeated requests and both session counts matched in PCM and packet lengths. Neither format stalled during Hot.
+
+### Reproduce the expert comparison
+
+To reproduce, [build the current CLI and native runtime together](runtime.md#q8_0-routed-experts). Run `fd3 model pull` and `fd3 model pull drama-3-q8`. For each command below, switch between `-m drama-3` and `-m drama-3-q8` and among `--vram 4G`, `--vram 6G` and `--vram 22G` according to the device. The brief and community reports include the expert format read from all 120 routed projections. In JSON look for `summary.placement.expert_format`. Older libraries omit the label or return `null`.
 
 ```sh
 fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --sessions 1 --clients 1 --repeat 4 --seed 17 --phases --brief

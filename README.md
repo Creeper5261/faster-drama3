@@ -37,7 +37,7 @@ Choose **one** way to register the model as `drama-3`:
 - **Existing GGUF** — Run `fd3 model import "model.gguf"` with your file path. Keep the original file in place.
 - **Official FP8 checkpoint** — Run `fd3 model import "official-folder" --resume` with the index, shards, config, tokenizer and codec.pth in that folder. Repeat the same command to resume.
 
-Source builds can also [convert the routed experts to Q8_0](docs/runtime.md#q8_0-routed-experts) and register them under a separate name.
+**Optional Q8_0** · With the [current source build](#build-from-source), run `fd3 model pull drama-3-q8` and use `-m drama-3-q8`. Only routed expert weights change. The default `drama-3` stays on Q4_K. The RC4 wheel and ZIP support Q4_K. [Setup and conversion](docs/runtime.md#q8_0-routed-experts)
 
 Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
 
@@ -129,6 +129,8 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds
 | 4090 · Linux | GPU resident | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM.
+
+**Q4_K or Q8_0?** On the same Windows build at 6 GiB, the 4060 Laptop streamed at **2.37× with Q4_K** and **1.73× with Q8_0**. For two live streams, use Q4_K. In a 200 ms buffer simulation, 8 of 12 Q8_0 requests stalled versus 0 of 12 for Q4_K. On the 4090 at 22 GiB, Q4_K and Q8_0 reached 8.13× and 4.82× steady, respectively. [Matched benchmarks](docs/benchmark.md#q4_k-and-q8_0-routed-experts)
 
 **16 GiB process limit.** On the RTX 4060 Laptop with a 4 GiB VRAM budget, Windows RC4 reached **1.86× whole, 2.09× steady** and 165 ms median first PCM. With the [SSD cache](#optional-low-memory-mode), peak working set fell from 16.0 to 13.5 GiB at 1.56× whole and 1.80× steady. Each mode ran six hot requests on a 48 GB host. The limit applied to the process working set only. Windows could still cache the model in spare RAM.
 
@@ -287,7 +289,7 @@ Use an x86-64 CPU with AVX2, FMA and F16C.
 
 **WSL 2.** Keep the GGUF in the Linux filesystem for faster startup. FD3 memory-maps the weights. When a page is missing from the Linux cache, reading it from a mounted Windows drive adds a trip across the filesystem boundary. Expect the largest delays at startup or under memory pressure. [How to check storage effects](docs/benchmark.md#wsl-2-and-model-location)
 
-A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for the full model. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
+A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for Q4_K. Q8_0 was tested with 48 GB on the laptop. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
 For a quick check with the Windows RC4 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
 
