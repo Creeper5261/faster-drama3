@@ -380,8 +380,8 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     auto n=rounded(plan.positions);
     auto fixed=fixed_bytes(model,n,compact);
     auto first=Experts::budget(model,40,1);
-    auto pool=fit_pool(limit,plan.sessions,fixed,session_bytes(n),first,
-                       Experts::budget(model,40,2)-first);
+    const PoolCost cost{fixed,session_bytes(n),first,Experts::budget(model,40,2)-first};
+    auto pool=cost.fit(limit,plan.sessions);
     if (!pool) {
         const auto minimum=fixed+(plan.sessions-1)*session_bytes(n);
         throw std::runtime_error(std::string(compact?"Compact":"FP16")+" Tower, "+
@@ -401,6 +401,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
         throw std::invalid_argument("expert feedback requires a resident bank");
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
+    engine->cost=cost;
     engine->fixed_context=n;
     engine->session_limit=plan.sessions;
     plan.positions=uint32_t(n);
@@ -411,19 +412,36 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     return engine;
 }
 
-Hybrid::Hybrid(Hybrid& source, ShareWeights tag)
+Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
     : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
-      session_limit(source.session_limit), compact(source.compact), flags(source.flags) {
+      session_limit(source.session_limit), compact(source.compact), flags(source.flags), cost(source.cost) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
     auto& src=*source.state;
     std::lock_guard guard(*src.group);
-    if (session_limit && size_t(src.group.use_count())>=session_limit)
+    const size_t live=src.group.use_count();
+    if (session_limit && live>=session_limit)
         throw std::length_error("CUDA session limit reached");
+    if (pressure && !session_limit)
+        throw std::invalid_argument("pool fork requires automatic placement");
     const size_t extra=session_bytes(src.capacity);
-    size_t available;
-    if (extra>headroom(available) || (mib && src.reservation+src.group.use_count()*extra>mib*unit))
+    const size_t target=pressure ? session_limit : live+1;
+    const size_t planned=src.reservation+(target-1)*extra;
+    if (mib && planned>mib*unit)
         throw std::runtime_error("insufficient CUDA budget for another session");
+    size_t available;
+    const size_t needed=(target-live)*extra;
+    if (needed>headroom(available)) {
+        if (pressure) {
+            const auto required=needed+margin;
+            pressure->free_mib=uint32_t(available/unit);
+            pressure->required_mib=uint32_t((required+unit-1)/unit);
+            const auto next=cost.retry(planned,unsigned(target),required-available);
+            if (next && next->slots<unsigned(slots) && (next->slots || source.expert_profile.empty()))
+                pressure->retry_mib=uint32_t((next->total+unit-1)/unit);
+        }
+        throw std::runtime_error("insufficient CUDA budget for another session");
+    }
     state=std::make_unique<State>(src,tag);
 }
 void Hybrid::rank_experts(std::span<const uint32_t> counts) {

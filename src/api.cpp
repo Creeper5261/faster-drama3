@@ -32,10 +32,14 @@ struct fd3_model {
     std::unique_ptr<fd3::Hybrid> hybrid;
 #endif
     fd3_model(const char* path,bool preload) : resources(std::make_shared<Resources>(path,preload)) {}
-    explicit fd3_model(fd3_model& src) : resources(src.resources), references(src.references) {
+    explicit fd3_model(fd3_model& src, fd3_cuda_pressure* pressure) : resources(src.resources), references(src.references) {
 #ifdef FD3_CUDA
-        if (src.hybrid) hybrid=std::make_unique<fd3::Hybrid>(*src.hybrid,fd3::ShareWeights{});
+        if (src.hybrid) {
+            hybrid=std::make_unique<fd3::Hybrid>(*src.hybrid,fd3::ShareWeights{},pressure);
+            return;
+        }
 #endif
+        if (pressure) throw std::invalid_argument("pool fork requires a CUDA session");
     }
 };
 
@@ -106,13 +110,24 @@ static fd3_model* open_model(const char* path,bool preload) try {
 fd3_model* fd3_open(const char* path) { return open_model(path,false); }
 fd3_model* fd3_open_preloaded(const char* path) { return open_model(path,true); }
 
-fd3_model* fd3_fork(fd3_model* source) try {
+static fd3_model* fork_model(fd3_model* source, fd3_cuda_pressure* pressure) try {
     error_text[0]=0;
     if (!source) throw std::invalid_argument("missing source session");
     Operation use(*source);
-    return new fd3_model(*source);
+    return new fd3_model(*source,pressure);
 } catch(const std::exception& e) { failed(e.what()); return nullptr; }
   catch(...) { failed("session initialization failed"); return nullptr; }
+
+fd3_model* fd3_fork(fd3_model* source) { return fork_model(source,nullptr); }
+
+fd3_model* fd3_fork_pool(fd3_model* source, fd3_cuda_pressure* pressure) {
+    if (!pressure || pressure->size!=sizeof(*pressure)) {
+        failed("incompatible fd3_cuda_pressure");
+        return nullptr;
+    }
+    *pressure={sizeof(*pressure),0,0,0};
+    return fork_model(source,pressure);
+}
 
 int fd3_reusable(const fd3_model* model) try {
     if (!model) return 0;

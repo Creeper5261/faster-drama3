@@ -9,19 +9,34 @@ static void check(bool ok) {
 
 int main() {
     using namespace fd3;
-    check(!fit_pool(100,0,10,3,5,1));
-    check(!fit_pool(100,2,90,11,5,1));
-    check(!fit_pool(100,2,101,0,5,1));
-    check(!fit_pool(100,2,10,20,12,0));
-    check(!fit_pool(100,3,10,std::numeric_limits<Bytes>::max(),3,1));
-    auto zero=fit_pool(100,2,90,10,5,1);
+    check(!PoolCost{10,3,5,1}.fit(100,0));
+    check(!PoolCost{90,11,5,1}.fit(100,2));
+    check(!PoolCost{101,0,5,1}.fit(100,2));
+    check(!PoolCost{10,20,12,0}.fit(100,2));
+    check(!PoolCost{10,std::numeric_limits<Bytes>::max(),3,1}.fit(100,3));
+    auto zero=PoolCost{90,10,5,1}.fit(100,2);
     check(zero && zero->slots==0 && zero->total==100);
-    auto one=fit_pool(105,2,90,10,5,3);
+    auto one=PoolCost{90,10,5,3}.fit(105,2);
     check(one && one->slots==1 && one->total==105);
-    auto three=fit_pool(112,2,90,10,5,3);
+    auto three=PoolCost{90,10,5,3}.fit(112,2);
     check(three && three->slots==3 && three->total==111);
-    auto full=fit_pool(std::numeric_limits<Bytes>::max(),1,90,10,5,3);
+    auto full=PoolCost{90,10,5,3}.fit(std::numeric_limits<Bytes>::max(),1);
     check(full && full->slots==256 && full->total==860);
+    // Half MiB units. A 65 MiB deficit at 512 rows costs two 67.5 MiB
+    // steps, with the second reserved for variance on the next warmup.
+    const PoolCost price{5940,412,155,135};
+    auto retry=price.retry(20412,2,130);
+    check(retry && retry->total==20142 && retry->slots==102);
+    check(!price.retry(20412,2,0));
+    check(!price.retry(20412,2,20413));
+    check(!price.retry(6352,2,1));
+    check(!price.retry(6507,2,156));
+    auto none=price.retry(6507,2,155);
+    check(none && !none->slots);
+    auto last=price.retry(6642,2,135);
+    check(last && last->slots==1);
+    auto third=price.retry(7054,3,135);
+    check(third && third->slots==1);
     for (int mean : {0,1,6,255,256}) {
         auto uniform=hot_offsets(mean,[](int,int){return 0;});
         for (int i=0;i<=40;++i) check(uniform[i]==i*mean);

@@ -1,6 +1,7 @@
 #pragma once
 #include "session.hpp"
 #include "prefix_cache.hpp"
+#include "placement.hpp"
 #include "../include/fd3.h"
 #include <mutex>
 namespace fd3 {
@@ -16,11 +17,12 @@ struct Hybrid {
     bool compact;
     uint32_t flags;
     bool invalid=false;
-    Hybrid(Hybrid& source, ShareWeights);
+    Hybrid(Hybrid& source, ShareWeights, fd3_cuda_pressure* pressure=nullptr);
     Hybrid(int prefix, int capacity, size_t budget, bool compact, uint32_t scheduling=0);
     ~Hybrid();
     Finish run(const Model&, const Request&, const Sink&, std::ostream*);
 private:
+    PoolCost cost{};
     std::vector<uint32_t> expert_profile;
 };
 }

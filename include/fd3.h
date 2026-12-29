@@ -57,6 +57,19 @@ FD3_API fd3_model* fd3_open_preloaded(const char* path);
    handle admits one operation at a time. Close only an idle handle.
    Keep the same CUDA device current on all participating threads. */
 FD3_API fd3_model* fd3_fork(fd3_model* source);
+/* For an unpublished automatic CUDA pool only. Check the free space
+   needed by all remaining siblings while forking the next one. Initialize
+   size before calling. On a live-memory refusal, required_mib includes
+   the safety reserve and retry_mib is a smaller whole-pool planning cap
+   (zero if no smaller plan fits). Close all attempted lanes before a new
+   plan. Other failures leave required_mib zero. Never mutates live plans. */
+typedef struct fd3_cuda_pressure {
+    uint32_t size;
+    uint32_t free_mib;
+    uint32_t required_mib;
+    uint32_t retry_mib;
+} fd3_cuda_pressure;
+FD3_API fd3_model* fd3_fork_pool(fd3_model* source, fd3_cuda_pressure* pressure);
 /* Nonzero for an idle handle that can accept another request. A failed
    shared decoder must be retired. Does not clear the last error. */
 FD3_API int fd3_reusable(const fd3_model* model);

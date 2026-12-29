@@ -22,8 +22,11 @@ struct FrozenPool {
     Bytes total;
 };
 
-std::optional<FrozenPool> fit_pool(Bytes limit, unsigned sessions, Bytes fixed,
-                                   Bytes sibling, Bytes first, Bytes increment);
+struct PoolCost {
+    Bytes fixed, sibling, first, increment;
+    std::optional<FrozenPool> fit(Bytes limit, unsigned sessions) const;
+    std::optional<FrozenPool> retry(Bytes previous, unsigned sessions, Bytes deficit) const;
+};
 
 struct Placement {
     unsigned cpu_layers;

@@ -139,7 +139,14 @@ int main(int argc, char** argv) try {
 #ifdef FD3_TEST_UNIFORM_EXPERTS
     require(shared==solo,"session count changed same-seed PCM");
 #endif
-    Model peer(fd3_fork(automatic.get()),fd3_close);
+    fd3_cuda_pressure pressure{};
+    require(!fd3_fork_pool(automatic.get(),&pressure) && *fd3_error(),"reject bad pressure size");
+    pressure.size=sizeof(pressure);
+    Model peer(fd3_fork_pool(automatic.get(),&pressure),fd3_close);
+    require(peer && !pressure.required_mib && !pressure.retry_mib,"admit planned peer");
+    pressure.required_mib=pressure.retry_mib=1;
+    require(!fd3_fork_pool(automatic.get(),&pressure) && !pressure.required_mib &&
+            !pressure.retry_mib,"lane limit is not memory pressure");
     require(peer && !fd3_fork(peer.get()) && *fd3_error(),"enforce planned count");
     require(request(automatic.get(),1)==request(peer.get(),1),"planned shared replay");
     std::puts("Independent PCM replay passed");

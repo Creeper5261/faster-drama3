@@ -3,14 +3,24 @@
 #include <limits>
 
 namespace fd3 {
-std::optional<FrozenPool> fit_pool(Bytes limit, unsigned sessions, Bytes fixed,
-                                   Bytes sibling, Bytes first, Bytes increment) {
+std::optional<FrozenPool> PoolCost::fit(Bytes limit, unsigned sessions) const {
     if (!sessions || !increment || !first || fixed > limit) return std::nullopt;
     if (sibling && sessions-1 > (limit-fixed)/sibling) return std::nullopt;
     const Bytes required=fixed+(sessions-1)*sibling;
     if (first > limit-required) return FrozenPool{0,required};
     const unsigned more=unsigned(std::min<Bytes>(255,(limit-required-first)/increment));
     return FrozenPool{more+1,required+first+more*increment};
+}
+
+std::optional<FrozenPool> PoolCost::retry(Bytes previous, unsigned sessions, Bytes deficit) const {
+    // Start with the estimate of what was actually placed, not the user's
+    // ceiling (which may be unbounded). Keep one more slot step for jitter
+    // when this still leaves a resident bank. Never eat the driver reserve.
+    if (!deficit || deficit > previous) return std::nullopt;
+    auto next = fit(previous - deficit, sessions);
+    if (next && next->slots > 1)
+        return FrozenPool{next->slots - 1, next->total - increment};
+    return next;
 }
 
 std::optional<Placement> evaluate(Budget budget, Bytes expert_bytes,
