@@ -200,6 +200,24 @@ class Tools(unittest.TestCase):
             with _resources.measure(True, -1):
                 self.fail("negative explicit index was accepted")
 
+    def test_auto_board_with_only_baseline_never_claims_zero_change(self):
+        def baseline(index, data, timeline):
+            data.update(baseline_mib=14, peak_mib=14, samples=1)
+            timeline.board.append((0, 14, 0))
+            return nullcontext()
+
+        timeline = _resources.Timeline()
+        with (patch.object(_resources._host, "inventory", return_value={}),
+              patch.object(_resources, "_single_gpu", return_value=(0, "auto")),
+              patch.object(_resources, "_board", side_effect=baseline),
+              _resources.measure(True, None, timeline) as metrics):
+            timeline.mark("cold")
+            timeline.mark("end")
+        self.assertEqual(metrics["board"]["samples"], 0)
+        self.assertIsNone(metrics["board"]["increase_mib"])
+        self.assertIsNone(metrics["board"]["peak_mib"])
+        self.assertIsNone(metrics["phases"]["cold"]["board_peak_mib"])
+
     def test_capacity_with_a_reserved_burst_session(self):
         from faster_drama3._tools import _capacity
 

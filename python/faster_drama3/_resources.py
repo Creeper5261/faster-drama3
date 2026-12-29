@@ -63,7 +63,6 @@ def _board(index, metrics, timeline):
             except subprocess.TimeoutExpired:
                 process.kill()
             worker.join()
-    metrics["increase_mib"] = metrics["peak_mib"] - metrics["baseline_mib"]
 
 
 def _disk_rate(rows):
@@ -163,7 +162,18 @@ def measure(in_process, gpu, timeline=None, *, cuda=True):
         if in_process:
             metrics.update(process_peak_mib=_host.peak_mib(), process_s=elapsed,
                            average_cpu_cores=(process_time()-cpu)/elapsed)
-    if "board" in metrics and metrics["board"]["samples"] < 2 and not auto:
-        raise ValueError("No GPU samples during measurement")
+    board = metrics.get("board")
     if timeline:
-        metrics["phases"] = timeline.summaries(metrics.get("board", {}).get("baseline_mib"))
+        metrics["phases"] = timeline.summaries(board and board["baseline_mib"])
+        if board:
+            # Discard baseline and teardown samples from both the total and the phases.
+            stages = metrics["phases"].values()
+            board["samples"] = sum(s["board_samples"] for s in stages)
+            board["peak_mib"] = max((s["board_peak_mib"] for s in stages if s["board_samples"]), default=None)
+            if not board["samples"]:
+                metrics["gpu_probe"] = "no samples during measurement"
+    if board:
+        if not auto and board["samples"] < (1 if timeline else 2):
+            raise ValueError("No GPU samples during measurement")
+        peak = board["peak_mib"]
+        board["increase_mib"] = peak - board["baseline_mib"] if peak is not None else None
