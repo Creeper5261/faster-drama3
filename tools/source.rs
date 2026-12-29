@@ -119,7 +119,7 @@ impl Shards {
         f.read_exact(&mut buf)?;
         Ok(buf)
     }
-    pub fn tensors(&self) -> Result<Vec<Tensor>> {
+    pub fn tensors(&self, expert_kind: u32) -> Result<Vec<Tensor>> {
         let mut out = vec![];
         for layer in 0..40 {
             for proj in ["down", "gate", "up"] {
@@ -148,7 +148,7 @@ impl Shards {
                         "invalid expert {k}"
                     );
                 }
-                out.push(Tensor::model(&name, vec![256, h, w], Q4));
+                out.push(Tensor::model(&name, vec![256, h, w], expert_kind));
             }
         }
         for (name, shape) in dense_schema() {
@@ -187,7 +187,8 @@ impl Shards {
     }
     pub fn write(&mut self, t: &Tensor, out: &mut impl Write) -> Result<()> {
         let key = t.name.strip_prefix("model_weights/").unwrap();
-        if t.kind != Q4 {
+        // Dense projections and routed experts can both target Q8_0.
+        if !key.contains(".mlp.experts.") {
             let n = elements(&t.shape)?;
             for start in (0..n).step_by(1 << 22) {
                 let raw = self.bytes(key, 2 * start, 2 * (n - start).min(1 << 22))?;
@@ -234,7 +235,7 @@ impl Shards {
                             *y = lut[*x as usize] * s;
                         }
                     }
-                    pack(&v, Q4)
+                    pack(&v, t.kind)
                 })
                 .collect::<Result<Vec<_>>>()?;
             for block in packed {

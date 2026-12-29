@@ -369,6 +369,7 @@ def configure(commands):
     register.add_argument("path", type=Path)
     register.add_argument("--name", default="drama-3", help="Local name (default: drama-3)")
     register.add_argument("--library")
+    register.add_argument("--experts", choices=("q4_k", "q8_0"), help="Routed expert format for conversion (default: q4_k)")
     register.add_argument("--resume", action="store_true", help="Enable checkpoints from the first conversion. Repeat to resume")
     register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: FD3_HOME/models/NAME.gguf)")
     pull = sub.add_parser("pull", help="Download, verify and register the pinned base GGUF")
@@ -397,6 +398,8 @@ def run(args):
         _validate_name(args.name)
         source = args.path.resolve(strict=True)
         convert = source.is_dir()
+        if args.experts and not convert:
+            raise ValueError("--experts requires an official checkpoint directory, not an existing GGUF")
         if args.resume and not convert:
             raise ValueError("--resume requires a checkpoint directory")
         if args.output and not convert:
@@ -408,6 +411,8 @@ def run(args):
                 raise FileExistsError("Conversion destination exists. Choose a new path with -o")
             path.parent.mkdir(parents=True, exist_ok=True)
             flags = ["--resume"] if args.resume else []
+            if args.experts:
+                flags.extend(["--experts", args.experts])
             result = subprocess.run([_tool("fd3-convert"), *flags, source, path])
             if result.returncode:
                 raise RuntimeError(f"Conversion failed (exit {result.returncode}). Model not registered")

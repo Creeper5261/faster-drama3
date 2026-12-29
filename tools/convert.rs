@@ -142,7 +142,7 @@ fn header(ts: &[Tensor], tokenizer: &[u8]) -> Result<(Vec<u8>, Vec<u64>)> {
     b.resize(b.len().next_multiple_of(32), 0);
     Ok((b, offsets))
 }
-fn run(dir: &Path, path: &Path, check: bool, resume: bool) -> Result<()> {
+fn run(dir: &Path, path: &Path, check: bool, resume: bool, expert_kind: u32) -> Result<()> {
     let start = Instant::now();
     ensure!(check || !path.try_exists()?, "destination already exists");
     let tokenizer = read(dir, "tokenizer.json", 64 << 20)?;
@@ -151,7 +151,7 @@ fn run(dir: &Path, path: &Path, check: bool, resume: bool) -> Result<()> {
     drop(tok);
     let mut source = source::Shards::open(dir)?;
     let mut codec = codec::Codec::open(&dir.join("codec.pth")).context("codec.pth")?;
-    let mut ts = source.tensors()?;
+    let mut ts = source.tensors(expert_kind)?;
     ts.extend(codec.tensors());
     ensure!(ts.len() == 1386, "unexpected tensor count {}", ts.len());
     let (hdr, offsets) = header(&ts, &tokenizer)?;
@@ -214,19 +214,31 @@ fn run(dir: &Path, path: &Path, check: bool, resume: bool) -> Result<()> {
 }
 fn main() -> Result<()> {
     let mut a: Vec<_> = std::env::args_os().skip(1).collect();
+    const USAGE: &str = "fd3-convert [--experts q4_k|q8_0] [--resume] INPUT_DIR OUTPUT.gguf\nfd3-convert [--experts q4_k|q8_0] --check INPUT_DIR";
     if a.len() == 1 && a[0] == "--help" {
-        println!("fd3-convert [--resume] INPUT_DIR OUTPUT.gguf | fd3-convert --check INPUT_DIR");
+        println!("{USAGE}");
         return Ok(());
     }
-    let resume = a.first().is_some_and(|v| v == "--resume");
-    if resume {
+    let (mut resume, mut check, mut kind) = (false, false, None);
+    while let Some(flag) = a.first().and_then(|v| v.to_str()) {
+        match flag {
+            "--resume" if !resume => resume = true,
+            "--check" if !check => check = true,
+            "--experts" if kind.is_none() => {
+                a.remove(0);
+                kind = Some(match a.first().and_then(|v| v.to_str()) {
+                    Some("q4_k") => Q4,
+                    Some("q8_0") => Q8,
+                    _ => bail!("expected --experts q4_k or q8_0"),
+                });
+            }
+            opt if opt.starts_with("--") => bail!("{USAGE}"),
+            _ => break,
+        }
         a.remove(0);
     }
-    ensure!(
-        a.len() == 2,
-        "usage: fd3-convert [--resume] INPUT_DIR OUTPUT.gguf"
-    );
-    let check = a[0] == "--check";
+    ensure!(!check || !resume, "{USAGE}");
+    ensure!(a.len() == if check { 1 } else { 2 }, "{USAGE}");
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(16);
@@ -234,10 +246,11 @@ fn main() -> Result<()> {
         .num_threads(workers)
         .build_global()?;
     run(
-        Path::new(&a[check as usize]),
-        Path::new(&a[1]),
+        Path::new(&a[0]),
+        Path::new(a.last().unwrap()),
         check,
         resume,
+        kind.unwrap_or(Q4),
     )
 }
 
@@ -274,6 +287,7 @@ mod tests {
     fn layout() {
         assert_eq!(bytes(Q4, 2048 * 512), 589824);
         assert_eq!(bytes(Q8, 32), 34);
+        assert_eq!(bytes(Q8, 2048 * 512), 1114112);
         assert_eq!(pack(&[1., -2.], F16).unwrap(), [0, 60, 0, 192]);
     }
 }

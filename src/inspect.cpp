@@ -27,14 +27,18 @@ int main(int argc, char** argv) try {
     else if (option == "--summary") {
         // Report only properties checked by the GGUF loader. Runtime
         // execution also validates the tokenizer and backend-specific types.
-        size_t q4 = 0;
+        size_t q4 = 0, q8 = 0;
         for (int layer = 0; layer < 40; ++layer) {
             auto prefix = "model.language_model.layers." + std::to_string(layer) + ".mlp.experts.";
-            for (auto proj : {"gate_proj.weight", "up_proj.weight", "down_proj.weight"})
-                q4 += model[prefix + proj].type == 12;
+            for (auto proj : {"gate_proj.weight", "up_proj.weight", "down_proj.weight"}) {
+                auto type = model[prefix + proj].type;
+                q4 += type == 12;
+                q8 += type == 8;
+            }
         }
         std::cout << "gguf=3 architecture=" << model.architecture() << " family=fish_drama3 spec=1 layers=40"
                   << " experts_per_layer=256 q4_k_expert_tensors=" << q4 << "/120"
+                  << " q8_0_expert_tensors=" << q8 << "/120"
                   << " tokenizer_bytes=" << model.tokenizer().size() << '\n';
     }
     else {

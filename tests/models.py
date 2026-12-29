@@ -280,6 +280,17 @@ class Registry(unittest.TestCase):
             self.assertEqual(main(["generate", "-t", "two words", "-m", "drama-3", "-o", "out.wav"]), 9)
             run.assert_called_once_with(["exe", "-m", str(self.source), "-t", "two words", "-o", "out.wav"])
 
+    def test_expert_format_only_applies_to_checkpoint_import(self):
+        with self.assertRaises(SystemExit):
+            self.cli("model", "import", self.source, "--experts", "q8_0")
+        output = self.root / "q8.gguf"
+        with patch.object(models, "_tool", return_value="convert"), patch.object(models.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaises(SystemExit):
+                self.cli("model", "import", self.root, "--resume", "--experts", "q8_0", "-o", output)
+            run.assert_called_once_with(["convert", "--resume", "--experts", "q8_0", self.root, output])
+            self.assertEqual(self.cli("model", "list"), "")
+
     def test_convert_before_registering(self):
         output = self.root / "converted.gguf"
         command = ["model", "import", self.root, "-o", output]
