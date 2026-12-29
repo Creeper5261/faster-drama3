@@ -13,7 +13,22 @@ Start with one session. A larger VRAM budget lets the planner keep more routed e
 
 ## Q8_0 routed experts
 
-The default download and converter use Q4_K experts. To test Q8_0, use the converter and runtime built from the same revision. Give the result its own name to keep your default model.
+Use Q4_K for the default model (`drama-3`). The optional `drama-3-q8` has its own [Hugging Face file](https://huggingface.co/dat218/faster-drama3-GGUF), pinned revision, checksums and cache entry. Both models can stay registered. See the [matched benchmarks](benchmark.md#q4_k-and-q8_0-routed-experts) before choosing a format for concurrent playback.
+
+Q8_0 needs the current native runtime and Python CLI together. The published RC4 binaries predate it. On Linux, [build the CUDA targets](../README.md#build-from-source), then run the following in a fresh virtual environment from the repository root.
+
+```sh
+python -m pip install .
+export PATH="$PWD/build:$PWD/build/cargo/release:$PATH"
+export FD3_LIBRARY="$PWD/build/libfd3_api.so"
+fd3 model pull drama-3-q8
+fd3 model check drama-3-q8 --verify
+fd3 generate -m drama-3-q8 -t "The last train leaves at seven." --auto --compact-tower --vram-mib 6144 --seed 17 -o q8.wav
+```
+
+Run `fd3 model info drama-3-q8` to see the exact URL and SHA-256 without downloading. Repeat the pull command to resume. To register an existing file, run `fd3 model import drama3-Q8_0.gguf --name drama-3-q8`. The `--verify` check is for the two published files. Omit it for a custom conversion.
+
+Alternatively, convert an official checkpoint locally. Use the converter from the same build.
 
 ```sh
 fd3 model import "official-folder" --name drama-3-q8 --experts q8_0 --resume

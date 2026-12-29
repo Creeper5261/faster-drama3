@@ -13,20 +13,49 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import NamedTuple
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 from . import _bundle
 
 REPO = "dat218/faster-drama3-GGUF"
-REVISION = "0f31f7a20aa51bfa7c1fc16432972ef7998f8bb6"
-FILE = "drama3-Q4_K.gguf"
-SIZE = 24615863136
-DIGEST = "10834600dded71f04ed6f2c48eaa4c62cf529e06469c7a4b72428c02c46dfc5a"
 CARD = f"https://huggingface.co/{REPO}"
-TERMS = {
-    "LICENSE": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
-    "Notice": "8782eb5c502699aafc63a6b826d69350544d723e96cf46d0a2c3129af9a22210",
+LICENSE = "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e"
+
+
+class _Artifact(NamedTuple):
+    name: str
+    revision: str
+    file: str
+    size: int
+    digest: str
+    terms: dict[str, str]
+
+    @property
+    def url(self):
+        return f"{CARD}/resolve/{self.revision}/{self.file}"
+
+    def matches(self, path):
+        if not path.is_file() or path.stat().st_size != self.size:
+            return False
+        with path.open("rb") as file:
+            return _digest(file) == self.digest
+
+
+# Keep the original Q4 pin, including its Notice, so existing installations
+# and interrupted downloads stay valid when another format is published.
+ARTIFACTS = {
+    "q4_k": _Artifact(
+        "drama-3", "0f31f7a20aa51bfa7c1fc16432972ef7998f8bb6", "drama3-Q4_K.gguf", 24615863136,
+        "10834600dded71f04ed6f2c48eaa4c62cf529e06469c7a4b72428c02c46dfc5a",
+        {"LICENSE": LICENSE, "Notice": "8782eb5c502699aafc63a6b826d69350544d723e96cf46d0a2c3129af9a22210"},
+    ),
+    "q8_0": _Artifact(
+        "drama-3-q8", "5893cdd911c43bd5f04c59d8eedf484e7ad31740", "drama3-Q8_0.gguf", 40721990496,
+        "108203add5de22d7e3f6e70d36aed88f3f3b55ada4dac1860f04cdbb976d707e",
+        {"LICENSE": LICENSE, "Notice": "a2d66bc0cae41c3627bb6f9d7e273bb2f9a751dd7aacd058bceeb9c0dce15ad0"},
+    ),
 }
 CHUNK = 4 * 1024 * 1024
 
@@ -80,18 +109,18 @@ def _open(url, **headers):
             token = None
 
 
-def _terms(path):
+def _terms(path, artifact):
     """Deliver the original agreement and change notice without replacing local files."""
     folder = path.parent / (path.name + ".license")
     if folder.is_symlink():
         raise ValueError("Refusing linked license directory")
     folder.mkdir(exist_ok=True)
-    for name, digest in TERMS.items():
+    for name, digest in artifact.terms.items():
         target = folder / name
         if target.is_symlink():
             raise ValueError("Refusing linked license file")
         if not target.exists():
-            with _open(f"{CARD}/resolve/{REVISION}/{name}") as response:
+            with _open(f"{CARD}/resolve/{artifact.revision}/{name}") as response:
                 data = response.read(65537)
             if len(data) > 65536 or sha256(data).hexdigest() != digest:
                 raise ValueError(f"Invalid {name} from model repository")
@@ -103,36 +132,37 @@ def _terms(path):
             raise ValueError(f"Existing {name} differs from the distribution. Kept unchanged")
 
 
-def _download(file, url, directory):
+def _download(file, artifact, directory):
+    size = artifact.size
     start = file.seek(0, os.SEEK_END)
-    if start > SIZE:
+    if start > size:
         raise ValueError("Oversized partial download. Use a new destination")
-    if start == SIZE:
+    if start == size:
         return
-    remaining = SIZE - start
+    remaining = size - start
     free = disk_usage(directory).free
     if free < remaining:
         raise OSError(f"Need {remaining:,} more bytes for the model, only {free:,} available. "
                       "Choose another destination or reuse a compatible GGUF")
     try:
-        with _open(url, Range=f"bytes={start}-") as response:
+        with _open(artifact.url, Range=f"bytes={start}-") as response:
             if response.status == 206:
-                if response.headers.get("Content-Range") != f"bytes {start}-{SIZE-1}/{SIZE}":
+                if response.headers.get("Content-Range") != f"bytes {start}-{size-1}/{size}":
                     raise ValueError("Unexpected byte range. Partial download retained")
             elif response.status != 200 or start:
                 raise ValueError("Source refused resume. Partial download retained")
             length = response.headers.get("Content-Length")
-            if length is not None and int(length) != SIZE - start:
+            if length is not None and int(length) != size - start:
                 raise ValueError("Unexpected download length")
             last = 0
-            while file.tell() < SIZE:
-                amount = min(CHUNK, SIZE - file.tell())
+            while file.tell() < size:
+                amount = min(CHUNK, size - file.tell())
                 data = response.read(amount)
                 if not data or len(data) > amount:
                     raise OSError("Unexpected end or size of model download")
                 file.write(data)
                 if monotonic() - last >= 5:
-                    print(f"Downloaded {file.tell() / SIZE:.1%}", file=sys.stderr, flush=True)
+                    print(f"Downloaded {file.tell() / size:.1%}", file=sys.stderr, flush=True)
                     last = monotonic()
     except (HTTPException, OSError) as exc:
         raise OSError(f"Download interrupted ({type(exc).__name__}). Repeat to resume") from exc
@@ -151,22 +181,21 @@ def _lock(file):
         raise OSError("Cannot lock file. Check for another model operation") from exc
 
 
-def fetch(path, *, mirror=False):
+def fetch(path, *, mirror=False, experts="q4_k"):
     """Only publish a complete, digest-verified file. Never replace user weights."""
+    artifact = ARTIFACTS[experts]
     path = Path(path)
     if path.is_symlink():
         raise ValueError("Use a regular destination path")
     if path.exists():
-        if path.is_file() and path.stat().st_size == SIZE:
-            with path.open("rb") as file:
-                if _digest(file) == DIGEST:
-                    return "verified existing"
+        if artifact.matches(path):
+            return "verified existing"
         raise FileExistsError("Different destination already exists. Use another name")
     path.parent.mkdir(parents=True, exist_ok=True)
     if mirror:
         raise ValueError("Use the official Hub endpoint for the licensed base model")
-    _terms(path)
-    partial = path.with_name(path.name + "." + DIGEST[:12] + ".part")
+    _terms(path, artifact)
+    partial = path.with_name(path.name + "." + artifact.digest[:12] + ".part")
     if partial.is_symlink() or (partial.exists() and not partial.is_file()):
         raise ValueError("Invalid partial download path")
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -175,10 +204,10 @@ def fetch(path, *, mirror=False):
         identity = os.fstat(file.fileno())
         if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
             raise ValueError("Expected a private regular partial file")
-        _download(file, f"{CARD}/resolve/{REVISION}/{FILE}", path.parent)
+        _download(file, artifact, path.parent)
         file.flush()
         os.fsync(file.fileno())
-        if file.tell() != SIZE or _digest(file) != DIGEST:
+        if file.tell() != artifact.size or _digest(file) != artifact.digest:
             raise ValueError("Model digest mismatch. Partial retained for inspection. Choose a new destination")
         if not os.path.samestat(identity, partial.lstat()):
             raise ValueError("Partial file changed during download")
@@ -197,14 +226,14 @@ def _registry():
     return (Path(home).expanduser() if home else Path.home() / ".faster-drama3") / "models.json"
 
 
-def _hub_file():
+def _hub_file(artifact):
     """Only consider the pinned snapshot or its content-addressed blob."""
     cache = Path(os.getenv("XDG_CACHE_HOME", "~/.cache")).expanduser()
     home = Path(os.getenv("HF_HOME", cache / "huggingface")).expanduser()
     hub = Path(os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE") or home / "hub")
     repo = hub.expanduser() / ("models--" + REPO.replace("/", "--"))
-    for file in (repo / "snapshots" / REVISION / FILE, repo / "blobs" / DIGEST):
-        if file.is_file() and file.stat().st_size == SIZE:
+    for file in (repo / "snapshots" / artifact.revision / artifact.file, repo / "blobs" / artifact.digest):
+        if file.is_file() and file.stat().st_size == artifact.size:
             return file.resolve()
 
 
@@ -212,9 +241,10 @@ def _destination(name):
     return _registry().parent.absolute() / "models" / (name + ".gguf")
 
 
-def pull(*, output=None, mirror=False):
+def pull(*, output=None, mirror=False, experts="q4_k"):
     """Register the pinned GGUF in place. Explicit output bypasses discovery."""
-    name = "drama-3"
+    artifact = ARTIFACTS[experts]
+    name = artifact.name
     entries = _read()
     existing = False
     if output is not None:
@@ -225,18 +255,17 @@ def pull(*, output=None, mirror=False):
     else:
         path = _destination(name)
         if not path.exists():
-            cached = _hub_file()
+            cached = _hub_file(artifact)
             if cached:
                 path, existing = cached, True
     _available(entries, name, path.resolve())
     if existing:
         if not path.is_file():
-            raise ValueError("Missing model. Check the cache or run 'fd3 model remove drama-3'")
-        with path.open("rb") as file:
-            if path.stat().st_size != SIZE or _digest(file) != DIGEST:
-                raise FileExistsError("Existing model differs from the pinned GGUF. Kept unchanged")
+            raise ValueError(f"Missing model. Check the cache or run 'fd3 model remove {name}'")
+        if not artifact.matches(path):
+            raise FileExistsError(f"Existing model differs from {artifact.file}. Kept unchanged")
     else:
-        fetch(path, mirror=mirror)
+        fetch(path, mirror=mirror, experts=experts)
     path = path.resolve(strict=True)
     _update(name, path)
     return path
@@ -335,8 +364,8 @@ def check(path, library=None, verify=False):
     with path.open("rb") as file:
         if file.read(4) != b"GGUF":
             raise ValueError("Expected GGUF weights. Check for an HTML error page or Git LFS pointer")
-        if verify and (path.stat().st_size != SIZE or _digest(file) != DIGEST):
-            raise ValueError("Does not match the pinned base GGUF. Omit --verify for custom weights")
+    if verify and not any(artifact.matches(path) for artifact in ARTIFACTS.values()):
+        raise ValueError("Does not match a pinned base GGUF. Omit --verify for custom weights")
     # Let the native model loader validate the complete tensor inventory and tokenizer.
     with Session(path, library=library) as session:
         rows = session.prompt_rows("Hello.")
@@ -353,7 +382,7 @@ def configure(commands):
                                 description="Names are stored under FD3_HOME (default ~/.faster-drama3). "
                                             "Existing paths take priority over names.")
     sub = model.add_subparsers(dest="action", required=True)
-    sub.add_parser("info", help="Show source, license and hash without network access")
+    info = sub.add_parser("info", help="Show source, license and hash without network access")
     verify = sub.add_parser("check", help="Test native loading of an existing single-file GGUF")
     verify.add_argument("path", type=Path)
     verify.add_argument("--library")
@@ -367,13 +396,16 @@ def configure(commands):
     remove.add_argument("name")
     register = sub.add_parser("import", help="Register a GGUF or convert an official checkpoint directory")
     register.add_argument("path", type=Path)
-    register.add_argument("--name", default="drama-3", help="Local name (default: drama-3)")
+    register.add_argument("--name", help="Local name (default: drama-3, or drama-3-q8 for Q8_0 conversion)")
     register.add_argument("--library")
-    register.add_argument("--experts", choices=("q4_k", "q8_0"), help="Routed expert format for conversion (default: q4_k)")
+    register.add_argument("--experts", choices=tuple(ARTIFACTS), help="Routed expert format for conversion (default: q4_k)")
     register.add_argument("--resume", action="store_true", help="Enable checkpoints from the first conversion. Repeat to resume")
     register.add_argument("-o", "--output", type=Path, help="Converted GGUF path (default: FD3_HOME/models/NAME.gguf)")
     pull = sub.add_parser("pull", help="Download, verify and register the pinned base GGUF")
-    pull.add_argument("name", nargs="?", default="drama-3", choices=["drama-3"])
+    for command in (info, pull):
+        command.add_argument("name", nargs="?", choices=[a.name for a in ARTIFACTS.values()])
+    for command in (info, download, pull):
+        command.add_argument("--experts", choices=tuple(ARTIFACTS), help="Routed expert format (default: q4_k)")
     pull.add_argument("-o", "--output", type=Path, help="Override registered, local and Hugging Face cache lookup")
     pull.add_argument("--mirror", action="store_true", help="Only the official Hub endpoint is supported")
     model.set_defaults(handler=run)
@@ -395,6 +427,8 @@ def run(args):
         print("Removed registration:", args.name)
         return
     if args.action == "import":
+        if args.name is None:
+            args.name = ARTIFACTS[args.experts or "q4_k"].name
         _validate_name(args.name)
         source = args.path.resolve(strict=True)
         convert = source.is_dir()
@@ -422,14 +456,22 @@ def run(args):
         return
     if args.action == "check":
         return check(args.path, args.library, args.verify)
+    experts = args.experts or "q4_k"
+    if args.action in ("info", "pull") and args.name:
+        by_name = next(key for key, a in ARTIFACTS.items() if a.name == args.name)
+        if args.experts and experts != by_name:
+            raise ValueError(f"Use --experts {by_name} for {args.name}, or omit the model name")
+        experts = by_name
+    artifact = ARTIFACTS[experts]
     print(f"{REPO} GGUF (256 routed experts per layer). See {CARD}\n"
           "Built with Fish Audio. Public download. No Hugging Face login or token required.\n"
-          f"Fish Audio Community License v1.0: {CARD}/blob/{REVISION}/LICENSE\n"
-          f"{CARD}/resolve/{REVISION}/{FILE}\n{SIZE} bytes, SHA-256 {DIGEST}", flush=True)
+          f"Fish Audio Community License v1.0: {CARD}/blob/{artifact.revision}/LICENSE\n"
+          f"{artifact.url}\n{artifact.size} bytes, SHA-256 {artifact.digest}", flush=True)
     if args.action == "pull":
-        path = pull(output=args.output, mirror=args.mirror)
-        print(f"Registered {args.name}: {path}")
+        path = pull(output=args.output, mirror=args.mirror, experts=experts)
+        print(f"Registered {artifact.name}: {path}")
     elif args.action == "fetch":
-        print(fetch(args.path, mirror=args.mirror), args.path)
+        print(fetch(args.path, mirror=args.mirror, experts=experts), args.path)
     else:
-        print("Use 'fd3 model import PATH' for local weights or 'fd3 model pull drama-3' to download")
+        print(f"Use 'fd3 model import PATH --name {artifact.name}' for local weights "
+              f"or 'fd3 model pull {artifact.name}' to download")

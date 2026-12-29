@@ -16,6 +16,19 @@ from faster_drama3 import models
 from faster_drama3.__main__ import main
 
 
+class Distribution(unittest.TestCase):
+    def test_each_download_has_an_immutable_revision_and_its_own_identity(self):
+        artifacts = list(models.ARTIFACTS.values())
+        self.assertEqual(models.ARTIFACTS["q4_k"].name, "drama-3")
+        for field in ("name", "file", "digest"):
+            self.assertEqual(len({getattr(a, field) for a in artifacts}), len(artifacts))
+        for artifact in artifacts:
+            self.assertRegex(artifact.revision, r"^[0-9a-f]{40}$")
+            self.assertEqual(set(artifact.terms), {"LICENSE", "Notice"})
+            for digest in (artifact.digest, *artifact.terms.values()):
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+
 class Downloads(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -24,7 +37,11 @@ class Downloads(unittest.TestCase):
         self.data = b"GGUF" + bytes(range(100))
         digest = sha256(self.data).hexdigest()
         self.part = self.dest.with_name(self.dest.name + "." + digest[:12] + ".part")
-        settings = patch.multiple(models, DIGEST=digest, SIZE=len(self.data), CHUNK=16, TERMS={})
+        self.base = models.ARTIFACTS["q4_k"]._replace(digest=digest, size=len(self.data), terms={})
+        pins = patch.dict(models.ARTIFACTS, q4_k=self.base)
+        pins.start()
+        self.addCleanup(pins.stop)
+        settings = patch.object(models, "CHUNK", 16)
         settings.start()
         self.addCleanup(settings.stop)
         mock = patch.object(models, "build_opener")
@@ -50,6 +67,28 @@ class Downloads(unittest.TestCase):
         self.assertFalse(self.part.exists())
         self.assertEqual(models.fetch(self.dest), "verified existing")
         self.assertEqual(self.open.call_count, 2)
+
+    def test_q8_resume_never_uses_a_q4_partial_or_notice(self):
+        model = b"GGUF optional"
+        pin = models.ARTIFACTS["q8_0"]._replace(
+            size=len(model), digest=sha256(model).hexdigest(),
+            terms={"Notice": sha256(b"Q8 notice").hexdigest()})
+        self.part.write_bytes(self.data[:7])
+        partial = self.dest.with_name(self.dest.name + "." + pin.digest[:12] + ".part")
+        partial.write_bytes(model[:5])
+        self.reply(206, model[5:], **{"Content-Range": "bytes 5-12/13"})
+        self.open.side_effect = [io.BytesIO(b"Q8 notice"), self.open.return_value]
+        with patch.dict(models.ARTIFACTS, q8_0=pin):
+            self.assertEqual(models.fetch(self.dest, experts="q8_0"), "downloaded")
+            with self.assertRaises(FileExistsError):
+                models.fetch(self.dest)
+        notice, model_request = (call.args[0] for call in self.open.call_args_list)
+        self.assertEqual(notice.full_url, f"{models.CARD}/resolve/{pin.revision}/Notice")
+        self.assertEqual(model_request.full_url, pin.url)
+        self.assertEqual(model_request.get_header("Range"), "bytes=5-")
+        self.assertEqual(self.dest.read_bytes(), model)
+        self.assertEqual(self.part.read_bytes(), self.data[:7])
+        self.assertFalse(partial.exists())
 
     def test_resume_space_is_checked_before_network(self):
         self.part.write_bytes(self.data[:23])
@@ -92,7 +131,7 @@ class Downloads(unittest.TestCase):
         for reply in replies:
             reply.status, reply.headers = 200, {}
         self.open.side_effect = replies
-        with patch.multiple(models, TERMS=terms), patch.dict(os.environ, HF_TOKEN="test"):
+        with patch.dict(models.ARTIFACTS, q4_k=self.base._replace(terms=terms)), patch.dict(os.environ, HF_TOKEN="test"):
             models.fetch(self.dest)
             for name, content in docs.items():
                 self.assertEqual((self.dest.parent / "demo.gguf.license" / name).read_bytes(), content)
@@ -112,7 +151,7 @@ class Downloads(unittest.TestCase):
         self.assertFalse(self.open.call_args.args[0].has_header("Authorization"))
 
     def test_expired_token_retries_public_range_once(self):
-        url = f"{models.CARD}/resolve/{models.REVISION}/{models.FILE}"
+        url = self.base.url
         self.part.write_bytes(self.data[:2])
         self.reply(206, self.data[2:], **{"Content-Range": "bytes 2-103/104"})
         self.open.side_effect = [HTTPError(url, 401, "Expired", {}, None), self.open.return_value]
@@ -126,7 +165,7 @@ class Downloads(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), self.data)
 
     def test_public_access_failure_is_bounded(self):
-        url = f"{models.CARD}/resolve/{models.REVISION}/Notice"
+        url = f"{models.CARD}/resolve/{self.base.revision}/Notice"
         self.open.side_effect = [HTTPError(url, 403, "Forbidden", {}, None) for _ in range(2)]
         with patch.object(models, "_hub_token", return_value="expired"):
             with self.assertRaisesRegex(ValueError, "HTTP 403") as error:
@@ -145,7 +184,7 @@ class Downloads(unittest.TestCase):
             self.assertTrue(self.open.call_args.args[0].has_header("Authorization"))
 
     def test_terms_fail_closed(self):
-        with patch.object(models, "TERMS", {"LICENSE": "invalid"}):
+        with patch.dict(models.ARTIFACTS, q4_k=self.base._replace(terms={"LICENSE": "invalid"})):
             with self.assertRaisesRegex(ValueError, "official"):
                 models.fetch(self.dest, mirror=True)
             self.open.assert_not_called()
@@ -241,8 +280,9 @@ class Registry(unittest.TestCase):
         blob = hub / ("models--" + models.REPO.replace("/", "--")) / "blobs" / digest
         blob.parent.mkdir(parents=True)
         blob.write_bytes(self.source.read_bytes())
-        with patch.dict(os.environ, HF_HUB_CACHE=str(hub)), patch.multiple(
-                models, SIZE=8, DIGEST=digest), patch.object(models, "_download") as download:
+        base = models.ARTIFACTS["q4_k"]._replace(size=8, digest=digest)
+        with patch.dict(os.environ, HF_HUB_CACHE=str(hub)), patch.dict(
+                models.ARTIFACTS, q4_k=base), patch.object(models, "_download") as download:
             self.assertEqual(models.pull(), blob)
             self.assertIn('"present": true', self.cli("model", "list", "--json"))
             with patch.object(models, "_hub_file", side_effect=AssertionError):
@@ -273,12 +313,50 @@ class Registry(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())["errors"], {"abi": "missing"})
 
     def test_pull_and_generate(self):
-        with patch.multiple(models, SIZE=8, DIGEST=sha256(b"GGUFdemo").hexdigest()):
+        base = models.ARTIFACTS["q4_k"]._replace(size=8, digest=sha256(b"GGUFdemo").hexdigest())
+        with patch.dict(models.ARTIFACTS, q4_k=base):
             self.cli("model", "pull", "drama-3", "-o", self.source)
         with patch.object(models, "_tool", return_value="exe"), patch.object(models.subprocess, "run") as run:
             run.return_value.returncode = 9
             self.assertEqual(main(["generate", "-t", "two words", "-m", "drama-3", "-o", "out.wav"]), 9)
             run.assert_called_once_with(["exe", "-m", str(self.source), "-t", "two words", "-o", "out.wav"])
+
+    def test_q8_pull_uses_its_own_cache_name_and_digest(self):
+        hub = self.root / "hub"
+        q8 = b"GGUF1234"
+        a = models.ARTIFACTS["q4_k"]._replace(size=8, digest=sha256(self.source.read_bytes()).hexdigest())
+        b = models.ARTIFACTS["q8_0"]._replace(size=8, digest=sha256(q8).hexdigest())
+        folder = hub / ("models--" + models.REPO.replace("/", "--")) / "snapshots" / b.revision
+        folder.mkdir(parents=True)
+        cached = folder / b.file
+        cached.write_bytes(q8)
+        with patch.dict(models.ARTIFACTS, q4_k=a, q8_0=b), patch.dict(
+                os.environ, HF_HUB_CACHE=str(hub)), patch.object(models, "_open") as op:
+            self.cli("model", "pull", "-o", self.source)
+            self.assertIn(b.url, self.cli("model", "info", "--experts", "q8_0"))
+            self.assertIn("Registered drama-3-q8", self.cli("model", "pull", "--experts", "q8_0"))
+            self.cli("model", "pull", "drama-3-q8")
+            self.assertEqual(models.resolve_model("drama-3"), str(self.source))
+            self.assertEqual(models.resolve_model("drama-3-q8"), str(cached))
+            for name in ("drama-3", "drama-3-q8"):
+                self.cli("model", "check", name, "--verify")
+            with self.assertRaises(SystemExit):
+                self.cli("model", "pull", "drama-3", "--experts", "q8_0")
+            cached.write_bytes(self.source.read_bytes())
+            with self.assertRaises(FileExistsError):
+                models.pull(experts="q8_0")
+            op.assert_not_called()
+
+    def test_q8_fetch_and_info_have_no_registry_side_effects(self):
+        pin = models.ARTIFACTS["q8_0"]
+        info = self.cli("model", "info", "--experts", "q8_0")
+        self.assertEqual(self.cli("model", "info", "drama-3-q8"), info)
+        for field in (pin.url, pin.digest, str(pin.size)):
+            self.assertIn(field, info)
+        with patch.object(models, "fetch") as fetch:
+            self.cli("model", "fetch", "--experts", "q8_0", self.source)
+            fetch.assert_called_once_with(self.source, mirror=False, experts="q8_0")
+        self.assertEqual(self.cli("model", "list"), "")
 
     def test_expert_format_only_applies_to_checkpoint_import(self):
         with self.assertRaises(SystemExit):
@@ -290,6 +368,20 @@ class Registry(unittest.TestCase):
                 self.cli("model", "import", self.root, "--resume", "--experts", "q8_0", "-o", output)
             run.assert_called_once_with(["convert", "--resume", "--experts", "q8_0", self.root, output])
             self.assertEqual(self.cli("model", "list"), "")
+
+    def test_optional_conversion_keeps_the_default_registration(self):
+        self.cli("model", "import", self.source)
+        output = self.root / "optional.gguf"
+        with patch.object(models, "_tool", return_value="convert"), patch.object(models.subprocess, "run") as run:
+            def convert(args):
+                output.write_bytes(b"GGUFdemo")
+                return run.return_value
+
+            run.return_value.returncode = 0
+            run.side_effect = convert
+            self.cli("model", "import", self.root, "--experts", "q8_0", "-o", output)
+        self.assertEqual(models.resolve_model("drama-3"), str(self.source))
+        self.assertEqual(models.resolve_model("drama-3-q8"), str(output))
 
     def test_convert_before_registering(self):
         output = self.root / "converted.gguf"
