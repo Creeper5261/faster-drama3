@@ -116,7 +116,7 @@ Batching starts with at least three active decoders and full expert residency. A
 
 The long run delivered 335 seconds of audio in about 20 seconds. The mixed run includes waiting behind other users. For interactive clients, limit the queue or leave sessions available for new requests.
 
-An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. The Windows 4 GiB two-stream result comes from RC4. The remaining figures below come from earlier builds. All rows in this table used the default memory mapping.
+An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds** across nine warm requests with a 4 GiB GPU plan. The Windows 4 GiB two-stream result comes from RC4. Other rows and single-stream results use earlier builds. SSD mode was off.
 
 | RTX GPU · OS | Configuration | Single · whole | Single · steady | Two · combined | Single · first PCM¹ | Single · VRAM² |
 |---|---|---:|---:|---:|---:|---:|
@@ -127,18 +127,6 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds
 | 4090 · Linux | GPU resident | 7.55× | 8.09× | **10.35×** | 33 ms | 20,797 MiB |
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
-
-### RTX 4060 Laptop with a 16 GiB working-set limit
-
-A separate Windows RC4 test used the public GGUF, a 4 GiB VRAM budget and a busy desktop. Windows capped the inference process on a 48 GB laptop. The system file cache remained outside the cap, so a laptop with 16 GB of physical RAM may behave differently.
-
-| Process limit · Hot phase | Whole request | Steady stream | First PCM (median) | Peak working set |
-|---|---:|---:|---:|---:|
-| 16 GiB · default | **0.79×** | **0.91×** | 489 ms | 16.0 GiB |
-| 16 GiB · [SSD mode](#optional-low-memory-mode) | 0.56× | 0.64× | 673 ms | 13.5 GiB |
-| Uncapped · same desktop session | 0.89× | 1.02× | 424 ms | 18.2 GiB |
-
-SSD mode reduced the peak working set by 2.5 GiB. Both capped configurations fell short of continuous real-time playback. [Workload, repeat runs and playback stalls](docs/benchmark.md#windows-working-set-limits)
 
 ### Benchmark your GPU
 

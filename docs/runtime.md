@@ -27,7 +27,7 @@ The [automatic plan](../include/fd3.h) sizes the expert pool after accounting fo
 
 The Windows CUDA package supports a [single-session SSD mode](../README.md#optional-low-memory-mode) using the original mapped GGUF. It tracks selected expert rows and asks Windows to release colder pages. File cache, non-expert tensors, decoding state and other applications remain outside that budget. Expect extra reads on a cold start.
 
-The example uses a 9 GiB expert target. Test with the actual desktop workload and compare first use, repeated lines and stalls. The [16 GiB working-set test](benchmark.md#windows-working-set-limits) used a 48 GB laptop. The cap applied only to the inference process. A machine with 16 GB installed may need more disk reads.
+The example uses a 9 GiB expert target. Test with the actual desktop workload and compare first use, repeated lines and stalls. The published laptop benchmarks used 48 GB of RAM. They do not establish a minimum RAM requirement or a throughput guarantee for a 16 GB machine.
 
 ## Replay the eight-stream HTTP benchmarks
 

@@ -27,7 +27,7 @@ With calibrated placement, the planner ranks experts by call count across all 40
 Two optional memory controls address different limits.
 
 - **GPU memory.** The [compact Tower](../src/cuda_speech.cu) packs internal FP16 projection weights into signed 8-bit groups of 128 with one FP32 scale per group. The nine acoustic output heads stay in FP16. Changing Tower precision can change sampled codes.
-- **Host memory.** On Windows, the [single-session SSD cache](../README.md#optional-low-memory-mode) limits retained expert data. A miss can require a disk read. The standard laptop benchmark used the default memory mapping. A [separate test](benchmark.md#windows-working-set-limits) measures both modes under a process memory limit.
+- **Host memory.** On Windows, the [single-session SSD cache](../README.md#optional-low-memory-mode) limits retained expert data. A miss can require a disk read. The published laptop benchmark used the normal memory-mapped path with SSD mode off.
 
 The next layer waits for both paths. Moving another expert onto the GPU helps most when it shortens the slower path. Once the GPU is busy, a higher cache hit rate can leave frame time unchanged. Check whole-request time and playback stalls when increasing the budget.
 

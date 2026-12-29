@@ -161,26 +161,6 @@ I also reran RC1 with the current memory configuration. The table compares singl
 
 The earlier RC1 checks reached 397 MiB of available host RAM. The minimum across the four RC1 repeats was 2,587 MiB. Memory pressure, the OS cache and background load also changed. These observations cannot separate a DRAM speed effect from those other changes. Each cell is a single nine-call sweep.
 
-## Windows working-set limits
-
-This run used a Core i7-13650HX, 48 GB DDR5, RTX 4060 Laptop 8 GB, Windows 11, driver 617.42 and the RC4 Windows wheel. The model was the [public base GGUF](https://huggingface.co/dat218/faster-drama3-GGUF) (SHA-256 prefix `10834600dded`). All five runs used one local HTTP client, one session, 512 positions, compact Tower and a 4 GiB CUDA budget.
-
-We set a **16 GiB hard maximum on the benchmark process** with `SetProcessWorkingSetSizeEx` and read it back before and after each run. The local server lives in the same process. Windows could retain file pages outside that working set. Testing a machine with only 16 GB installed remains an open question.
-
-Each fresh process ran [the standard workload](#what-the-default-run-measures). The first four runs used two passes per mode in the order shown below. The final control had no hard maximum. The SSD runs used [mapped mode with a 9 GiB expert target](../README.md#optional-low-memory-mode). No OS cache flush was attempted. Other desktop applications were active during testing.
-
-| Run · Hot phase | Whole | Steady | Median first PCM | Stalled at 200 ms | Process peak, all phases |
-|---|---:|---:|---:|---:|---:|
-| 1 · 16 GiB, SSD | 0.48× | 0.54× | 747 ms | 6/6 | 13,803 MiB |
-| 2 · 16 GiB, default | 0.96× | 1.11× | 410 ms | 3/6 | 16,384 MiB |
-| 3 · 16 GiB, default | 0.67× | 0.76× | 534 ms | 6/6 | 16,384 MiB |
-| 4 · 16 GiB, SSD | 0.68× | 0.78× | 618 ms | 6/6 | 13,798 MiB |
-| 5 · Uncapped, default | 0.89× | 1.02× | 424 ms | 4/6 | 18,622 MiB |
-
-The README pools Hot requests for each mode. We divide total audio by total request time, apply the same calculation after the first packet for steady speed, and take the median first PCM across requests. All 65 requests reached EOS. The PCM hash for each input matched across all five runs.
-
-The uncapped control reached 1.02× steady here. An earlier uncapped run with the same model, wheel, context and workload reached 2.08× with no stalls. Background load varied, so the difference between historical and capped results cannot be attributed to the memory limit alone.
-
 ## Historical base-model measurements
 
 The historical single-stream results in the [README](../README.md#benchmarks) use an earlier native build with all 256 experts per layer, Q4_K routed weights and compact Tower. The laptop used a calibrated expert profile. The 4090 held all experts on one GPU. These measurements predate RC2 and do not evaluate SSD mode.
