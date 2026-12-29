@@ -142,6 +142,52 @@ class Tools(unittest.TestCase):
         self.assertNotIn("private", table)
         self.assertNotIn("nan", table)
 
+    def test_calibrated_budget_in_all_formats(self):
+        original = self.engine.state
+        retry = dict(reason="post_calibration_headroom", lane=2, slots=8, retry_mib=3928,
+                     free_mib=525, required_mib=590)
+        plan = dict(sessions=2, positions=512, slots=6, device="cuda", requested_vram_mib=4096,
+                    vram_mib=3928, estimated_mib=3928, fallbacks=[retry])
+        self.engine.state = lambda: {**original(), "placement": plan}
+        report, share = self.root / "local.json", self.root / "public.md"
+        brief = self.phase_run("--vram", "4G", "--positions", "385", "--sessions", "2", "--brief",
+                               "--report", str(report), "--community", str(share))
+        summary = json.loads(report.read_text(encoding="utf-8"))["summary"]
+        self.assertEqual(summary["placement"], plan)
+        self.assertEqual(summary["configuration"]["positions"], 385)
+        with redirect_stdout(StringIO()) as classic:
+            main(["bench", *self.target, "--brief"])
+        for output in (brief, classic.getvalue(), share.read_text(encoding="utf-8")):
+            for field in ("requested 4096 MiB", "effective cap 3928 MiB", "plan estimate 3928 MiB",
+                          "6 slots, 512 positions", "lane 2", "after calibration", "525 MiB free",
+                          "590 MiB needed including reserve", "Previous slots 8"):
+                self.assertIn(field, output)
+        retry.update(free_mib=None, required_mib=None, retry_mib=3935)
+        plan.update(vram_mib=3935, requested_vram_mib=0)
+        lines = " ".join(_community.placement_lines(plan))
+        self.assertIn("requested auto, effective cap 3935 MiB, plan estimate 3928 MiB", lines)
+        self.assertIn("live headroom unavailable", lines)
+        self.assertNotIn("525", lines)
+        self.assertEqual(_community.placement_lines({"device": "cpu", "vram_mib": 0}), [])
+        plan["fallbacks"] = [{"reason": "PRIVATE_NOTE", "lane": "PRIVATE_LANE"}, None]
+        self.assertNotIn("PRIVATE", " ".join(_community.placement_lines(plan)))
+        self.assertNotIn("Fallback", " ".join(_community.placement_lines(dict(plan, fallbacks=[]))))
+
+    def test_changed_placement_is_never_silently_mixed(self):
+        original = self.engine.state
+        def state():
+            cap = 3928 if self.engine.calls else 4096
+            return {**original(), "placement": dict(sessions=2, vram_mib=cap)}
+        self.engine.state = state
+        with self.assertRaises(SystemExit):
+            self.phase_run("--brief")
+        self.engine.calls.clear()
+        with redirect_stdout(StringIO()) as out:
+            main(["bench", *self.target])
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["initial_placement"]["vram_mib"], 4096)
+        self.assertEqual(summary["placement"]["vram_mib"], 3928)
+
     def test_community_refuses_conflicts_and_failed_generation(self):
         share = self.root / "report.md"
         for options in (["--report", str(share)], ["-t", "limit"]):

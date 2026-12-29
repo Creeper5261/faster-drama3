@@ -193,9 +193,13 @@ def benchmark(args):
                 result = _benchmark.run(port, args.texts or _benchmark.TEXTS, clients=args.clients,
                                         repeat=args.repeat, seed=args.seed, voice=args.voice, timeout=args.timeout)
                 result["summary"]["warmup_ms"] = result["warmup"]["wall_ms"]
-            result["summary"].update(platform=platform.system(), machine=platform.machine(),
-                                     placement=state["placement"], startup_s=setup)
             final = _health(port)
+            result["summary"].update(platform=platform.system(), machine=platform.machine(),
+                                     placement=final["placement"], startup_s=setup)
+            if final["placement"] != state["placement"]:
+                if args.phases:
+                    raise ValueError("CUDA placement changed during measurement")
+                result["summary"]["initial_placement"] = state["placement"]
             if generation_id(final) != generation_id(state):
                 raise ValueError("Server or voice registry changed during measurement")
             if args.phases and (final.get("retired") or final.get("residency") != state.get("residency")):
@@ -203,8 +207,9 @@ def benchmark(args):
             for key in ("prefix_cache", "residency"):
                 result["summary"][key] = final.get(key)
     result["summary"]["resources"] = metrics
-    if timeline:
+    if timeline or args.brief:
         from . import _community
+    if timeline:
         result["summary"]["configuration"] = _community.describe(args)
     # Claim the public name before opening any private output, even on filesystems
     # where distinct path spellings can alias the same file.
@@ -219,6 +224,11 @@ def benchmark(args):
         with args.report.open("x", encoding="utf-8") as file:
             json.dump(result, file, allow_nan=False)
     if args.brief:
+        if "initial_placement" in result["summary"]:
+            print("Placement changed during measurement. Showing the final plan.")
+        requested = args.vram_mib if args.port is None and args.device == "cuda" else None
+        for line in _community.placement_lines(result["summary"]["placement"], requested):
+            print(line)
         if args.phases:
             for line in _community.hardware_lines(metrics):
                 print(line)

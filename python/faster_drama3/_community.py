@@ -54,6 +54,35 @@ def _num(value, places=0):
     return "n/a"
 
 
+def _budget(mib):
+    if type(mib) is not int or mib < 0:
+        return "n/a"
+    return f"{mib} MiB" if mib else "auto"
+
+
+def placement_lines(plan, requested=None):
+    """Use only fixed reasons and numeric plan fields, including on legacy servers."""
+    if plan.get("device") == "cpu" or ("vram_mib" not in plan and requested is None):
+        return []
+    requested = plan.get("requested_vram_mib", requested)
+    lines = [f"VRAM requested {_budget(requested)}, effective cap {_budget(plan.get('vram_mib'))}, "
+             f"plan estimate {_num(plan.get('estimated_mib'))} MiB, {_num(plan.get('slots'))} slots, "
+             f"{_num(plan.get('positions'))} positions"]
+    retries = plan.get("fallbacks")
+    if isinstance(retries, (list, tuple)):
+        for step, event in enumerate(retries, 1):
+            if not isinstance(event, dict) or event.get("reason") != "post_calibration_headroom":
+                continue
+            detail = "live headroom unavailable"
+            if type(event.get("required_mib")) is int and type(event.get("free_mib")) is int:
+                detail = (f"{_num(event['free_mib'])} MiB free, "
+                          f"{_num(event['required_mib'])} MiB needed including reserve")
+            lines.append(f"Fallback {step} on lane {_num(event.get('lane'))}, insufficient VRAM "
+                         f"after calibration ({detail}). Previous slots {_num(event.get('slots'))}, "
+                         f"retry cap {_budget(event.get('retry_mib'))}")
+    return lines
+
+
 def hardware_lines(resources):
     h = resources["hardware"]
     b = resources.get("board", {})
@@ -90,11 +119,9 @@ def markdown(summary):
         f"queue {_num(cfg['max_queue'])}, preload {'on' if cfg['preload'] else 'off'}",
     ]
     if gpu:
-        budget = f"{_num(cfg['vram_mib'])} MiB" if cfg["vram_mib"] else "auto"
+        lines.extend(f"- {line}" for line in placement_lines(summary["placement"], cfg["vram_mib"]))
         cache = _num(cfg['cache_mib']) + " MiB" if cfg['cache_mib'] is not None else "default"
-        lines.append(f"- VRAM budget {budget}, {_num(cfg['positions'])} positions, "
-                     f"{_num(summary['placement'].get('slots'))} slots, "
-                     f"{'compact' if cfg['compact_tower'] else 'standard'} Tower, "
+        lines.append(f"- {'Compact' if cfg['compact_tower'] else 'Standard'} Tower, "
                      f"decode limit {_num(cfg['decode_limit'])}, reference cache {cache}, "
                      f"{_label(cfg['calibration'])} calibration")
     lines.extend([
