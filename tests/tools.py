@@ -173,6 +173,14 @@ class Tools(unittest.TestCase):
         self.assertNotIn("PRIVATE", " ".join(_community.placement_lines(plan)))
         self.assertNotIn("Fallback", " ".join(_community.placement_lines(dict(plan, fallbacks=[]))))
 
+    def test_invalid_telemetry_does_not_break_brief(self):
+        original = self.engine.state
+        self.engine.state = lambda: {**original(), "placement": dict(
+            sessions=2, slots=10**320, vram_mib=10**320, estimated_mib=10**320)}
+        with redirect_stdout(StringIO()) as out:
+            main(["bench", *self.target, "--brief"])
+        self.assertIn("effective cap n/a, plan estimate n/a MiB, n/a slots", out.getvalue())
+
     def test_changed_placement_is_never_silently_mixed(self):
         original = self.engine.state
         def state():

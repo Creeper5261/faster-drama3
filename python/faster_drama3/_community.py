@@ -1,7 +1,6 @@
 """A small shareable projection of the local phased benchmark."""
 from hashlib import sha256
 from importlib import metadata
-import math
 import os
 from pathlib import Path
 import re
@@ -49,13 +48,14 @@ def _label(value):
 
 
 def _num(value, places=0):
-    if type(value) in (int, float) and math.isfinite(value):
+    # A remote /health response can contain integers too large for float().
+    if type(value) in (int, float) and abs(value) < 2**64:
         return f"{value:.{places}f}"
     return "n/a"
 
 
 def _budget(mib):
-    if type(mib) is not int or mib < 0:
+    if type(mib) is not int or not 0 <= mib < 2**32:
         return "n/a"
     return f"{mib} MiB" if mib else "auto"
 
@@ -125,8 +125,9 @@ def markdown(summary):
                      f"decode limit {_num(cfg['decode_limit'])}, reference cache {cache}, "
                      f"{_label(cfg['calibration'])} calibration")
     lines.extend([
-        f"- {workload}, {_num(summary['input_count'])} inputs, {_num(summary['repeat_per_phase'])} passes each "
-        f"in Warm and Hot, seed {_num(summary['seed'])}, {_label(cfg['voice'])} voice",
+        f"- {workload}, inputs {_num(summary['input_count'])}, "
+        f"passes per Warm and Hot phase {_num(summary['repeat_per_phase'])}, "
+        f"seed {_num(summary['seed'])}, {_label(cfg['voice'])} voice",
         "", f"Runtime startup took {_num(cold['startup_s'], 2)} s. From start, first PCM arrived at "
         f"{_num(cold['to_first_ms'])} ms and playback was ready at {_num(cold['to_ready_ms'])} ms.",
         "", "| Phase | Requests | Peak in flight | Wall s | First PCM p50/p95 ms | Ready p50 ms | "
