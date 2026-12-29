@@ -87,6 +87,36 @@ The Windows RC4 ZIP also supports dragging a GGUF onto `bin\fd3-bench.cmd`. To r
 .\fd3.exe bench -m .\drama3.gguf --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 3 --brief --report paired.json
 ```
 
+## Q4_K and Q8_0 routed experts
+
+On an RTX 4060 Laptop, Q8_0 kept up with one listener. Two simultaneous Q8_0 requests could exhaust a 200 ms playback buffer, even at a 6 GiB GPU budget. Both formats retain all 256 routed experts per layer and select eight per token.
+
+| OS | GPU budget | Experts | Single whole | Single steady | Single first PCM¹ | Two combined | Two first PCM¹ | Two stalled² |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Windows | 4 GiB | Q4_K | 1.99× | 2.19× | 143 ms | 2.27× | 247 ms | 0/12 |
+| Windows | 4 GiB | Q8_0 | 1.37× | 1.54× | 205 ms | 1.61× | 349 ms | 12/12 |
+| Windows | 6 GiB | Q4_K | 2.15× | 2.37× | 142 ms | 2.46× | 230 ms | 0/12 |
+| Windows | 6 GiB | Q8_0 | 1.53× | 1.73× | 209 ms | 1.83× | 325 ms | 8/12 |
+| WSL2 | 4 GiB | Q4_K | 1.78× | 1.95× | 155 ms | 2.07× | 272 ms | 0/12 |
+| WSL2 | 4 GiB | Q8_0 | 1.30× | 1.45× | 215 ms | 1.56× | 372 ms | 12/12 |
+| WSL2 | 6 GiB | Q4_K | 1.79× | 1.97× | 166 ms | 2.23× | 254 ms | 0/12 |
+| WSL2 | 6 GiB | Q8_0 | 1.45× | 1.62× | 199 ms | 1.77× | 351 ms | 8/12 |
+
+¹ Median time to the first PCM packet. ² Requests that ran out of buffered audio at least once with a 200 ms startup buffer. The table covers the Hot phase only. No single-stream request stalled in Hot. During Warm, 2 of 12 single-stream requests stalled in two configurations (Windows Q8_0 and WSL2 Q4_K, both at 4 GiB).
+
+Each configuration ran once on the same laptop (Core i7-13650HX, 48 GB DDR5-4800, RTX 4060 Laptop 8 GB, driver 617.42). Both formats used the same runtime (`6eee1e8`), base checkpoint, compact Tower, 15-bit expert activations and default calibration. Each run started a fresh process with the OS file cache intact. One Cold request preceded four passes each in Warm and Hot over `bilingual-v1`.
+
+All 400 requests reached EOS. On each OS, PCM and packet lengths matched across repeats, GPU budgets and concurrency levels for each format and input. The two formats produced different durations, so each rate uses its own delivered audio. These timings do not measure audio quality.
+
+With two sessions, the planner reserved an average of 8 and 38 GPU slots per layer at 4 and 6 GiB for Q4_K, versus 4 and 20 for Q8_0. Peak process RSS in Hot was 18.2 GiB for Q4_K and 30.0 GiB for Q8_0 on Windows, and 18.5 and 30.3 GiB on WSL2. These are observations for three short prompts. A wider variety of inputs may touch more expert pages.
+
+To reproduce, [convert the original checkpoint](runtime.md#q8_0-routed-experts) and register the models as `drama-3` and `drama-3-q8`. Run each command separately for both models and both budgets. When sharing a report, include the expert format from `fd3-inspect model.gguf --summary`.
+
+```sh
+fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --sessions 1 --clients 1 --repeat 4 --seed 17 --phases --brief
+fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --sessions 2 --clients 2 --repeat 4 --seed 17 --phases --brief
+```
+
 ## Windows measurements on a desktop RTX 5070
 
 The initial runs used the Windows x64 CUDA 13 package for [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/tree/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
