@@ -412,40 +412,64 @@ class Pool:
                 self.suspend()
 
 
+def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
+    rows = first.prompt_rows(warmup)
+    plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
+                      compact_tower=compact_tower)
+    if expert_profile is not None:
+        first.rank_experts(expert_profile)
+    frames = min(64, plan.positions-rows)
+    if frames < 2:
+        raise ValueError("Not enough positions for the warm-up prompt")
+    produced = 0
+
+    def discard(data):
+        nonlocal produced
+        produced += len(data)
+
+    first.speak(warmup, discard, max_frames=frames)
+    if produced < 2 * 2048 * 2:
+        raise RuntimeError("Warm-up ended before feedback, choose a longer prompt")
+    if sessions == 1 and plan.slots:
+        # A fork freezes unfilled expert slots. Do so before advertising
+        # readiness even when no second consumer will attach.
+        first.speak(warmup, discard, max_frames=1)
+    return plan
+
+
 def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
-    with ExitStack() as stack:
-        first = stack.enter_context(host.fork())
-        rows = first.prompt_rows(warmup)
-        plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
-                          compact_tower=compact_tower)
-        if expert_profile is not None:
-            first.rank_experts(expert_profile)
-        frames = min(64, plan.positions-rows)
-        if frames < 2:
-            raise ValueError("Not enough positions for the warm-up prompt")
-        produced = 0
-
-        def discard(data):
-            nonlocal produced
-            produced += len(data)
-
-        first.speak(warmup, discard, max_frames=frames)
-        if produced < 2 * 2048 * 2:
-            raise RuntimeError("Warm-up ended before feedback, choose a longer prompt")
-        lanes = [first] + [stack.enter_context(first.fork()) for _ in range(sessions-1)]
-        if sessions == 1 and plan.slots:
-            # A fork freezes unfilled expert slots. Do so before advertising
-            # readiness even when no second consumer will attach.
-            first.speak(warmup, discard, max_frames=1)
-        stack.pop_all()
-        return lanes
+    retries = 2
+    while True:
+        with ExitStack() as stack:
+            first = stack.enter_context(host.fork())
+            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
+            try:
+                lanes = [first] + [stack.enter_context(first.fork()) for _ in range(sessions-1)]
+            except Error as exc:
+                # Live headroom can shrink during calibration. Close every lane
+                # before replanning from the estimate, even for an auto cap (0).
+                if (str(exc) != "insufficient CUDA budget for another session" or not retries
+                        or not plan.slots or (expert_profile is not None and plan.slots == 1)):
+                    raise
+                # 128 MiB drops two 67.5 MiB slots. For a small bank, dropping
+                # 1 MiB below the rounded estimate removes just one slot.
+                vram_mib = plan.estimated_mib - (128 if plan.slots > 2 else 1)
+                retries -= 1
+                continue
+            stack.pop_all()
+            return lanes
 
 
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
               warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0):
-    """A resident model by default. idle_s=0 releases lanes after the last borrower."""
+    """A resident model by default. idle_s=0 releases lanes after the last borrower.
+
+    If the live CUDA budget shrinks before a sibling can fork, the pool can
+    replan twice with fewer expert slots. placement.vram_mib reports the
+    effective cap. Session count, context and Tower precision stay fixed.
+    """
     _int("max_queue", max_queue)
     _burst_threshold(burst_after_ms, sessions)
     if idle_s is not None and (type(idle_s) not in (int, float) or not 0 <= idle_s <= 86400):
