@@ -128,6 +128,8 @@ An RTX 4060 Laptop on Windows generated **32.3 seconds of speech in 17.3 seconds
 
 **1× is real time.** Whole request includes input processing through final audio. Steady stream measures audio after the first packet. Extra VRAM is the sampled peak above initial board usage. ¹ Median time to first PCM after warm-up. ² Additional VRAM. A dash means no paired measurement.
 
+**16 GiB process limit.** On the RTX 4060 Laptop with a 4 GiB VRAM budget, Windows RC4 reached **1.86× whole, 2.09× steady** and 165 ms median first PCM. With the [SSD cache](#optional-low-memory-mode), peak working set fell from 16.0 to 13.5 GiB at 1.56× whole and 1.80× steady. Each mode ran six hot requests on a 48 GB host. The limit applied to the process working set only. Windows could still cache the model in spare RAM.
+
 ### Benchmark your GPU
 
 Follow [Quick start](#quick-start) to install the Python wheel and register `drama-3`. Extract the [main branch ZIP](https://github.com/Creeper5261/faster-drama3/archive/refs/heads/main.zip) and run one command from the repository root. This works with the RC4 wheel and requires no build.
