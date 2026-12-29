@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from faster_drama3 import Finish
+from faster_drama3 import Finish, _resources
 from faster_drama3.__main__ import main
 from faster_drama3.server import Server
 
@@ -72,7 +72,10 @@ class Tools(unittest.TestCase):
         port = int(self.target[1])
         from faster_drama3 import _tools
         target = (port, _tools._health(port), 0.0)
-        with patch.object(_tools, "endpoint", return_value=nullcontext(target)), redirect_stdout(StringIO()) as out:
+        with (patch.object(_tools, "endpoint", return_value=nullcontext(target)),
+              patch.object(_resources, "_single_gpu", return_value=(None, "unavailable")),
+              patch.object(_resources._host, "inventory", return_value={}),
+              redirect_stdout(StringIO()) as out):
             main(["bench", "-m", str(model), "--phases", *options])
         return out.getvalue()
 
@@ -84,6 +87,10 @@ class Tools(unittest.TestCase):
         self.assertEqual(summary["pcm_verified_inputs"], 2)
         report = json.loads(path.read_text())
         self.assertEqual(summary, report["summary"])
+        self.assertEqual([m["phase"] for m in report["telemetry"]["marks"]], ["cold", "warm", "hot", "end"])
+        self.assertEqual(summary["resources"]["gpu_probe"], "unavailable")
+        self.assertNotIn("board", summary["resources"])
+        self.assertEqual(set(summary["resources"]["phases"]), {"cold", "warm", "hot"})
         for name, count in (("cold", 1), ("warm", 2), ("hot", 2)):
             stage = summary["phases"][name]
             self.assertEqual(stage["requests"], count)
@@ -115,6 +122,36 @@ class Tools(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["bench", "--phases", *settings])
         self.assertFalse(self.engine.calls)
+
+    def test_phase_samples_do_not_bleed_across_boundaries(self):
+        trace = _resources.Timeline()
+        trace.marks = [("cold", 1, 0), ("warm", 3, 6), ("hot", 4, 7), ("end", 6, 9)]
+        trace.host = [(0, 999, 0, 0), (1, 5, 23, 0), (2, 7, 21, 2**20), (3, 4, 22, 9*2**20)]
+        trace.board = [(1, 400, 55), (2, 401, 65), (4, 601, None), (6, 999, 99)]
+        sampled = trace.summaries(100)
+        self.assertEqual(sampled["cold"]["average_cpu_cores"], 3)
+        self.assertEqual(sampled["cold"]["sampled_peak_rss_mib"], 7)
+        self.assertEqual(sampled["cold"]["min_available_mib"], 21)
+        self.assertEqual(sampled["cold"]["system_read_mib_s"], 1)
+        self.assertEqual(sampled["cold"]["gpu_util_median_pct"], 60)
+        self.assertEqual(sampled["warm"]["host_samples"], 1)
+        self.assertIsNone(sampled["warm"]["system_read_mib_s"])
+        self.assertIsNone(sampled["warm"]["board_peak_mib"])
+        self.assertIsNone(sampled["hot"]["gpu_util_median_pct"])
+        self.assertEqual(sampled["hot"]["board_increase_mib"], 501)
+        self.assertEqual([r["ms"] for r in trace.trace()["board"]], [0, 1000, 3000])
+
+    def test_auto_board_ambiguity_and_missing_counters(self):
+        with patch.object(_resources.subprocess, "run") as command:
+            command.return_value.stdout = b"0\n1\n"
+            self.assertIsNone(_resources._single_gpu()[0])
+            command.return_value.stdout = b"2\n"
+            self.assertEqual(_resources._single_gpu(), (2, "auto"))
+            command.side_effect = FileNotFoundError()
+            self.assertIsNone(_resources._single_gpu()[0])
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            with _resources.measure(True, -1):
+                self.fail("negative explicit index was accepted")
 
     def test_capacity_with_a_reserved_burst_session(self):
         from faster_drama3._tools import _capacity

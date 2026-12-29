@@ -12,7 +12,7 @@ from time import perf_counter
 
 from . import _benchmark
 from .models import resolve_model
-from ._resources import measure
+from ._resources import Timeline, measure
 from .server import Server, _vram, _open_pool, _validate_runtime, runtime_options
 
 
@@ -168,13 +168,14 @@ def benchmark(args):
         raise FileExistsError(f"Report already exists at {args.report}")
     if args.port is None and args.clients > args.sessions + args.max_queue:
         raise ValueError("Reduce --clients or increase --sessions or --max-queue")
-    with measure(args.port is None, args.observe_gpu) as metrics:
-        start = perf_counter()
+    timeline = Timeline() if args.phases else None
+    with measure(args.port is None, args.observe_gpu, timeline, cuda=args.device == "cuda") as metrics:
+        start = timeline.mark("cold") if timeline else perf_counter()
         with endpoint(args) as (port, state, setup):
             if args.clients > _capacity(state):
                 raise ValueError("Too many clients for this server's session and queue capacity")
             if args.phases:
-                result = _benchmark.phases(port, args, start, setup)
+                result = _benchmark.phases(port, args, start, setup, timeline)
             else:
                 result = _benchmark.run(port, args.texts or _benchmark.TEXTS, clients=args.clients,
                                         repeat=args.repeat, seed=args.seed, voice=args.voice, timeout=args.timeout)
@@ -190,6 +191,8 @@ def benchmark(args):
                 result["summary"][key] = final.get(key)
     result["summary"]["resources"] = metrics
     if args.report:
+        if timeline:
+            result["telemetry"] = timeline.trace()
         with args.report.open("x", encoding="utf-8") as file:
             json.dump(result, file, allow_nan=False)
     if args.brief:

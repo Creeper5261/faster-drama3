@@ -52,7 +52,7 @@ def _batch(port, texts, repeat, clients, seed, voice, timeout, checks):
         repeated_inputs=len(texts) if repeat > 1 else known))
 
 
-def phases(port, args, start, setup):
+def phases(port, args, start, setup, timeline):
     """One cold request, then two equal workloads on the same runtime."""
     texts = args.texts or PHASE_TEXTS
     begin = perf_counter()
@@ -68,9 +68,10 @@ def phases(port, args, start, setup):
     data = {"cold": dict(summary=cold, trials=[row])}
     checks = {0: row["pcm_sha256"]}
     for name in ("warm", "hot"):
+        timeline.mark(name)
         data[name] = _batch(port, texts, args.repeat, args.clients, args.seed,
                             args.voice, args.timeout, checks)
-    elapsed = perf_counter() - start
+    elapsed = timeline.mark("end") - start
     audio = sum(item["summary"]["audio_s"] for item in data.values())
     summary = dict(schema="fd3.phases.v1", input_count=len(texts), seed=args.seed,
                    workload="custom" if args.texts else "bilingual-v1",
