@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import platform
 import sys
@@ -167,11 +168,16 @@ def benchmark(args):
     if args.phases and (args.port is not None or args.idle_s is not None):
         raise ValueError("Phase benchmarks require a private -m runtime without --idle-seconds")
     for label, path in (("--report", args.report), ("--community", args.community)):
+        if path and os.name == "nt":
+            reserved = os.path.isreserved(path.name) if hasattr(os.path, "isreserved") else path.is_reserved()
+            if reserved or ":" in path.name or path.name.endswith((".", " ")):
+                raise ValueError(f"Choose an unambiguous Windows filename for {label}")
         if path and not path.parent.is_dir():
             raise ValueError(f"Create the parent directory for {label} first")
         if path and (path.exists() or path.is_symlink()):
             raise FileExistsError(f"Report already exists at {path}")
-    if args.report and args.community and args.report.resolve() == args.community.resolve():
+    if (args.report and args.community and args.report.name.casefold() == args.community.name.casefold()
+            and args.report.parent.samefile(args.community.parent)):
         raise ValueError("Choose separate files for --report and --community")
     if args.port is None and args.clients > args.sessions + args.max_queue:
         raise ValueError("Reduce --clients or increase --sessions or --max-queue")
@@ -200,15 +206,18 @@ def benchmark(args):
     if timeline:
         from . import _community
         result["summary"]["configuration"] = _community.describe(args)
+    # Claim the public name before opening any private output, even on filesystems
+    # where distinct path spellings can alias the same file.
+    if args.community:
+        table = _community.markdown(result["summary"])
+        with args.community.open("x", encoding="utf-8") as file:
+            file.write(table)
+        print(f"Community report saved to {args.community}", file=sys.stderr)
     if args.report:
         if timeline:
             result["telemetry"] = timeline.trace()
         with args.report.open("x", encoding="utf-8") as file:
             json.dump(result, file, allow_nan=False)
-    if args.community:
-        with args.community.open("x", encoding="utf-8") as file:
-            file.write(_community.markdown(result["summary"]))
-        print(f"Community report saved to {args.community}", file=sys.stderr)
     if args.brief:
         if args.phases:
             for line in _community.hardware_lines(metrics):

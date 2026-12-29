@@ -2,6 +2,7 @@
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -153,6 +154,15 @@ class Tools(unittest.TestCase):
             self.phase_run("--community", str(share))
         self.assertEqual(share.read_bytes(), b"existing")
         self.assertEqual(len(self.engine.calls), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows output path aliases")
+    def test_report_rejects_windows_aliases_before_sampling(self):
+        public = self.root / "public.md"
+        for name in ("public.md.", "public.md ", "public.md:stream", "NUL", "PUBLIC.MD"):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.phase_run("--community", str(public), "--report", str(self.root / name))
+        self.assertFalse(public.exists())
+        self.assertFalse(self.engine.calls)
 
     def test_phases_require_private_resident_pool(self):
         for settings in [self.target, ["-m", "demo.gguf", "--idle-seconds", "0"]]:
