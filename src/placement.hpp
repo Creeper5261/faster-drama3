@@ -24,6 +24,7 @@ struct FrozenPool {
 
 struct PoolCost {
     Bytes fixed, sibling, first, increment;
+    bool requires_bank = false;
     std::optional<FrozenPool> fit(Bytes limit, unsigned sessions) const;
     std::optional<FrozenPool> retry(Bytes previous, unsigned sessions, Bytes deficit) const;
 };

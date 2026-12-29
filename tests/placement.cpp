@@ -51,6 +51,11 @@ int main() {
     check(!price.retry(6507,2,156));
     auto none=price.retry(6507,2,155);
     check(none && !none->slots);
+    auto profiled=price;
+    profiled.requires_bank=true;
+    check(!profiled.retry(6507,2,155));
+    auto kept=profiled.retry(6642,2,135);
+    check(kept && kept->slots==1);
     auto last=price.retry(6642,2,135);
     check(last && last->slots==1);
     auto third=price.retry(7054,3,135);

@@ -18,6 +18,7 @@ std::optional<FrozenPool> PoolCost::retry(Bytes previous, unsigned sessions, Byt
     // when this still leaves a resident bank. Never eat the driver reserve.
     if (!deficit || deficit > previous) return std::nullopt;
     auto next = fit(previous - deficit, sessions);
+    if (next && !next->slots && requires_bank) return std::nullopt;
     if (next && next->slots > 1)
         return FrozenPool{next->slots - 1, next->total - increment};
     return next;

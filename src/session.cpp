@@ -397,11 +397,13 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     flags|=FD3_L2_PREFETCH|feedback;
     if ((feedback & FD3_KV_LEASE) && (plan.sessions!=1 || n<=KvLease::rows))
         throw std::invalid_argument("KV leases require one session and space for an expert");
-    if (!pool->slots && (feedback & (FD3_KV_LEASE|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2)))
+    const bool requires_bank=feedback & (FD3_KV_LEASE|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2);
+    if (!pool->slots && requires_bank)
         throw std::invalid_argument("expert feedback requires a resident bank");
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->cost=cost;
+    engine->cost.requires_bank=requires_bank;
     engine->fixed_context=n;
     engine->session_limit=plan.sessions;
     plan.positions=uint32_t(n);
@@ -437,7 +439,7 @@ Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
             pressure->free_mib=uint32_t(available/unit);
             pressure->required_mib=uint32_t((required+unit-1)/unit);
             const auto next=cost.retry(planned,unsigned(target),required-available);
-            if (next && next->slots<unsigned(slots) && (next->slots || source.expert_profile.empty()))
+            if (next && next->slots<unsigned(slots))
                 pressure->retry_mib=uint32_t((next->total+unit-1)/unit);
         }
         throw std::runtime_error("insufficient CUDA budget for another session");
@@ -461,6 +463,7 @@ void Hybrid::rank_experts(std::span<const uint32_t> counts) {
         expected=total;
     }
     expert_profile.assign(counts.begin(),counts.end());
+    cost.requires_bank=true;
 }
 Hybrid::~Hybrid()=default;
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
