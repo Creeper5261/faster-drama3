@@ -30,9 +30,19 @@ The [client](../python/faster_drama3/_benchmark.py) times local HTTP delivery, r
 
 The [playback calculation](../python/faster_drama3/_playback.py) simulates consumption at 44.1 kHz. It excludes the output device and player. At nine trials, nearest-rank P95 is the slowest observation.
 
-## Windows HTTP measurements on an RTX 5070
+## Windows measurements on a desktop RTX 5070
 
-These runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The host ran Windows 11 on a Core i5-14600KF with 32 GB RAM and a desktop RTX 5070 (12 GB, driver 621.24).
+These runs used the Windows x64 CUDA 13 package from [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
+
+| Component | Test system |
+|---|---|
+| GPU | GeForce RTX 5070, 12 GB (12,227 MiB reported), 250 W limit, PCIe 4.0 ×16 under load |
+| CPU | Core i5-14600KF, 6 performance and 8 efficiency cores, 20 threads, 24 MiB L3 |
+| Board and RAM | MSI B760M GAMING PLUS WIFI DDR4 II, 2 × 16 GiB DDR4 in A2/B2 at 2,667 MT/s |
+| Model storage | Samsung SSD 990 EVO Plus 2 TB, NVMe |
+| Software | Windows 11 build 26300, Balanced power plan, NVIDIA driver 621.24 |
+
+### Local HTTP
 
 Run the two local checks above with `--observe-gpu 0` on both commands, then repeat with `--vram 6G` and fresh report names. Each row covers one warm-up followed by nine measured requests (the three default lines repeated three times, seed 17). Each input produced the same PCM hash across all repeats and configurations.
 
@@ -44,6 +54,21 @@ Run the two local checks above with `--observe-gpu 0` on both commands, then rep
 | 6 GiB | 2 / 2 | 311 / 469 | 1.32× | 1.49× | 2.54× | 2/9 | 6,129 |
 
 Extra VRAM is the sampled board peak minus initial board usage. With 6 GiB, two clients delivered 36.50 seconds of audio in 14.37 seconds, compared with 19.60 seconds for one client. The simulated 200 ms playback buffer ran dry on two of the nine requests with two clients.
+
+### Single-session warm-up check
+
+The [historical laptop results](#historical-base-model-measurements) used native generation with a different seed schedule. To explore the gap, I timed synchronous `pool.speak` calls in a fresh RC1 process per row. I used the [three-line workload](../bench/session_sweep.py) with seeds 17, 901 and 17, the sampling settings below, compact Tower, 512 positions, one session and the default voice. I used the SDK's default expert placement warm-up without an external profile.
+
+Before timing the same nine calls, I either generated line 1 once or generated lines 1, 2 and 3 once each. All four runs produced 34.13 seconds of measured audio and identical per-line PCM hashes. The last column includes the untimed warm-up calls. All columns exclude model startup.
+
+| Plan | Lines warmed | First PCM (median ms) | First 3 | Last 6 | All 9 | Timed calls (s) | Warm-up + timed (s) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 4 GiB | 1 | 224 | 1.49× | 1.77× | 1.67× | 20.49 | 24.45 |
+| 6 GiB | 1 | 186 | 1.54× | 2.45× | 2.05× | 16.66 | 20.77 |
+| 4 GiB | 1, 2, 3 | 194 | 1.96× | 2.04× | 2.01× | 16.96 | 27.64 |
+| 6 GiB | 1, 2, 3 | 181 | 2.07× | 2.49× | 2.33× | 14.66 | 26.75 |
+
+At 6 GiB, warming all three inputs cut the nine measured calls by 1.99 seconds but added 5.98 seconds to the batch including warm-up. This check measures reuse of known prompts. Each configuration ran once, with a shared OS file cache. The historical laptop used a calibrated profile and generated 32.32 seconds. Its exact build and profile were unavailable for this check, so the figures cannot isolate GPU performance.
 
 ## Historical base-model measurements
 
