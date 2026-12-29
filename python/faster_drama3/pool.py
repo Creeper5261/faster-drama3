@@ -2,7 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager, ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import heapq
 import itertools
 import math
@@ -12,7 +12,7 @@ from time import monotonic, perf_counter
 from typing import NamedTuple
 
 from ._native import Error
-from .session import Placement, Session, _int
+from .session import Placement, PoolRetry, Session, _int
 from .voices import Voices, voice_id
 
 
@@ -82,8 +82,11 @@ class Pool:
             host = self._owner
             cache = (host.cache_stats() if host and not self._closed and self._phase != "restoring"
                      and hasattr(host._lib, "fd3_prefix_cache_stats") else None)
+            placement = asdict(self.placement)
+            if self.placement.device == "cuda":
+                placement["requested_vram_mib"] = self.placement.requested_vram_mib
             return dict(active=self._active, retired=self._retired, closed=self._closed,
-                        waiting=len(self._waiting), max_queue=self._limit, placement=asdict(self.placement),
+                        waiting=len(self._waiting), max_queue=self._limit, placement=placement,
                         burst_after_ms=self._burst_ms, primed=len(self._primed),
                         voices=self._voices.stats(), prefix_cache=cache,
                         residency=dict(phase=self._phase, idle_s=self._idle_s, releases=self._releases,
@@ -437,27 +440,47 @@ def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expe
     return plan
 
 
+def _pool_retry(plan, number, pressure, profile, attempts):
+    if pressure is None:
+        # Pre-diagnostic runtimes only report the failed budget check. Step
+        # down two 67.5 MiB slots, or just one when the bank is small.
+        free = required = None
+        cap = plan.estimated_mib - (128 if plan.slots > 2 else 1)
+        detail = ""
+    else:
+        free, required, cap = pressure.free_mib, pressure.required_mib, pressure.retry_mib
+        detail = f", {free} MiB free, {required} MiB required including reserve"
+    if (attempts >= 2 or not 0 < cap < plan.estimated_mib or not plan.slots
+            or (profile is not None and plan.slots == 1)):
+        raise Error(f"insufficient CUDA budget for another session "
+                    f"(lane {number}/{plan.sessions} after calibration{detail}, {attempts} retries). "
+                    "Free GPU memory or reduce sessions or positions.")
+    return PoolRetry(number, plan.vram_mib, plan.slots, plan.estimated_mib, free, required, cap)
+
+
 def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
-    retries = 2
+    retries = []
     while True:
+        # All unpublished lanes must close before the next calibration.
         with ExitStack() as stack:
             first = stack.enter_context(host.fork())
             plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
-            try:
-                lanes = [first] + [stack.enter_context(first.fork()) for _ in range(sessions-1)]
-            except Error as exc:
-                # Live headroom can shrink during calibration. Close every lane
-                # before replanning from the estimate, even for an auto cap (0).
-                if (str(exc) != "insufficient CUDA budget for another session" or not retries
-                        or not plan.slots or (expert_profile is not None and plan.slots == 1)):
-                    raise
-                # 128 MiB drops two 67.5 MiB slots. For a small bank, dropping
-                # 1 MiB below the rounded estimate removes just one slot.
-                vram_mib = plan.estimated_mib - (128 if plan.slots > 2 else 1)
-                retries -= 1
-                continue
-            stack.pop_all()
-            return lanes
+            lanes = [first]
+            for number in range(2, sessions + 1):
+                peer, pressure = first._fork_pool()
+                if peer is None:
+                    retry = _pool_retry(plan, number, pressure, expert_profile, len(retries))
+                    retries.append(retry)
+                    vram_mib = retry.retry_mib
+                    break
+                lanes.append(stack.enter_context(peer))
+            else:
+                if retries:
+                    placement = replace(plan, fallbacks=tuple(retries))
+                    for lane in lanes:
+                        lane.placement = placement
+                stack.pop_all()
+                return lanes
 
 
 @contextmanager
@@ -468,7 +491,8 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
 
     If the live CUDA budget shrinks before a sibling can fork, the pool can
     replan twice with fewer expert slots. placement.vram_mib reports the
-    effective cap. Session count, context and Tower precision stay fixed.
+    effective cap, requested_vram_mib the original limit (0 means auto), and
+    fallbacks the rejected attempts. Session count and precision stay fixed.
     """
     _int("max_queue", max_queue)
     _burst_threshold(burst_after_ms, sessions)

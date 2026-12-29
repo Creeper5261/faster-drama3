@@ -36,6 +36,10 @@ class Plan(c.Structure):
     )]
 
 
+class Pressure(c.Structure):
+    _fields_ = [(key, U32) for key in ("size", "free_mib", "required_mib", "retry_mib")]
+
+
 class Error(RuntimeError):
     """The native library rejected an operation or could not execute it."""
 
@@ -57,6 +61,8 @@ def load(path=None):
     declare("open", P, c.c_char_p)
     declare("open_preloaded", P, c.c_char_p)
     declare("fork", P, P)
+    if hasattr(lib, "fd3_fork_pool"):
+        declare("fork_pool", P, P, c.POINTER(Pressure))
     declare("reusable", c.c_int, P)
     if hasattr(lib, "fd3_prefix_cache_stats"):
         declare("prefix_cache_stats", c.c_int, P, c.POINTER(CacheStats))

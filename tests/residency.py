@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from faster_drama3 import Busy, Error, Placement, Pool, cuda_pool
+from faster_drama3 import Busy, Error, Placement, Pool, Session, cuda_pool
+from faster_drama3._native import Pressure
 
 
 class ForkBudget(unittest.TestCase):
@@ -23,6 +24,8 @@ class ForkBudget(unittest.TestCase):
     def lane(self, slots=99, estimate=10206):
         lane = MagicMock()
         lane.__enter__.return_value = lane
+        lane._lib = object()  # No diagnostic fork on legacy libraries.
+        lane._fork_pool.side_effect = lambda: Session._fork_pool(lane)
         lane.prompt_rows.return_value = 10
         lane.speak.side_effect = lambda text, sink, max_frames: sink(bytes(8192))
 
@@ -51,6 +54,8 @@ class ForkBudget(unittest.TestCase):
             self.assertEqual(pool.capacity, 3)
             self.assertEqual(pool.placement, retry.placement)
             self.assertEqual(pool.placement.slots, 97)
+            event, = pool.placement.fallbacks
+            self.assertEqual((event.lane, event.free_mib, event.required_mib), (3, None, None))
             retry.cuda.assert_called_once_with(positions=512, sessions=3,
                                                compact_tower=True, vram_mib=10078)
             for lane in (first, retry):
@@ -62,6 +67,33 @@ class ForkBudget(unittest.TestCase):
         lane.placement = plan
         return lane
 
+    def test_measured_deficit_and_auto_budget(self):
+        first, retry = self.lane(), self.lane(96, 10003)
+        first._fork_pool.side_effect = [(None, Pressure(16, 514, 590, 10003))]
+        self.host.fork.side_effect = [first, retry]
+        with cuda_pool("model", positions=512, sessions=2) as pool:
+            plan = pool.state()["placement"]
+            self.assertEqual((plan["requested_vram_mib"], plan["vram_mib"]), (0, 10003))
+            self.assertEqual(plan["fallbacks"][0], dict(
+                reason="post_calibration_headroom", lane=2, vram_mib=0,
+                slots=99, estimated_mib=10206, free_mib=514, required_mib=590, retry_mib=10003))
+            with pool.reserve() as a, pool.reserve() as b:
+                self.assertIs(a.placement, b.placement)
+
+    def test_invalid_or_exhausted_native_advice(self):
+        for sequence in ([0], [10206], [10320], [10071, 9936, 9801]):
+            lanes = []
+            for i, cap in enumerate(sequence):
+                lane = self.lane(99 - 2*i, 10206 - 135*i)
+                lane._fork_pool.side_effect = [(None, Pressure(16, 525, 590, cap))]
+                lanes.append(lane)
+            self.host.fork.side_effect = lanes
+            with self.assertRaisesRegex(Error, "lane 2/2.*525 MiB.*590 MiB"), cuda_pool(
+                    "model", positions=512, sessions=2):
+                self.fail()
+            for lane in lanes:
+                lane.__exit__.assert_called_once()
+
     def test_small_bank_and_restore(self):
         first, retry, restored = self.lane(2, 3658), self.lane(1, 3591), self.lane(2, 3658)
         first.fork.side_effect = Error(self.budget)
@@ -71,6 +103,7 @@ class ForkBudget(unittest.TestCase):
             self.assertTrue(pool.suspend())
             with pool.reserve() as lane:
                 self.assertEqual(lane.placement.vram_mib, 3700)
+                self.assertEqual(lane.placement.fallbacks, ())
                 self.assertEqual(pool.placement, lane.placement)
 
     def test_auto_budget_exhausts_retries(self):

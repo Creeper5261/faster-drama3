@@ -22,6 +22,18 @@ class Finish(IntEnum):
 
 
 @dataclass(frozen=True)
+class PoolRetry:
+    lane: int
+    vram_mib: int
+    slots: int
+    estimated_mib: int
+    free_mib: int | None
+    required_mib: int | None
+    retry_mib: int
+    reason: str = "post_calibration_headroom"
+
+
+@dataclass(frozen=True)
 class Placement:
     positions: int
     sessions: int
@@ -32,6 +44,11 @@ class Placement:
     free_mib: int
     estimated_mib: int
     device: str = "cuda"
+    fallbacks: tuple[PoolRetry, ...] = ()
+
+    @property
+    def requested_vram_mib(self):
+        return self.fallbacks[0].vram_mib if self.fallbacks else self.vram_mib
 
 
 def _int(name, n, low=0, high=2**32-1):
@@ -253,6 +270,26 @@ class Session:
             sibling = Session.__new__(Session)
             sibling._attach(self._lib, self._lib.fd3_fork(handle), self.placement)
             return sibling
+
+    def _fork_pool(self):
+        """Only for an unpublished pool. Older runtimes keep their original checks."""
+        if not hasattr(self._lib, "fd3_fork_pool"):
+            try:
+                return self.fork(), None
+            except native.Error as exc:
+                # Only old libraries need string matching. They cannot report
+                # the free memory at the instant the native check failed.
+                if str(exc) != "insufficient CUDA budget for another session":
+                    raise
+                return None, None
+        pressure = native.Pressure(c.sizeof(native.Pressure))
+        with self._operation() as handle:
+            child = self._lib.fd3_fork_pool(handle, c.byref(pressure))
+            if not child and pressure.required_mib:
+                return None, pressure
+            sibling = Session.__new__(Session)
+            sibling._attach(self._lib, child, self.placement)
+            return sibling, None
 
     def speak(self, text: str, sink: Callable[[bytes], bool | None], **settings) -> Finish:
         """Send PCM chunks to sink on this thread. Return False from sink to cancel."""
