@@ -37,6 +37,8 @@ pip install faster-drama3
 - **已有 GGUF** — 用实际文件路径执行 `fd3 model import "model.gguf"`。注册只记录路径，请保留原文件。
 - **官方 FP8 权重** — 将索引、分片、配置、分词器和 codec.pth 放在同一目录，执行 `fd3 model import "official-folder" --resume`。中断后重复执行即可继续转换。
 
+从源码构建时，还可以用官方权重[转换 Q8_0 专家](docs/runtime.md#q8_0-routed-experts)，另起一个模型名注册。
+
 可用 `fd3 model list --json` 检查注册结果，用 `FD3_HOME` 修改默认注册表与模型根目录（`~/.faster-drama3`）。
 
 第二条命令可使用第一条生成的 WAV 测试克隆，也可替换为有使用权的单声道 44.1 kHz PCM16 WAV 和准确转写。

@@ -11,6 +11,21 @@ Start with one session. A larger VRAM budget lets the planner keep more routed e
 | Recurring characters | Keep one server running and reuse a registered voice | First use and cached requests separately |
 | Two clients | Two sessions and enough context for both | Aggregate throughput and per-client latency |
 
+## Q8_0 routed experts
+
+The default download and converter use Q4_K experts. To test Q8_0, use the converter and runtime built from the same revision. Give the result its own name to keep your default model.
+
+```sh
+fd3 model import "official-folder" --name drama-3-q8 --experts q8_0 --resume
+fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --phases --brief
+```
+
+For a standalone conversion, run `fd3-convert --experts q8_0 --resume official-folder drama3-q8.gguf`. Add `--check` in place of `--resume` and omit the output path to validate the input first. Use `fd3-inspect drama3-q8.gguf --summary` to check for `q8_0_expert_tensors=120/120`. Import an existing compatible GGUF by path without `--experts`.
+
+The converter reads the original FP8 experts and scales. The option changes only the gate, up and down projections for all 256 routed experts in each of the 40 Backbone layers. Dense layers, shared experts, Tower, codec and tokenizer keep their existing formats. Tower precision is a separate runtime option.
+
+Each routed expert uses 3.1875 MiB in Q8_0 versus 1.6875 MiB in Q4_K. With a fixed GPU budget, fewer experts stay on the GPU and the CPU reads more weights. Hybrid inference requires a uniform expert format. The experimental SSD cache and KV page leasing require Q4_K. Compare repeatability within each format. Changing the weights can change the sampled codes and duration even at a fixed seed.
+
 ## One request
 
 The [CLI](../src/main.cpp) and [Python bindings](../python/faster_drama3/_native.py) call the same [C API](../include/fd3.h). The server manages request admission and voice selection. The native session builds the prompt, runs the backbone and Tower, and decodes audio into PCM packets.

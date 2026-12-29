@@ -37,6 +37,8 @@ Choose **one** way to register the model as `drama-3`:
 - **Existing GGUF** — Run `fd3 model import "model.gguf"` with your file path. Keep the original file in place.
 - **Official FP8 checkpoint** — Run `fd3 model import "official-folder" --resume` with the index, shards, config, tokenizer and codec.pth in that folder. Repeat the same command to resume.
 
+Source builds can also [convert the routed experts to Q8_0](docs/runtime.md#q8_0-routed-experts) and register them under a separate name.
+
 Run `fd3 model list --json` to check registration. Set `FD3_HOME` to change the default registry and model root (`~/.faster-drama3`).
 
 Generate speech, then clone a voice using a mono 44.1 kHz PCM16 WAV you may use. Substitute its actual transcript. The first command also makes a synthetic reference you can use for this check.
