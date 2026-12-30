@@ -13,12 +13,14 @@ for mode in ("standard", "ras", "argmax"):
     SIZES[mode] = 2 * 231 * 2  # two seeds, 23 frames of ten codes and EOS
 
 # Run the same fixture against the pre-port x86-64 implementation (8a5c184).
+# For the 19-wide FP32 dot use the x86 Linux fused tail. Some MinGW versions
+# previously split the first two tail operations into separate mul/add pairs.
 # Compare hosts first for a byte offset, then guard against a shared regression.
 BASELINE = {
     "argmax": "14da19a478594c672c46e45e4bc2d525a23221f6737f3ddbfc00083585c5e89b",
     "fp16-dot": "22be306c3cec733857b5fde65741fa6da82ae587760675efc8d4d147714d48e2",
     "fp16-row": "1a77ebadd905febe597a474d718d41100ebdfa95585424bebf1df069b69581f5",
-    "fp32-dot": "4fca73b4ba94a866707db9d71ca8009a1903d5cc0e3c60b456c4207eeb3950d2",
+    "fp32-dot": "8eb331d6cd18acc98874af6ea747e5e5382d51115a08a6598cd402e6ad78850c",
     "fp32-row": "c61e1cb10a5b40674c9718480c2101fa110af35ee5036cf800abc163477765e3",
     "q4-dot": "0b984ea201850d5792329b5b53abd73ae894adfa7df822ebcfd7cb59cfce4780",
     "q4-pack": "213469a7b3bd40383a83708e28a6743ef9830a52b734dfad0574142155c3e2ef",
