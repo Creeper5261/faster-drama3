@@ -1,7 +1,21 @@
 #include "expert_team.hpp"
+#if defined(__aarch64__)
+#include <arm_acle.h>
+#else
 #include <immintrin.h>
+#endif
 
 namespace fd3 {
+namespace {
+inline void spin_pause() noexcept {
+#if defined(__aarch64__)
+    __yield();
+#else
+    _mm_pause();
+#endif
+}
+}
+
 bool ExpertTeam::assist() noexcept {
     int n = available.load(std::memory_order_relaxed);
     while (n > 0) {
@@ -21,7 +35,7 @@ void ExpertTeam::worker() noexcept {
         // Bridge short gaps between adjacent CUDA layers, then park
         // while a session is idle, waiting for input or in prefill.
         for (int i=0; i<14000 && !available.load(std::memory_order_relaxed); ++i)
-            _mm_pause();
+            spin_pause();
         available.wait(0, std::memory_order_relaxed);
     }
 }
@@ -56,7 +70,7 @@ int ExpertTeam::join_optional(bool cancel) noexcept {
     // decrement unfinished exactly once. The dropped remainder is never
     // invoked, and the next publication resets the count.
     int dropped = cancel ? available.exchange(0, std::memory_order_acq_rel) : 0;
-    while (unfinished.load(std::memory_order_acquire) != dropped) _mm_pause();
+    while (unfinished.load(std::memory_order_acquire) != dropped) spin_pause();
     return dropped;
 }
 
@@ -65,6 +79,6 @@ void ExpertTeam::execute(int count) noexcept {
     available.store(count, std::memory_order_release);
     available.notify_all();
     assist();
-    while (unfinished.load(std::memory_order_acquire)) _mm_pause();
+    while (unfinished.load(std::memory_order_acquire)) spin_pause();
 }
 } // namespace fd3

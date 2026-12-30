@@ -2,53 +2,36 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
-#include <immintrin.h>
+#include "tensor_simd.hpp"
 #include <numeric>
 #include <stdexcept>
 #include <omp.h>
 
 namespace fd3 {
 namespace {
-using Byte = unsigned char;
-float half(const Byte* p) {
-    uint16_t bits;
-    std::memcpy(&bits, p, 2);
-    return _cvtsh_ss(bits);
-}
-float sum(__m256 a) {
-    auto b = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1));
-    b = _mm_add_ps(b, _mm_movehl_ps(b,b));
-    return _mm_cvtss_f32(_mm_add_ss(b, _mm_shuffle_ps(b,b,1)));
-}
-__m256 q8(const Byte* p) {
-    auto a = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
-    return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(a));
-}
+using namespace simd;
 // Q4_K stores eight affine pairs in twelve bytes, with two groups per byte plane.
 template<bool dot>
 float q4_block(const Byte* p, const float* x, float* dst) {
     const float d = half(p), m = half(p+2);
     const auto s = p+4;
-    __m256 acc = _mm256_setzero_ps();
+    Lanes acc = splat(0);
     for (int g = 0; g < 8; ++g) {
         int scale = g < 4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
         int bias = g < 4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
-        auto a = _mm256_set1_ps(d * scale), b = _mm256_set1_ps(m * bias);
+        auto a = splat(d * scale), b = splat(m * bias);
         auto bytes = p + 16 + g/2 * 32;
         for (int j = 0; j < 32; j += 8) {
-            auto u = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(bytes+j));
-            if (g&1) u = _mm_srli_epi16(u, 4);
-            u = _mm_and_si128(u, _mm_set1_epi8(15));
-            auto v = _mm256_fmsub_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(u)), a, b);
-            if constexpr (dot) acc = _mm256_fmadd_ps(v, _mm256_loadu_ps(x+g*32+j), acc);
-            else _mm256_storeu_ps(dst+g*32+j, v);
+            auto v = q4(bytes+j, g&1, a, b);
+            if constexpr (dot) acc = madd(v, load(x+g*32+j), acc);
+            else store(dst+g*32+j, v);
         }
     }
     return sum(acc);
 }
 
 float product(int type, const Byte* p, const float* x, size_t n) {
-    __m256 a = _mm256_setzero_ps();
+    Lanes a = splat(0);
     if (type == 12) {
         float total = 0;
         for (size_t i = 0; i < n; i += 256, p += 144)
@@ -57,19 +40,17 @@ float product(int type, const Byte* p, const float* x, size_t n) {
     }
     if (type == 8) {
         for (size_t i = 0; i < n; i += 32, p += 34) {
-            auto z = _mm256_setzero_ps();
+            auto z = splat(0);
             for (int j = 0; j < 32; j += 8)
-                z = _mm256_fmadd_ps(q8(p+2+j), _mm256_loadu_ps(x+i+j), z);
-            a = _mm256_fmadd_ps(z, _mm256_set1_ps(half(p)), a);
+                z = madd(q8(p+2+j), load(x+i+j), z);
+            a = madd(z, splat(half(p)), a);
         }
         return sum(a);
     }
     size_t i = 0;
     for (; i+8 <= n; i += 8) {
-        auto w = type == 1 ? _mm256_cvtph_ps(_mm_loadu_si128(
-            reinterpret_cast<const __m128i*>(p+i*2))) :
-            _mm256_loadu_ps(reinterpret_cast<const float*>(p)+i);
-        a = _mm256_fmadd_ps(w, _mm256_loadu_ps(x+i), a);
+        auto w = type == 1 ? fp16(p+i*2) : load(reinterpret_cast<const float*>(p)+i);
+        a = madd(w, load(x+i), a);
     }
     float total = sum(a);
     for (; i < n; ++i) total += x[i] * (type == 1 ? half(p+i*2) :
@@ -86,14 +67,13 @@ Vec unpack(int type, const Byte* p, size_t n) {
     if (type == 1) {
         size_t i = 0;
         for (; i+8 <= n; i += 8)
-            _mm256_storeu_ps(v.data()+i, _mm256_cvtph_ps(
-                _mm_loadu_si128(reinterpret_cast<const __m128i*>(p+i*2))));
+            store(v.data()+i, fp16(p+i*2));
         for (; i < n; ++i) v[i] = half(p+i*2);
     }
     if (type == 8) {
         for (size_t i = 0; i < n; i += 32, p += 34)
             for (int j = 0; j < 32; j += 8)
-                _mm256_storeu_ps(v.data()+i+j, _mm256_mul_ps(q8(p+2+j), _mm256_set1_ps(half(p))));
+                store(v.data()+i+j, mul(q8(p+2+j), splat(half(p))));
     }
     if (type == 12)
         for (size_t i = 0; i < n; i += 256, p += 144)
