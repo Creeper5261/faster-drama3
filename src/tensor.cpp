@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <immintrin.h>
@@ -72,8 +73,11 @@ float product(int type, const Byte* p, const float* x, size_t n) {
         a = _mm256_fmadd_ps(w, _mm256_loadu_ps(x+i), a);
     }
     float total = sum(a);
-    for (; i < n; ++i) total += x[i] * (type == 1 ? half(p+i*2) :
-        reinterpret_cast<const float*>(p)[i]);
+    // Match the fused vector path even if the compiler vectorizes part of the tail.
+    for (; i < n; ++i) {
+        float w = type == 1 ? half(p+i*2) : reinterpret_cast<const float*>(p)[i];
+        total = std::fma(x[i], w, total);
+    }
     return total;
 }
 

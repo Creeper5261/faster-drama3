@@ -1,8 +1,34 @@
 #include "model.hpp"
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
+#include <vector>
+
+namespace {
+void check_fused_tail() {
+    // (1 + 2^-10)(1 - 2^-14) rounds to 1 + 2^-10 - 2^-14 before
+    // addition if the multiply is split. Only a fused tail preserves -2^-24.
+    for (size_t width = 17; width <= 23; ++width) {
+        for (size_t i = 16; i < width; ++i) {
+            fd3::Vec x(width), w(width);
+            std::vector<uint16_t> h(width);
+            x[0] = -(1.f + 0x1p-10f - 0x1p-14f);
+            x[i] = 1.f - 0x1p-14f;
+            w[0] = 1.f;
+            w[i] = 1.f + 0x1p-10f;
+            h[0] = 0x3c00;
+            h[i] = 0x3c01;
+            fd3::Tensor fp32{{1,width}, 0, reinterpret_cast<const unsigned char*>(w.data()), width*4};
+            fd3::Tensor fp16{{1,width}, 1, reinterpret_cast<const unsigned char*>(h.data()), width*2};
+            if (fp32.mul(x)[0] != -0x1p-24f) throw std::runtime_error("unfused FP32 tail");
+            if (fp16.mul(x)[0] != -0x1p-24f) throw std::runtime_error("unfused FP16 tail");
+        }
+    }
+}
+}
 
 int main() {
+    check_fused_tail();
     // Unit scales, half-unit offsets, each of the eight groups has a distinct code.
     unsigned char data[144] = {0,60,0,56};
     for (int i = 0; i < 4; ++i) {
