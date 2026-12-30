@@ -42,7 +42,7 @@ def smoke(model, folder, reference, device="cuda"):
     subprocess.run([_bundle.BIN / ("fd3-convert" + ext), "--help"], check=True)
     subprocess.run(["fd3", "generate", "-m", model, "-t", TEXT, "-o", out, "--seed", "17",
                     "--cpu" if cpu else "--auto", *flags, "--trace",
-                    "--max-frames", "192"], check=True, timeout=240)
+                    "--max-frames", "192"], check=True, timeout=1800 if cpu else 240)
     pcm = read(out)
     print("CLI", hashlib.sha256(pcm).hexdigest(), flush=True)
     with Session(model, library=str(_bundle.library())) as session:
