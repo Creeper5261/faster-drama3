@@ -1,14 +1,16 @@
-# Only used for the opt-in 64-bit Windows GNU bundle, after cargo build.
+# Opt-in notice collection after cargo build.
 set(root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 set(notices "${root}/licenses")
-get_filename_component(bin "@CMAKE_CXX_COMPILER@" DIRECTORY)
-get_filename_component(toolchain "${bin}" DIRECTORY)
-foreach(runtime libgcc_s_seh-1 libstdc++-6 libgomp-1 libwinpthread-1)
-    file(INSTALL "${bin}/${runtime}.dll" DESTINATION "${root}/bin")
-endforeach()
-foreach(package gcc winpthreads mingw-w64)
-    file(INSTALL "${toolchain}/licenses/${package}" DESTINATION "${notices}")
-endforeach()
+if("@FD3_PORTABLE_MINGW@" STREQUAL "ON")
+    get_filename_component(bin "@CMAKE_CXX_COMPILER@" DIRECTORY)
+    get_filename_component(toolchain "${bin}" DIRECTORY)
+    foreach(runtime libgcc_s_seh-1 libstdc++-6 libgomp-1 libwinpthread-1)
+        file(INSTALL "${bin}/${runtime}.dll" DESTINATION "${root}/bin")
+    endforeach()
+    foreach(package gcc winpthreads mingw-w64)
+        file(INSTALL "${toolchain}/licenses/${package}" DESTINATION "${notices}")
+    endforeach()
+endif()
 
 # Filter to the actual Rust target. Copy the notices, not the build machine's
 # cargo metadata (which contains absolute paths).
@@ -16,7 +18,7 @@ set(cargo "@rust_cmd@")
 set(rustc "@rustc_cmd@")
 function(install_rust_notices directory)
 execute_process(COMMAND ${cargo} metadata --locked --offline --format-version 1
-    --filter-platform x86_64-pc-windows-gnu
+    --filter-platform @notice_target@
     WORKING_DIRECTORY "${directory}"
     OUTPUT_VARIABLE metadata COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${metadata}" packages)

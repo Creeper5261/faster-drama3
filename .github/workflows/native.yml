@@ -55,9 +55,15 @@ jobs:
           brew list --versions libomp || brew install libomp
           echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
           echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=--remap-path-prefix=$HOME=/build" >> "$GITHUB_ENV"
+          echo "CXXFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
+          echo "CFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
+          ls -la "$(brew --prefix libomp)/"
       - name: Build native library, CLI and tests
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=OFF \
+          extra=()
+          if [[ "$RUNNER_OS" == macOS ]]; then extra+=(-DFD3_APPLE_NOTICES=ON); fi
+          cmake -S . -B build -G Ninja "${extra[@]}" -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=OFF \
             -DBUILD_TESTING=ON -DPython3_EXECUTABLE="$(python -c 'import sys;print(sys.executable)')"
           cmake --build build --parallel 3
           cmake --install build --prefix "$PWD/build/installed"
@@ -68,7 +74,7 @@ jobs:
             cp "$(g++ -print-file-name="$dll")" build/
           done
       - name: Run CPU tests
-        run: ctest --test-dir build --no-tests=error --timeout 180 --output-on-failure
+        run: ctest --test-dir build --parallel 3 --no-tests=error --timeout 180 --output-on-failure
       - name: Capture CPU numerical fixtures
         run: |
           mkdir build/vectors
@@ -81,7 +87,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Assemble the Apple Silicon CPU wheel
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip install wheel==0.45.1
+          python -m pip wheel --no-deps . -w build/pure
+          python packaging/wheels/macos.py build/pure/*.whl build/installed "$OpenMP_ROOT" build/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: macos-arm64-wheel
+          path: build/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: macos-wheel-check
+          path: packaging/wheels/check_apple.py
+          if-no-files-found: error
+          retention-days: 7
+
+  wheel:
+    name: Install CPU wheel without a checkout
+    needs: native
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-*
+      - name: Install offline and check the loaded libraries
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          work=$(mktemp -d)
+          cd "$work"
+          env -i HOME="$work" PATH="$RUNNER_TEMP/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            python -I -m pip install --no-cache-dir --no-index "$GITHUB_WORKSPACE"/macos-arm64-wheel/*.whl
+          env -i HOME="$work" PATH="$RUNNER_TEMP/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            python -I "$GITHUB_WORKSPACE/macos-wheel-check/check_apple.py"
+
   compare:
+    if: ${{ !cancelled() }}
     name: Compare x86-64 and arm64 CPU results
     needs: native
     runs-on: ubuntu-24.04

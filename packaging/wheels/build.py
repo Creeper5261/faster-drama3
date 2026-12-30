@@ -6,7 +6,9 @@ from zipfile import ZipFile
 
 from wheel.wheelfile import WheelFile
 
+APPLE = "macosx_15_0_arm64"
 TARGETS = {
+    APPLE: ("libfd3_api.dylib",),
     "linux_x86_64": ("libfd3_api.so", "nvidia-cublas-cu12==12.8.4.1", "nvidia-cuda-runtime-cu12==12.8.90"),
     "win_amd64": ("fd3_api.dll", "nvidia-cublas==13.11.0.59", "nvidia-cuda-runtime==13.5.76"),
 }
@@ -17,7 +19,12 @@ def build(pure, platform, native, notices, output):
     suffix = ".exe" if platform == "win_amd64" else ""
     files = [native / library, *(native / (name + suffix)
               for name in ("faster-drama3", "fd3-inspect", "fd3-convert"))]
-    for name in ("fd3-convert/ggml-LICENSE", "ARM-optimized-routines.txt", "rust", "gcc"):
+    if platform == APPLE:
+        files.append(native / "libomp.dylib")
+        runtime_notices = ("libomp/LICENSE.txt", "rust/COPYRIGHT-library.html")
+    else:
+        runtime_notices = ("ARM-optimized-routines.txt", "gcc")
+    for name in ("fd3-convert/ggml-LICENSE", "rust", *runtime_notices):
         if not (notices / name).exists():
             raise ValueError(f"Missing notice: {name}")
     if not pure.name.startswith("faster_drama3-") or not pure.name.endswith("-py3-none-any.whl"):
@@ -43,7 +50,12 @@ def build(pure, platform, native, notices, output):
             dst.writestr(path, data)
         for file in files:
             data = file.read_bytes()
-            if not data.startswith(b"MZ" if suffix else b"\x7fELF"):
+            magic = b"MZ" if suffix else b"\x7fELF"
+            if platform == APPLE:
+                magic = bytes.fromhex("cffaedfe 0c000001")  # little-endian Mach-O 64, arm64
+                if b"/Users/" in data:
+                    raise ValueError(f"Remap build paths in {file.name}")
+            if not data.startswith(magic):
                 raise ValueError(f"Wrong binary format: {file.name}")
             if re.search(rb"(?i)(?:[a-z]:[\\/](?:Users|Projects)[\\/]|/mnt/[a-z]/|/home/[^/]+/|/dev/shm/)", data):
                 raise ValueError(f"Remap build paths in {file.name}")
