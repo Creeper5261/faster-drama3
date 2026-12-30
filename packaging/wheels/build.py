@@ -21,7 +21,7 @@ def build(pure, platform, native, notices, output):
               for name in ("faster-drama3", "fd3-inspect", "fd3-convert"))]
     if platform == APPLE:
         files.append(native / "libomp.dylib")
-        runtime_notices = ("libomp/LICENSE.txt", "rust/COPYRIGHT-library.html")
+        runtime_notices = ("libomp/LICENSE.txt", "libomp/LICENSE-openmp.txt", "rust/COPYRIGHT-library.html")
     else:
         runtime_notices = ("ARM-optimized-routines.txt", "gcc")
     for name in ("fd3-convert/ggml-LICENSE", "rust", *runtime_notices):

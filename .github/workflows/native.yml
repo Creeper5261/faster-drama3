@@ -58,12 +58,20 @@ jobs:
           echo "RUSTFLAGS=--remap-path-prefix=$HOME=/build" >> "$GITHUB_ENV"
           echo "CXXFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
           echo "CFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
-          ls -la "$(brew --prefix libomp)/"
+          echo "CARGO_HOME=$(mktemp -d /tmp/fd3-cargo.XXXXXXXX)" >> "$GITHUB_ENV"
       - name: Build native library, CLI and tests
         run: |
+          src=.
           extra=()
-          if [[ "$RUNNER_OS" == macOS ]]; then extra+=(-DFD3_APPLE_NOTICES=ON); fi
-          cmake -S . -B build -G Ninja "${extra[@]}" -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=OFF \
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Build from a clean export outside the runner's home directory.
+            src=$(mktemp -d /tmp/fd3-native.XXXXXXXX)
+            git archive HEAD | tar -xf - -C "$src"
+            mkdir "$src/out"
+            ln -s "$src/out" build
+            extra+=(-DFD3_APPLE_NOTICES=ON)
+          fi
+          cmake -S "$src" -B build -G Ninja "${extra[@]}" -DCMAKE_BUILD_TYPE=Release -DFD3_CUDA=OFF \
             -DBUILD_TESTING=ON -DPython3_EXECUTABLE="$(python -c 'import sys;print(sys.executable)')"
           cmake --build build --parallel 3
           cmake --install build --prefix "$PWD/build/installed"
@@ -92,7 +100,11 @@ jobs:
         run: |
           python -m pip install wheel==0.45.1
           python -m pip wheel --no-deps . -w build/pure
-          python packaging/wheels/macos.py build/pure/*.whl build/installed "$OpenMP_ROOT" build/dist
+          # The keg includes the top-level LLVM notice. Include the OpenMP-specific one too.
+          version=$(brew list --versions libomp | awk '{print $2}')
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$version/openmp/LICENSE.TXT" -o build/openmp.txt
+          echo "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4  build/openmp.txt" | shasum -a 256 -c -
+          python packaging/wheels/macos.py build/pure/*.whl build/installed "$OpenMP_ROOT" build/openmp.txt build/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'macOS'
         with:

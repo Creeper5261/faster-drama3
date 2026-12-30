@@ -32,6 +32,9 @@ def relocate(file):
     version = re.search(r"platform (?:MACOS|1)\s+minos (\d+)\.(\d+)", output("otool", "-l", file))
     if not version or tuple(map(int, version.groups())) > (15, 0):
         raise ValueError(f"Incompatible deployment target: {file}")
+    # Drop local/debug symbols (including object file paths) on staged copies only.
+    if file.name != "libomp.dylib":
+        subprocess.run(["strip", "-S", "-x", file], check=True)
     changes = []
     for dep in dependencies(file):
         name = Path(dep).name
@@ -51,7 +54,7 @@ def relocate(file):
         raise ValueError(f"Unresolved dependencies: {file}")
 
 
-def assemble(pure, install, omp, destination):
+def assemble(pure, install, omp, omp_license, destination):
     with TemporaryDirectory() as root:
         stage = Path(root)
         notices = stage / "licenses"
@@ -61,6 +64,7 @@ def assemble(pure, install, omp, destination):
         if not license_file or "Apache License" not in license_file.read_text():
             raise ValueError(f"Review the libomp license in {omp}")
         shutil.copyfile(license_file, notices / "libomp/LICENSE.txt")
+        shutil.copyfile(omp_license, notices / "libomp/LICENSE-openmp.txt")
         (notices / "libomp/NOTICE.txt").write_text(
             "LLVM OpenMP runtime. Modified install name and ad-hoc signature for local loading.\n")
         sources = [install / "bin" / name for name in ("fd3-inspect", "fd3-convert", "faster-drama3")]
@@ -75,6 +79,6 @@ def assemble(pure, install, omp, destination):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("pure", "install", "omp", "destination"):
+    for arg in ("pure", "install", "omp", "omp_license", "destination"):
         parser.add_argument(arg, type=Path)
     assemble(**vars(parser.parse_args()))
