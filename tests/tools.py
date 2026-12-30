@@ -77,7 +77,7 @@ class Tools(unittest.TestCase):
               patch.object(_resources, "_single_gpu", return_value=(None, "unavailable")),
               patch.object(_resources._host, "inventory", return_value={}),
               redirect_stdout(StringIO()) as out):
-            main(["bench", "-m", str(model), *(["--phases"] if explicit else []), *options])
+            main(["bench", "-m", str(model), "--device", "cuda", *(["--phases"] if explicit else []), *options])
         return out.getvalue()
 
     def test_phases_are_disjoint_and_keep_single_packet_metrics(self):

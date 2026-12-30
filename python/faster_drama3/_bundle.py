@@ -1,5 +1,6 @@
 """Locate the optional platform wheel payload without changing global PATH."""
 import os
+import sys
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent / "_bin"
@@ -7,7 +8,8 @@ CUDA = BIN.parents[1] / "nvidia" / "cu13" / "bin" / "x86_64"
 
 
 def library():
-    path = BIN / ("fd3_api.dll" if os.name == "nt" else "libfd3_api.so")
+    name = {"win32": "fd3_api.dll", "darwin": "libfd3_api.dylib"}.get(sys.platform, "libfd3_api.so")
+    path = BIN / name
     return path if path.is_file() else None
 
 

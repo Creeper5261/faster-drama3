@@ -28,10 +28,12 @@ constexpr char usage[] =
     "  --ref-wav FILE --ref-text TRANSCRIPT  (repeatable, encoded once for all texts)\n"
     "  --ref-codes FILE --ref-text TRANSCRIPT  (repeatable, 10 integers per frame per line)\n"
     "  --preload (read all weights into host RAM before the first request)\n"
+#ifdef FD3_CUDA
     "  --auto [--vram-mib N] [--compact-tower] (calibrate a shared CUDA pool)\n"
     "  --cuda [--cpu-layers 40 --slots 0 --vram-mib 0 --compact-tower]\n"
     "         [--adaptive-slots (requires slots) --l2-prefetch] (require 40 CPU layers)\n"
     "         [--cache-prefix --batch-prefill --pipeline --async-dac --short-packets|--paced-packets]\n"
+#endif
     "  --seed N --max-frames N --temperature F --top-k N --top-p F\n"
     "  --sampling standard|argmax|ras --epsilon F --trace --pcm\n"
     "Additional texts reuse one model and produce OUTPUT-2.wav, OUTPUT-3.wav, ...\n"

@@ -249,7 +249,7 @@ with Server(Engine()) as server:
     def test_release_on_return_does_not_park_warmup_memory(self):
         for seconds in (None, "0", "3"):
             opts = ["--idle-seconds", seconds] if seconds else []
-            args = _parser().parse_args(["-m", "model", "--voices-dir", "voices", *opts])
+            args = _parser().parse_args(["-m", "model", "--device", "cuda", "--voices-dir", "voices", *opts])
             with patch("faster_drama3.server._open_pool") as opening, \
                     patch("faster_drama3.server.Server") as listener:
                 pool = opening.return_value.__enter__.return_value
@@ -277,7 +277,9 @@ with Server(Engine()) as server:
         invalid = _parser().parse_args(["-m", "model", "--max-queue-wait-ms", "60001"])
         with self.assertRaisesRegex(ValueError, "max-queue-wait-ms"):
             _run(vars(invalid))
-        idle = _parser().parse_args(["-m", "model", "--idle-seconds", "0"])
+        with patch("sys.platform", "darwin"):
+            self.assertEqual(_parser().parse_args(["-m", "model"]).device, "cpu")
+        idle = _parser().parse_args(["-m", "model", "--device", "cuda", "--idle-seconds", "0"])
         self.assertEqual((idle.device, idle.idle_s), ("cuda", 0))
 
     def test_discovery_and_loopback(self):

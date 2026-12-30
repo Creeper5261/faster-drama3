@@ -342,7 +342,8 @@ def _parser():
 
 def runtime_options(parser):
     parser.add_argument("--library")
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--device", choices=("cpu", "cuda"),
+                        default="cpu" if sys.platform == "darwin" else "cuda")
     parser.add_argument("--idle-seconds", dest="idle_s", type=float,
                         help="Release CUDA after this many idle seconds. Zero releases after use")
     parser.add_argument("--positions", type=int, default=384)
