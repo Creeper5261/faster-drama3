@@ -284,6 +284,19 @@ mod tests {
         assert!(pack(&[f32::NAN], F16).is_err());
     }
     #[test]
+    fn native_blocks() {
+        // Exercise the actual cargo-built C++ bridge against tests/quantize.cpp.
+        let x: Vec<_> = (0..256)
+            .map(|i| (((i * 113 + 11) % 193 - 96) * (i / 32 + 1)) as f32 / 4096.)
+            .collect();
+        assert_eq!(crc32fast::hash(&pack(&x, Q4).unwrap()), 0xe79fd8b6);
+        let mut y = [0.; 32];
+        y[..6].copy_from_slice(&[127., -127., 0.5, -0.5, 2.5, -2.5]);
+        let mut expected = [0; 34];
+        expected[..8].copy_from_slice(&[0, 60, 127, 129, 1, 255, 3, 253]);
+        assert_eq!(pack(&y, Q8).unwrap(), expected);
+    }
+    #[test]
     fn layout() {
         assert_eq!(bytes(Q4, 2048 * 512), 589824);
         assert_eq!(bytes(Q8, 32), 34);

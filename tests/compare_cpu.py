@@ -12,6 +12,24 @@ for kind in ("fp32", "fp16", "q4", "q8"):
 for mode in ("standard", "ras", "argmax"):
     SIZES[mode] = 2 * 231 * 2  # two seeds, 23 frames of ten codes and EOS
 
+# Run the same fixture against the pre-port x86-64 implementation (8a5c184).
+# Compare hosts first for a byte offset, then guard against a shared regression.
+BASELINE = {
+    "argmax": "14da19a478594c672c46e45e4bc2d525a23221f6737f3ddbfc00083585c5e89b",
+    "fp16-dot": "22be306c3cec733857b5fde65741fa6da82ae587760675efc8d4d147714d48e2",
+    "fp16-row": "1a77ebadd905febe597a474d718d41100ebdfa95585424bebf1df069b69581f5",
+    "fp32-dot": "4fca73b4ba94a866707db9d71ca8009a1903d5cc0e3c60b456c4207eeb3950d2",
+    "fp32-row": "c61e1cb10a5b40674c9718480c2101fa110af35ee5036cf800abc163477765e3",
+    "q4-dot": "0b984ea201850d5792329b5b53abd73ae894adfa7df822ebcfd7cb59cfce4780",
+    "q4-pack": "213469a7b3bd40383a83708e28a6743ef9830a52b734dfad0574142155c3e2ef",
+    "q4-row": "f9cd680c00e08e115c26ec03331d200f162a3ef7e166b84a4d95d3d90ebd7b45",
+    "q8-dot": "40520751bd35a700d79242cf93c84808ccd56e71c87068f7f4e824bcfdb35718",
+    "q8-pack": "b68b1680deb55e53863ea6a820bcda204c5e70ab6724863a2e4cdda3739db7e5",
+    "q8-row": "064ddcb9026d736f6a741b54867cf3d70de89937a5056eea6e546309018f2bc3",
+    "ras": "05741d83d5f65fc4cb333ba96272ad8be82560dc5627d18b61dbfe9be6fb0f1b",
+    "standard": "889eeec544e381958ea85c07ba53022e32465826e7fe0b88219edca72dd975eb",
+}
+
 
 def read(folder, name):
     path = folder / (name + ".bin")
@@ -38,7 +56,10 @@ def compare(reference, *others):
                 pos = next(i for i, (a, b) in enumerate(zip(actual, expected)) if a != b)
                 raise ValueError(f"{folder} vs {reference}: {name} byte {pos} "
                                  f"{actual[pos]:02x} != {expected[pos]:02x}")
-        print(name, len(expected), hashlib.sha256(expected).hexdigest())
+        digest = hashlib.sha256(expected).hexdigest()
+        if digest != BASELINE[name]:
+            raise ValueError(f"{name}: changed from pre-port x86-64 baseline ({digest})")
+        print(name, len(expected), digest)
 
 
 if __name__ == "__main__":
