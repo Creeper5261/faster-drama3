@@ -55,10 +55,11 @@ jobs:
           brew list --versions libomp || brew install libomp
           echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
           echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
-          echo "RUSTFLAGS=--remap-path-prefix=$HOME=/build" >> "$GITHUB_ENV"
+          cargo_root=$(mktemp -d /tmp/fd3-cargo.XXXXXXXX)
+          echo "CARGO_HOME=$cargo_root" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=--remap-path-prefix=$HOME=/build --remap-path-prefix=$cargo_root=/cargo" >> "$GITHUB_ENV"
           echo "CXXFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
           echo "CFLAGS=-ffile-prefix-map=$HOME=/build" >> "$GITHUB_ENV"
-          echo "CARGO_HOME=$(mktemp -d /tmp/fd3-cargo.XXXXXXXX)" >> "$GITHUB_ENV"
       - name: Build native library, CLI and tests
         run: |
           src=.

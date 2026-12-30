@@ -53,7 +53,7 @@ def build(pure, platform, native, notices, output):
             magic = b"MZ" if suffix else b"\x7fELF"
             if platform == APPLE:
                 magic = bytes.fromhex("cffaedfe 0c000001")  # little-endian Mach-O 64, arm64
-                if b"/Users/" in data:
+                if b"/Users/" in data or b"/tmp/fd3-" in data:
                     raise ValueError(f"Remap build paths in {file.name}")
             if not data.startswith(magic):
                 raise ValueError(f"Wrong binary format: {file.name}")
