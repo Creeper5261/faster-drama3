@@ -69,3 +69,28 @@ jobs:
           done
       - name: Run CPU tests
         run: ctest --test-dir build --no-tests=error --timeout 180 --output-on-failure
+      - name: Capture CPU numerical fixtures
+        run: |
+          mkdir build/vectors
+          cd build/vectors
+          ../fd3-vectors
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectors-${{ matrix.os }}
+          path: build/vectors/*.bin
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare x86-64 and arm64 CPU results
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vectors-*
+      - run: python3 tests/compare_cpu.py vectors-ubuntu-24.04 vectors-windows-2025 vectors-macos-15
