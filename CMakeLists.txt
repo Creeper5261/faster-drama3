@@ -190,6 +190,12 @@ if(BUILD_TESTING)
     target_link_libraries(fd3-replay PRIVATE fd3_core)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        if(FD3_BUILD_CONVERTER)
+            add_executable(fd3-vectors tests/cpu_vectors.cpp)
+            target_link_libraries(fd3-vectors PRIVATE fd3_core fd3_quantize)
+            add_test(NAME cpu_parity COMMAND Python3::Interpreter
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_cpu.py --run $<TARGET_FILE:fd3-vectors>)
+        endif()
         add_test(NAME gguf COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/model.py $<TARGET_FILE:fd3-inspect>)
         add_test(NAME python_api COMMAND Python3::Interpreter
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/python_api.py $<TARGET_FILE:fd3_api> $<$<BOOL:${FD3_CUDA}>:--cuda>)
