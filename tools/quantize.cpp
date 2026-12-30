@@ -6,102 +6,82 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <immintrin.h>
+#include "fit_simd.hpp"
 #include <stdexcept>
 
 namespace fd3::convert {
 namespace {
 using Byte = unsigned char;
 
-float store_half(Byte* dst, float value) {
-    std::uint16_t bits = _cvtss_sh(value, _MM_FROUND_TO_NEAREST_INT);
-    std::memcpy(dst, &bits, sizeof bits);
-    return _cvtsh_ss(bits);
-}
+using namespace simd;
 
-int nearest(float value) {
-    return _mm_cvtss_si32(_mm_set_ss(value));
-}
-
-// The eight 32-value groups have independent fits. Process one per AVX lane
-// to preserve the order of each reduction and the dependency between trials.
 // Only fuse the explicit multiply-adds below. Contracting the RMS and
 // weighted sums can change the selected levels on borderline inputs.
 // The best intercept at step n determines the search interval at step n+1.
-using V = __m256;
-inline V scalar(float v) { return _mm256_set1_ps(v); }
-inline V select(V mask, V yes, V no) { return _mm256_blendv_ps(no, yes, mask); }
-inline V positive(V v) { return _mm256_cmp_ps(v, scalar(0), _CMP_GT_OQ); }
-inline V level(V v) {
-    return _mm256_round_ps(_mm256_max_ps(scalar(0), _mm256_min_ps(scalar(15), v)),
-                           _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-}
-
 static void fit(const float* src, float* slope, float* bias, Byte* levels) {
     V x[32], weights[32], best_levels[32], trial[32];
     V sum2 = scalar(0);
-    auto idx = _mm256_setr_epi32(0,32,64,96,128,160,192,224);
     for (int i = 0; i < 32; ++i) {
-        x[i] = _mm256_i32gather_ps(src+i, idx, 4);
-        sum2 = _mm256_add_ps(sum2, _mm256_mul_ps(x[i], x[i]));
+        x[i] = gather(src+i);
+        sum2 = add(sum2, mul(x[i], x[i]));
     }
-    V rms = _mm256_sqrt_ps(_mm256_mul_ps(sum2, scalar(1.f/32)));
+    V rms = root(mul(sum2, scalar(1.f/32)));
     V sw = scalar(0), sx = scalar(0), lo = x[0], hi = x[0];
     for (int i = 0; i < 32; ++i) {
-        lo = _mm256_min_ps(lo,x[i]);
-        hi = _mm256_max_ps(hi,x[i]);
-        weights[i] = _mm256_add_ps(rms, _mm256_andnot_ps(scalar(-0.f), x[i]));
-        sw = _mm256_add_ps(sw, weights[i]);
-        sx = _mm256_add_ps(sx, _mm256_mul_ps(weights[i], x[i]));
+        lo = lower(lo,x[i]);
+        hi = upper(hi,x[i]);
+        weights[i] = add(rms, magnitude(x[i]));
+        sw = add(sw, weights[i]);
+        sx = add(sx, mul(weights[i], x[i]));
     }
-    lo = _mm256_min_ps(lo, scalar(0));
-    V active = positive(_mm256_sub_ps(hi,lo));
-    V range = select(active, _mm256_sub_ps(hi,lo), scalar(1));
-    V inv = _mm256_div_ps(scalar(15), range);
-    V scale = select(active, _mm256_div_ps(scalar(1),inv), scalar(0));
+    lo = lower(lo, scalar(0));
+    Mask active = positive(sub(hi,lo));
+    V range = select(active, sub(hi,lo), scalar(1));
+    V inv = divide(scalar(15), range);
+    V scale = select(active, divide(scalar(1),inv), scalar(0));
     V best = scalar(0);
     for (int i = 0; i < 32; ++i) {
-        best_levels[i] = level(_mm256_mul_ps(inv, _mm256_sub_ps(x[i],lo)));
-        V diff = _mm256_sub_ps(_mm256_fmadd_ps(scale,best_levels[i],lo), x[i]);
-        best = _mm256_add_ps(best, _mm256_mul_ps(weights[i], _mm256_mul_ps(diff,diff)));
+        best_levels[i] = level(mul(inv, sub(x[i],lo)));
+        V diff = sub(madd(scale,best_levels[i],lo), x[i]);
+        best = add(best, mul(weights[i], mul(diff,diff)));
     }
     for (int step = 0; step <= 20; ++step) {
-        range = select(active, _mm256_sub_ps(hi, lo), scalar(1));
-        inv = _mm256_div_ps(scalar(-1.f+0.1f*step+15.f),range);
+        range = select(active, sub(hi, lo), scalar(1));
+        inv = divide(scalar(-1.f+0.1f*step+15.f),range);
         V sl = scalar(0), sl2 = scalar(0), sxl = scalar(0);
         for (int i = 0; i < 32; ++i) {
-            V l = trial[i] = level(_mm256_mul_ps(inv,_mm256_sub_ps(x[i],lo)));
-            V wl = _mm256_mul_ps(weights[i],l);
-            sl = _mm256_add_ps(sl,wl);
-            sl2 = _mm256_fmadd_ps(wl,l,sl2);
-            sxl = _mm256_fmadd_ps(wl,x[i],sxl);
+            V l = trial[i] = level(mul(inv,sub(x[i],lo)));
+            V wl = mul(weights[i],l);
+            sl = add(sl,wl);
+            sl2 = madd(wl,l,sl2);
+            sxl = madd(wl,x[i],sxl);
         }
-        V det = _mm256_fmsub_ps(sw, sl2, _mm256_mul_ps(sl,sl));
-        V valid = _mm256_and_ps(active, positive(det));
+        V det = msub(sw, sl2, mul(sl,sl));
+        Mask valid = both(active, positive(det));
         det = select(valid, det, scalar(1));
-        V a = _mm256_div_ps(_mm256_fmsub_ps(sw, sxl, _mm256_mul_ps(sx,sl)), det);
-        V b = _mm256_div_ps(_mm256_fmsub_ps(sl2, sx, _mm256_mul_ps(sl,sxl)), det);
-        a = select(positive(b),_mm256_div_ps(sxl, select(positive(sl2),sl2,scalar(1))),a);
+        V a = divide(msub(sw, sxl, mul(sx,sl)), det);
+        V b = divide(msub(sl2, sx, mul(sl,sxl)), det);
+        a = select(positive(b),divide(sxl, select(positive(sl2),sl2,scalar(1))),a);
         b = select(positive(b),scalar(0),b);
         V error = scalar(0);
         for (int i = 0; i < 32; ++i) {
-            V diff = _mm256_sub_ps(_mm256_fmadd_ps(a,trial[i],b),x[i]);
-            error = _mm256_add_ps(error, _mm256_mul_ps(weights[i], _mm256_mul_ps(diff,diff)));
+            V diff = sub(madd(a,trial[i],b),x[i]);
+            error = add(error, mul(weights[i], mul(diff,diff)));
         }
-        V improve = _mm256_and_ps(valid,_mm256_cmp_ps(error,best,_CMP_LT_OQ));
-        if (!_mm256_movemask_ps(improve)) continue;
+        Mask improve = both(valid,less(error,best));
+        if (!any(improve)) continue;
         best = select(improve,error,best);
         lo = select(improve,b,lo);
         scale = select(improve,a,scale);
         for (int i = 0; i < 32; ++i)
             best_levels[i] = select(improve,trial[i],best_levels[i]);
     }
-    _mm256_storeu_ps(slope,scale);
-    _mm256_storeu_ps(bias,_mm256_xor_ps(lo,scalar(-0.f)));
-    alignas(32) int lanes[8];
+    store(slope,scale);
+    store(bias,neg(lo));
+    int lanes[width];
     for (int i = 0; i < 32; ++i) {
-        _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), _mm256_cvttps_epi32(best_levels[i]));
-        for (int g = 0; g < 8; ++g) levels[g*32+i] = lanes[g];
+        simd::levels(lanes, best_levels[i]);
+        for (int g = 0; g < width; ++g) levels[g*32+i] = lanes[g];
     }
 }
 }
@@ -111,7 +91,8 @@ void quantize_q4_k(const float* src, Byte* dst, std::size_t count) {
     for (; count; count -= 256, src += 256, dst += 144) {
         Byte levels[256];
         float scale[8], bias[8], max_s = 0, max_b = 0;
-        fit(src,scale,bias,levels);
+        for (int group = 0; group < 8; group += simd::width)
+            fit(src+32*group, scale+group, bias+group, levels+32*group);
         for (int g = 0; g < 8; ++g) {
             max_s = std::max(max_s, scale[g]);
             max_b = std::max(max_b, bias[g]);
