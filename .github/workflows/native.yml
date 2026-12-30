@@ -61,5 +61,11 @@ jobs:
             -DBUILD_TESTING=ON -DPython3_EXECUTABLE="$(python -c 'import sys;print(sys.executable)')"
           cmake --build build --parallel 3
           cmake --install build --prefix "$PWD/build/installed"
+      - name: Stage MinGW runtime DLLs for ctypes
+        if: runner.os == 'Windows'
+        run: |
+          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libgomp-1.dll libwinpthread-1.dll; do
+            cp "$(g++ -print-file-name="$dll")" build/
+          done
       - name: Run CPU tests
         run: ctest --test-dir build --no-tests=error --timeout 180 --output-on-failure

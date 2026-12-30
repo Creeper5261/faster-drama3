@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <memory>
 #include <stdexcept>
 #include <sstream>
@@ -45,6 +46,20 @@ T number(const std::string& s) {
         throw std::invalid_argument("invalid number: " + s);
     return x;
 }
+
+#ifdef __APPLE__
+// Apple libc++ lacks floating-point from_chars on older deployment targets.
+template<>
+float number<float>(const std::string& s) {
+    std::istringstream input(s);
+    input.imbue(std::locale::classic());
+    float value;
+    if (s.starts_with('+') || !(input >> std::noskipws >> value) ||
+        !input.eof() || !std::isfinite(value))
+        throw std::invalid_argument("invalid number: " + s);
+    return value;
+}
+#endif
 
 fs::path path(const std::string& s) {
     return fs::path(reinterpret_cast<const char8_t*>(s.c_str()));

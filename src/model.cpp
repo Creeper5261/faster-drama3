@@ -13,6 +13,9 @@
 #endif
 #include <windows.h>
 #else
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -38,6 +41,16 @@ void require_host_memory(size_t length, const char* purpose) {
     MEMORYSTATUSEX status{};
     status.dwLength=sizeof(status);
     if (GlobalMemoryStatusEx(&status)) available=status.ullAvailPhys;
+#elif defined(__APPLE__)
+    // Conservative preload estimate. Do not count compressed or speculative
+    // pages separately (speculative pages are included in free_count).
+    auto host = mach_host_self();
+    vm_statistics64_data_t stats{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&stats),
+                          &count) == KERN_SUCCESS)
+        available = (size_t(stats.free_count) + stats.inactive_count) * vm_page_size;
+    mach_port_deallocate(mach_task_self(), host);
 #elif defined(__linux__)
     std::ifstream mem("/proc/meminfo");
     std::string field;
