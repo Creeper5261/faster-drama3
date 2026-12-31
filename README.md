@@ -94,7 +94,7 @@ Open [the local preview](http://127.0.0.1:8000/) in your browser to try streamin
 
 For a recording without a transcript, install `faster-drama3[server,asr]` and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
 
-The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. The first start with `--asr` downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
+The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. With `--asr`, only the first transcription loads the recognizer. It downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
 
 ### Serving several callers
 

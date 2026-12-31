@@ -174,13 +174,22 @@ class Handler(BaseHTTPRequestHandler):
         if set(body) != {"audio"}:
             raise Problem("Expected a reference WAV", "audio")
         wav = decode_wav(body["audio"])
+        # The first transcription may fetch the pinned model. Keep the short
+        # request-body timeout, but allow initialization before sending a reply.
+        self.deadline = self.start + 300
         if not self.server.asr_lock.acquire(blocking=False):
             raise Busy("Another recording is being transcribed")
         try:
             text = self.server.transcriber(wav)
+        except (ImportError, OSError) as exc:
+            raise Problem("Install faster-drama3[asr] or enter a transcript",
+                          status=503, code="asr_unavailable") from exc
         except ValueError as exc:
             raise Problem("Use a short speech WAV (up to 30 seconds)", "audio") from exc
         except RuntimeError as exc:
+            if getattr(self.server.transcriber, "recognizer", True) is None:
+                raise Problem("Could not load SenseVoiceSmall. Check the model or network",
+                              status=503, code="asr_load_failed") from exc
             raise Problem("Transcription failed", status=500, code="asr_failed") from exc
         finally:
             self.server.asr_lock.release()
@@ -225,6 +234,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             state = pool.state()
+            if self.server.transcriber is not None:
+                state["asr"] = dict(loaded=getattr(self.server.transcriber, "recognizer", True) is not None,
+                                    busy=self.server.asr_lock.locked())
             ready = not state["closed"] and state["retired"] < pool.capacity
             with self.server.stats_lock:
                 state["disconnects"] = self.server.disconnects
@@ -386,8 +398,8 @@ def _parser():
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--asr", nargs="?", const="", metavar="DIR",
-                        help="Enable CPU reference transcription in the preview. Download SenseVoiceSmall "
-                             "on first start, or use a local sherpa-onnx model directory")
+                        help="Enable CPU transcription in the preview. Load SenseVoiceSmall on first "
+                             "transcription, downloading it if needed unless DIR is supplied")
     parser.add_argument("--burst-after-ms", type=int, default=0,
                         help="Hold the last CUDA session until each active stream emits this much audio")
     parser.add_argument("--queue-wait-ms", type=int, default=10000,
@@ -466,9 +478,8 @@ def _run(args):
     asr = args.pop("asr", None)
     transcriber = None
     if asr is not None:
-        from ._asr import prepare
-        print("Preparing SenseVoiceSmall on CPU...", file=sys.stderr, flush=True)
-        transcriber = prepare(asr)
+        from ._asr import Transcriber
+        transcriber = Transcriber(asr)
     print("Preparing the model and sessions...", file=sys.stderr, flush=True)
     with _open_pool(args) as pool:
         # The service can wait indefinitely for its first request. Treat

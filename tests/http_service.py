@@ -389,21 +389,29 @@ with Server(Engine()) as server:
                 wav.writeframes(samples)
             return output.getvalue()
 
-        with patch.object(_asr, "_weights", return_value=Path(".")), \
+        with patch.object(_asr, "_weights", return_value=Path(".")) as weights, \
                 patch.dict(sys.modules, {"sherpa_onnx": unittest.mock.Mock()}) as modules:
             factory = modules["sherpa_onnx"].OfflineRecognizer.from_sense_voice
-            transcribe = _asr.prepare("")
-            self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
+            transcribe = _asr.Transcriber("")
+            with serving(self.engine, transcriber=transcribe) as port:
+                self.assertFalse(request(port, "GET", "/health")[2]["asr"]["loaded"])
+                self.assertEqual(request(port, body=RAW)[0], 200)
+                manual = {"audio": "AA==", "transcript": "Hi"}
+                self.assertEqual(request(port, body=dict(RAW, references=[manual]))[0], 200)
             for invalid in (b"no WAV", recording(bytes(31 * 32000))):
                 with self.assertRaises(ValueError):
                     transcribe(invalid)
             self.assertEqual(transcribe(recording(bytes(32000))), "")
-            factory.return_value.decode_stream.assert_not_called()
+            factory.assert_not_called()
+            weights.assert_not_called()
             stream = factory.return_value.create_stream.return_value
             stream.result.text = "。"
             self.assertEqual(transcribe(recording(PCM)), "")
             stream.result.text = "  下车了。  "
             self.assertEqual(transcribe(recording(PCM)), "下车了。")
+            factory.assert_called_once()
+            weights.assert_called_once()
+            self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
 
     def test_legacy_pcm_and_finish(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:

@@ -27,24 +27,19 @@ def _weights(directory):
     return root
 
 
-def prepare(directory):
-    """Resolve weights at startup only. No requests or audio are sent to a remote service."""
-    try:
-        import numpy as np
-        import sherpa_onnx
-        import soundfile as sf
-    except (ImportError, OSError) as exc:
-        raise RuntimeError('Install the optional ASR dependencies with pip install "faster-drama3[asr]"') from exc
+class Transcriber:
+    """Called under the server's ASR lock. Startup only stores a model location."""
 
-    root = _weights(directory)
-    recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-        model=str(root / "model.int8.onnx"), tokens=str(root / "tokens.txt"),
-        provider="cpu", num_threads=2, use_itn=True,
-    )
+    def __init__(self, directory):
+        self.directory = directory
+        self.recognizer = None
 
-    def transcribe(wav):
+    def __call__(self, wav):
         if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
             raise ValueError("Expected WAV")
+        import numpy as np
+        import soundfile as sf
+
         try:
             with sf.SoundFile(io.BytesIO(wav)) as audio:
                 rate = audio.samplerate
@@ -60,10 +55,18 @@ def prepare(directory):
         # Silence sometimes decodes as a word. A constant signal contains no speech.
         if samples.min() == samples.max():
             return ""
-        stream = recognizer.create_stream()
+        if self.recognizer is None:
+            import sherpa_onnx
+            try:
+                root = _weights(self.directory)
+                self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=str(root / "model.int8.onnx"), tokens=str(root / "tokens.txt"),
+                    provider="cpu", num_threads=2, use_itn=True,
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise RuntimeError("Could not load SenseVoiceSmall") from exc
+        stream = self.recognizer.create_stream()
         stream.accept_waveform(rate, samples)
-        recognizer.decode_stream(stream)
+        self.recognizer.decode_stream(stream)
         text = stream.result.text.strip()
         return text if any(char.isalnum() for char in text) else ""
-
-    return transcribe
