@@ -6,17 +6,20 @@ from dataclasses import asdict, replace
 import heapq
 import itertools
 import math
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Condition, Thread
 from time import monotonic, perf_counter
 from typing import NamedTuple
 
 from ._native import Error
-from .session import Placement, PoolRetry, Session, _int
+from .session import Finish, Placement, PoolRetry, Session, _int
 from .voices import Voices, voice_id
 
 
 _FAIR_WINDOW = 1.0  # seconds
+_LIMIT_HINT = "Split the text into shorter sentences or increase --positions"
 
 
 class _Ticket(NamedTuple):
@@ -210,30 +213,52 @@ class Pool:
     def stream(self, text, **settings):
         """Yield PCM16 through the same bounded stream adapter as Session."""
         from .stream import stream
-        return stream(self, text, settings)
+        return stream(self, text, settings, cancellable=True)
 
     def save(self, text, output, **settings):
-        """Stream a new mono WAV without overwriting a previous take."""
+        """Publish a new mono WAV only after synthesis and WAV finalization."""
         import wave
-        with Path(output).open("xb") as file, wave.open(file, "wb") as wav:
-            wav.setparams((1, 2, 44100, 0, "NONE", ""))
-            return self.speak(text, wav.writeframesraw, **settings)
+        path = Path(output)
+        if os.path.lexists(path):
+            raise FileExistsError(f"Output already exists: {path}")
+        trace = settings.get("trace_path")
+        if trace is not None:
+            trace = Path(trace)
+            if os.name == "nt" and any(":" in p.name or p.name.endswith((".", " ")) for p in (path, trace)):
+                raise ValueError("Choose unambiguous Windows filenames for trace_path and WAV output")
+            if trace.resolve() == path.resolve():
+                raise ValueError("Use different paths for trace_path and WAV output")
+        with TemporaryDirectory(dir=path.parent) as folder:
+            take = Path(folder) / "take.wav"
+            with wave.open(str(take), "wb") as wav:
+                wav.setparams((1, 2, 44100, 0, "NONE", ""))
+                settings["complete"] = True
+                finish = self.speak(text, wav.writeframesraw, **settings)
+                empty = not wav.getnframes()
+            cancelled = settings.get("cancelled")
+            if finish == Finish.CANCELLED or (cancelled and cancelled()):
+                return Finish.CANCELLED
+            if finish == Finish.LIMIT and settings.get("max_frames") is None:
+                raise ValueError(_LIMIT_HINT)
+            if empty:
+                raise RuntimeError("No audio produced")
+            # Windows rename never replaces a concurrent writer, even on non-NTFS volumes.
+            if os.name == "nt":
+                os.rename(take, path)
+            else:
+                os.link(take, path)
+            return finish
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
-              cancelled=None, client_id=None, **settings):
-        """Reserve, condition and synthesize with one decoder, then drop the binding."""
+              cancelled=None, client_id=None, complete=False, **settings):
+        """Use one lane. With complete=True, plan long takes and buffer until EOS.
+
+        Explicit frame limits and trace files always use a single pass.
+        """
         with self.reserve(wait_s, cancelled, client_id=client_id) as lane:
             self._voices.condition(lane, voice, references, cancelled)
-            try:
-                spare = lane.placement.positions - lane.prompt_rows(text)
-            except Error as exc:
-                raise ValueError("Invalid prompt") from exc
-            if spare < 1:
-                raise ValueError("No generation positions left after the prompt")
-            limit = settings.get("max_frames")
-            if limit is None:
-                limit = min(4096, spare)
-            settings["max_frames"] = _int("max_frames", limit, 1, min(4096, spare))
+            limit = settings.pop("max_frames", None)
+            complete = complete and limit is None and settings.get("trace_path") is None
 
             # Count only PCM accepted by the sink. The native callback
             # supplies mono signed 16-bit audio at 44100 Hz.
@@ -252,9 +277,17 @@ class Pool:
                             self._condition.notify_all()
                 return accepted
 
+            from ._audio import available_frames, render_file
+            if complete:
+                return render_file(lane, text, receive, settings, cancelled=cancelled,
+                                   use_first=voice == "default" and not references)
+            spare = available_frames(lane, text)
             if cancelled and cancelled():
-                raise ConnectionAbortedError("Client left before generation")
-            return lane.speak(text, receive, **settings)
+                return Finish.CANCELLED
+            if spare < 1:
+                raise ValueError("No generation positions left after the prompt")
+            cap = spare if limit is None else _int("max_frames", limit, 1, spare)
+            return lane.speak(text, receive, max_frames=cap, **settings)
 
     def close(self):
         """Stop admitting requests. Borrowers keep their lane until they return it."""

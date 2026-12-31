@@ -111,6 +111,8 @@ class Session:
         self._release = weakref.finalize(self, lib.fd3_close, handle)
         self._lib = lib
         self._handle = handle
+        if not hasattr(lib, "fd3_speak_and_reference"):
+            self._speak_as_reference = None
         self._lock = threading.Lock()
         self.placement = placement
         self.expert_format = None
@@ -300,6 +302,12 @@ class Session:
 
     def speak(self, text: str, sink: Callable[[bytes], bool | None], **settings) -> Finish:
         """Send PCM chunks to sink on this thread. Return False from sink to cancel."""
+        return self._speak(self._lib.fd3_speak, text, sink, settings)
+
+    def _speak_as_reference(self, text, sink, **settings):
+        return self._speak(self._lib.fd3_speak_and_reference, text, sink, settings)
+
+    def _speak(self, generate, text, sink, settings):
         if not callable(sink):
             raise TypeError("sink must be callable")
         data = _encode(text)
@@ -315,7 +323,7 @@ class Session:
                     errors.append(exc)
                     return 0
 
-            result = self._lib.fd3_speak(handle, data, c.byref(opt), receive, None)
+            result = generate(handle, data, c.byref(opt), receive, None)
             if errors:
                 raise errors[0]
             if result < 0:

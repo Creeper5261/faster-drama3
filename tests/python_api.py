@@ -59,6 +59,26 @@ class Binding(unittest.TestCase):
 
 @unittest.skipUnless(MODEL, "set FD3_TEST_MODEL with CUDA to exercise real audio")
 class Speech(unittest.TestCase):
+    def test_only_a_complete_take_becomes_the_reference(self):
+        def reject(_):
+            raise LookupError("sink stopped")
+
+        with tempfile.TemporaryDirectory() as tmp, Session(MODEL, library=LIBRARY) as session:
+            session.cuda(positions=512, vram_mib=4096, compact_tower=True)
+            first, second = Path(tmp) / "first.trace", Path(tmp) / "second.trace"
+            keep = session._speak_as_reference
+            self.assertEqual(keep("I saved you a seat.", len, max_frames=160,
+                                  trace_path=first), Finish.EOS)
+            self.assertEqual(keep(TEXT, len, max_frames=2), Finish.LIMIT)
+            self.assertEqual(keep(TEXT, lambda _: False, max_frames=8), Finish.CANCELLED)
+            with self.assertRaisesRegex(LookupError, "sink stopped"):
+                keep(TEXT, reject, max_frames=8)
+            session.speak(TEXT, len, max_frames=2, trace_path=second)
+            codes = [r.split()[2:12] for r in first.read_text().splitlines() if r.startswith("frame ")]
+            refs = [r.split()[2:] for r in second.read_text().splitlines() if r.startswith("ref ")]
+            self.assertTrue(codes)
+            self.assertEqual(refs, codes)
+
     def test_expert_profile(self):
         counts = ([1]*8 + [0]*248)*40
         with Session(MODEL, library=LIBRARY) as session:

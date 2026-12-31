@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from queue import Full, Queue
 from threading import Event, Thread
 
+from .session import Finish
+
 
 class _Packets:
     def __init__(self):
@@ -33,14 +35,21 @@ class _Packets:
 
 
 @contextmanager
-def stream(session, text, settings):
+def stream(session, text, settings, *, cancellable=False):
     packets = _Packets()
+    if cancellable:
+        # A queued Pool request has no PCM callback yet to observe stop.
+        cancelled = settings.get("cancelled")
+        settings["cancelled"] = lambda: packets.stop.is_set() or (cancelled is not None and cancelled())
 
     def generate():
         try:
             packets.finish = session.speak(text, packets.send, **settings)
         except BaseException as exc:
-            packets.error = exc
+            if cancellable and packets.stop.is_set() and isinstance(exc, ConnectionAbortedError):
+                packets.finish = Finish.CANCELLED
+            else:
+                packets.error = exc
         finally:
             packets.send(None)
 

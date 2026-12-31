@@ -81,7 +81,7 @@ class Engine:
                 raise ConnectionAbortedError
             sink(packet)
             self.pause.wait(2)
-        return Finish.LIMIT
+        return Finish.LIMIT if "max_frames" in settings else Finish.EOS
 
 
 @contextmanager
@@ -324,6 +324,9 @@ with Server(Engine()) as server:
                          dict(seed=0, temperature=0.5, top_k=8, top_p=0.8, max_frames=7))
 
     def test_voice_lifecycle_and_references(self):
+        status, _, body = self.call(body=dict(RAW, voice="alloy"))
+        self.assertEqual(status, 404)
+        self.assertIn("default", body["error"]["message"])
         path = VOICES + "/" + quote("角色.1")
         wav = self.call(body=dict(BASE, response_format="wav"))[2]
         rec = dict(audio=base64.b64encode(wav).decode(), transcript="One.")
