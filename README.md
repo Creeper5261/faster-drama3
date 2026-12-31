@@ -258,7 +258,7 @@ In a second PowerShell window in `bin`, save these two lines as UTF-8 in `script
 .\fd3.exe batch --port 8000 script.jsonl -o takes --resume
 ```
 
-Each line gets a numbered WAV and receipt. You can also use a UTF-8 text file with one line per take. Retry with the same service and unchanged completed lines. Use a new output folder after changing voices or restarting the server.
+Each line gets a numbered WAV and receipt. Plain UTF-8 text works too, one take per line. For `--resume`, keep the same server and leave completed lines, voices and settings (including seed and local `--positions`) unchanged. Otherwise, use a new output folder to preserve earlier takes.
 
 ## Connect an app
 
@@ -268,6 +268,8 @@ Each line gets a numbered WAV and receipt. You can also use a UTF-8 text file wi
 | SillyTavern | OpenAI-compatible speech endpoint | `http://127.0.0.1:8000/v1/audio/speech` |
 | Custom client | Model / voice | `drama-3` / `default` or a registered ID |
 
+Start with `default` as the voice in Open WebUI. In SillyTavern, enter `default` under **Available Voices** and assign it to your character. Names like `alloy` only work if you register them.
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
 Invoke-RestMethod http://127.0.0.1:8000/v1/audio/voices
@@ -276,6 +278,12 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 ```
 
 Use speed 1.0. The server listens on loopback without authentication. Keep it off the public internet. Inside a container, loopback points to the container itself.
+
+**Long lines (source build).** For HTTP WAV and MP3, `pool.save()` and `fd3 batch`, FD3 estimates how much speech fits after the prompt and any voice reference. It groups short sentences and retries only the piece that hits the limit. Without a supplied voice, it reuses the first piece's generated codes as a reference.
+
+Split turns keep their speaker tag. FD3 keeps cues like `[pause]` with the line and spans like `<whisper>stay here</whisper>` intact. For dialogue, give each speaker a reference and start its transcript with the matching `<|speaker:N|>` tag. Each file is limited to 4,096 frames (about 190 seconds). If a passage cannot fit, HTTP returns 422. Shorten it or increase `--positions`.
+
+Live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM). For longer lines on 0.1.0, raise `--positions` or split the script before sending it.
 
 ## Hardware and performance
 

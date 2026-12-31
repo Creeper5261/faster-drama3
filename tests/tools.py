@@ -34,7 +34,8 @@ class Source:
             self.revision += 1
         if text == "remove":
             raise KeyError("removed")
-        sink(b"\x01\x00" * 2048)
+        if text != "limit" or not settings.get("complete"):
+            sink(b"\x01\x00" * 2048)
         return Finish.LIMIT if text == "limit" else Finish.EOS
 
 
@@ -315,6 +316,8 @@ class Tools(unittest.TestCase):
         with redirect_stdout(StringIO()) as results:
             self.assertEqual(main(cmd), 1)
         self.assertEqual(json.loads(results.getvalue().splitlines()[-1])["summary"]["failed"], 2)
+        self.assertTrue(all(opts["complete"] for _, opts in self.engine.calls))
+        self.assertIn("HTTP 422", results.getvalue())
         self.assertFalse((out / "000002.wav").exists())
         last = out / "000003.wav"
         with wave.open(str(last)) as audio:
@@ -329,6 +332,25 @@ class Tools(unittest.TestCase):
         with redirect_stdout(StringIO()):
             self.assertEqual(main(cmd + ["--resume"]), 1)
         self.assertEqual(last.read_bytes(), b"external")
+
+    def test_resume_rejects_removed_takes_without_erasing_audio(self):
+        source = self.root / "script.txt"
+        source.write_text("first\nsecond\n", encoding="utf-8")
+        (self.root / "704812.wav").write_bytes(b"unrelated recording")
+        (self.root / "704812.json").write_text('{"recorded":true}', encoding="utf-8")
+        (self.root / "704813.wav").write_bytes(b"unrelated recording")
+        (self.root / "704813.json").mkdir()
+        cmd = ["batch", *self.target, str(source), "-o", str(self.root), "--resume"]
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(cmd), 0)
+            take = self.root / "000002.wav"
+            original = take.read_bytes()
+            for shorter in ("first\n", "first\n  \nthird\n"):
+                source.write_text(shorter, encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    main(cmd)
+                self.assertEqual(take.read_bytes(), original)
+            self.assertEqual(len(self.engine.calls), 2)
 
     def test_local_resume_skips_startup_only_after_complete_verification(self):
         from faster_drama3 import _tools
@@ -358,6 +380,10 @@ class Tools(unittest.TestCase):
                 with self.subTest(option=option), self.assertRaises(SystemExit):
                     main(cmd + [option, value])
             endpoint.assert_not_called()
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(cmd + ["--positions", "1024"]), 1)
+            endpoint.assert_called_once()
+            endpoint.reset_mock()
             library.write_bytes(b"other build")
             with redirect_stdout(StringIO()):
                 self.assertEqual(main(cmd), 1)

@@ -47,7 +47,7 @@ def receive(stream, start, deadline, sink=None):
     return dict(metrics, pcm_sha256=digest.hexdigest(), packets=packets)
 
 
-def speak(port, text, seed, voice, timeout, *, sink=None, options=None):
+def speak(port, text, seed, voice, timeout, *, sink=None, options=None, complete=False):
     params = dict(model="drama-3", voice=voice, input=text, seed=seed,
                   response_format="pcm", sample_rate=44100,
                   temperature=0.7, top_k=30, top_p=0.7,
@@ -58,7 +58,10 @@ def speak(port, text, seed, voice, timeout, *, sink=None, options=None):
     connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         start = perf_counter()
-        connection.request("POST", "/v1/audio/speech", body, {"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if complete:
+            headers["X-FD3-Complete"] = "1"
+        connection.request("POST", "/v1/audio/speech", body, headers)
         with connection.getresponse() as response:
             if response.status != 200:
                 try:

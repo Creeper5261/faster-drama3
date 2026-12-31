@@ -43,7 +43,7 @@ def _identity(args, state):
         return None
     else:
         build = state["instance_id"]
-    return [str(path), info.st_size, info.st_mtime_ns, args.device, args.compact_tower, build, files]
+    return [str(path), info.st_size, info.st_mtime_ns, args.device, args.compact_tower, args.positions, build, files]
 
 
 def _digest(path):
@@ -130,7 +130,7 @@ def _one(args, port, identity, version, index, raw):
                 wav.setparams((1, 2, 44100, 0, "NONE", ""))
                 try:
                     metrics = speak(port, item.pop("input"), item.pop("seed"), item.pop("voice"),
-                                    args.timeout, options=item, sink=wav.writeframesraw)
+                                    args.timeout, options=item, sink=wav.writeframesraw, complete=True)
                 finally:
                     # Removing a voice can itself cause the speech request to fail.
                     _unchanged(port, version)
@@ -158,10 +158,31 @@ def _lines(file):
             yield i, raw
 
 
+def _check_removed_lines(directory, file):
+    # A blank or deleted line never reaches _inspect, even on a fully cached run.
+    previous = {p.stem for p in directory.glob("*.json")
+                if len(p.stem) >= 6 and p.stem.isdecimal() and not p.is_symlink() and p.is_file()}
+    if not previous:
+        return
+    previous.difference_update(f"{index:06d}" for index, _ in _lines(file))
+    file.seek(0)
+    for stem in sorted(previous):
+        path = directory / f"{stem}.wav"
+        if path.is_file():
+            try:
+                receipt = parse_json(path.with_suffix(".json").read_bytes())
+            except Problem:
+                continue
+            if receipt.get("file") == path.name and "job" in receipt:
+                raise FileExistsError(f"{path.name} has no matching script line. Use a new output directory")
+
+
 def run(args):
     _tools.check(args)
     counts = dict(saved=0, reused=0, failed=0)
     with args.source.open("rb") as file:
+        if args.resume and file.seekable():
+            _check_removed_lines(args.output_dir, file)
         if matches := _completed_lines(args, file):
             counts["reused"] = len(matches)
             for index in matches:

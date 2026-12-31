@@ -1,13 +1,164 @@
-"""Per-utterance transport conversion. Only PCM is sent during inference."""
+"""Complete takes for file output and per-utterance transport conversion."""
 
 import io
+import re
 import wave
 
-from . import SAMPLE_RATE
+from . import Error, Finish, SAMPLE_RATE
+
+
+_MAX_FRAMES = 4096
+_FRAME_SAMPLES = 2048
+_ABBREVIATION = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z]\.[a-z])\.\s+", re.I)
+_CLOSERS = r"""[”’」』）)]*["']?\s*"""
+_SENTENCE = r"""(?:[。！？!?…]|(?<!\.)\.+(?=[\s"'”’]))[。！？!?.…]*""" + _CLOSERS + r"|\n+"
+_CLAUSE = r"""(?:[，；、：]|[,;:](?=[\s"'”’]))""" + _CLOSERS
+_SPEAKER = re.compile(r"<\|speaker:(?:[0-9]|1[0-5])\|>\s*")
+# Keep a cue with its next word, even across whitespace, quotes and ellipses.
+_CUE = r"\[[^\[\]]*\][^\w<\[]*"
+_DIRECTION = re.compile(_CUE + r"|<([a-zA-Z][\w-]*)>(.*?)</\1>", re.S)
 
 
 class CodecUnavailable(RuntimeError):
     """The optional server audio dependencies are missing or incomplete."""
+
+
+class EmptyAudio(RuntimeError):
+    """The decoder finished a piece without emitting any samples."""
+
+
+def available_frames(lane, text):
+    try:
+        return min(_MAX_FRAMES, lane.placement.positions - lane.prompt_rows(text))
+    except Error as exc:
+        # The native tokenizer reports its own capacity limit before returning a count.
+        if str(exc) == "prompt exceeds 8192 rows":
+            return 0
+        raise ValueError("Invalid prompt") from exc
+
+
+def _mask_direction(match):
+    if "<|speaker:" in match[0]:
+        return match[0]  # A turn change inside a protected span cannot be split safely.
+    # Preserve offsets and move a sentence boundary just outside its closing tag.
+    width = len(match[0])
+    if not match[1] or not re.search(r"\w", re.sub(_CUE, "", match[2])):
+        return "~" * width
+    if match[2].rstrip().endswith(("。", "！", "？", "…", ".", "!", "?")):
+        return "_" * (width - 1) + "。"
+    return "_" * width
+
+
+def _split(text, target):
+    text = text.strip()
+    visible = _DIRECTION.sub(_mask_direction, text)
+    # Split turns first. A further split inside a turn repeats its speaker.
+    if "<" in _SPEAKER.sub("", visible) or "[" in visible:
+        return []
+    cuts = [m.start() for m in _SPEAKER.finditer(visible) if m.start()]
+    if cuts:
+        turns = list(zip([0, *cuts], [*cuts, len(text)]))
+        if any(not re.search(r"\w", _SPEAKER.sub("", visible[a:b])) for a, b in turns):
+            return []  # Never use a standalone cue as the voice reference.
+        return [text[a:b].strip() for a, b in turns]
+    if "[audio tokens:" in text:
+        return []  # The duration hint belongs to this entire turn.
+    tag = _SPEAKER.match(visible)
+    start = tag.end() if tag else 0
+    parts = _split_body(text[start:], visible[start:], target)
+    return [text[:start] + part for part in parts]
+
+
+def _split_body(text, visible, target):
+    first = re.search(r"\w", visible)
+    if not first:
+        return []
+    protected = {m.end() for m in _ABBREVIATION.finditer(visible)}
+    # Keep closing quotes with the preceding sentence. Pack short turns together.
+    for boundary in (_SENTENCE, _CLAUSE):
+        start, parts = 0, []
+        for match in re.finditer(boundary + r"|\Z", visible):
+            if match.end() <= first.start() or match.end() in protected:
+                continue
+            part = text[start:match.end()]
+            # Keep a directed sentence separate so its delivery doesn't spill over.
+            if parts and (not re.search(r"\w", visible[start:match.end()])
+                          or ("<" not in part and "<" not in parts[-1] and len((parts[-1] + part).encode()) <= target)):
+                parts[-1] += part
+            else:
+                parts.append(part)
+            start = match.end()
+        if len(parts) > 1:
+            return [s.strip() for s in parts]
+    last = re.search(r"\w\W*$", visible)
+    gaps = [m for m in re.finditer(r"\s+", visible)
+            if first.start() < m.start() and m.end() <= last.start() and m.end() not in protected]
+    if not gaps:
+        # Unpunctuated Chinese has no spaces. Keep numbers and Latin words intact.
+        gaps = list(re.finditer(r"(?<=[\u3400-\u9fff])(?=[\u3400-\u9fff])", visible))
+    if not gaps:
+        return []
+    mid = gaps[len(gaps) // 2]
+    return [text[:mid.start()], text[mid.end():]]
+
+
+def render_file(lane, text, sink, settings, *, use_first, cancelled):
+    """Keep tentative PCM private until the entire file is ready."""
+    pcm = bytearray()
+    pending = [text]
+    wasted = 0
+    positions = lane.placement.positions
+    chunk = positions // 3
+
+    def collect(data):
+        if cancelled and cancelled():
+            return False
+        pcm.extend(data)
+
+    while pending:
+        part = pending.pop()
+        start = len(pcm)
+        remaining = _MAX_FRAMES - start // (_FRAME_SAMPLES * 2)
+        if remaining <= 0:
+            return Finish.LIMIT
+        frames = min(remaining, available_frames(lane, part))
+        # Aim for a short voice reference, but let an indivisible word finish.
+        first = use_first and not pcm
+        estimate = min(frames, chunk) if first and pending else frames
+        # Estimate ~15 UTF-8 bytes/s for plain speech. Actual pace varies, so
+        # keep the native frame limit and retry only the piece that hits it.
+        size = len(_SPEAKER.sub("", part).encode())
+        target = min((size + 1) // 2, chunk)
+        if cancelled and cancelled():
+            return Finish.CANCELLED
+        if size * SAMPLE_RATE > 15 * estimate * _FRAME_SAMPLES:
+            parts = _split(part, target)
+            if parts:
+                pending.extend(reversed(parts))
+                continue
+        if frames < 1:
+            return Finish.LIMIT
+        # Even a short line can be delivered slowly. Leave room after the reference.
+        if first and pending and frames > positions // 2 and _split(part, target):
+            frames = positions // 2
+        anchor = getattr(lane, "_speak_as_reference", None) if first and pending else None
+        finish = (anchor or lane.speak)(part, collect, max_frames=frames, **settings)
+        if finish == Finish.CANCELLED or (cancelled and cancelled()):
+            return Finish.CANCELLED
+        if finish == Finish.LIMIT:
+            wasted += frames
+            del pcm[start:]
+            # Stop retrying once we have discarded a full file's worth of frames.
+            parts = _split(part, target) if wasted <= _MAX_FRAMES else []
+            if not parts:
+                return Finish.LIMIT
+            pending.extend(reversed(parts))
+            continue
+        if start == len(pcm):
+            raise EmptyAudio("No audio produced for a sentence")
+        if first and pending and not anchor:  # Older runtimes only return PCM.
+            lane.set_references([(part, lane.encode_wav_bytes(_wav(pcm, SAMPLE_RATE)))])
+    return Finish.CANCELLED if sink(bytes(pcm)) is False else Finish.EOS
 
 
 def _resampler(rate):

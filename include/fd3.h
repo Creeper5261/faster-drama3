@@ -177,6 +177,10 @@ FD3_API int fd3_cuda_expert_profile(fd3_model*, const uint32_t* counts, uint32_t
    The caller owns options and context and must keep the handle alive. */
 FD3_API int fd3_speak(const fd3_model* model, const char* text,
                       const fd3_options* options, fd3_sink sink, void* context);
+/* Like fd3_speak, but replace the references with this text and its generated
+   codes on nonempty EOS. Limits, errors and cancellation leave them intact. */
+FD3_API int fd3_speak_and_reference(fd3_model* model, const char* text,
+                                    const fd3_options* options, fd3_sink sink, void* context);
 FD3_API void fd3_close(fd3_model* model);
 /* Thread-local, valid until the next API operation on this thread. */
 FD3_API const char* fd3_error(void);
