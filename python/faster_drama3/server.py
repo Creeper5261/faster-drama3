@@ -302,6 +302,17 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch()
         except Problem as exc:
             self._error(exc.status, str(exc), exc.code, exc.param)
+            # Route/origin checks can reject before the body arrives. On
+            # Windows closing with unread data can reset the reply. After
+            # replying, allow one bounded read of an in-flight small body.
+            if exc.status in (403, 404) and self.command != "GET":
+                length = self.headers.get("Content-Length", "")
+                if re.fullmatch(r"[0-9]{1,5}", length) and 0 < int(length) <= 65536:
+                    self.connection.settimeout(0.1)
+                    try:
+                        self.rfile.read1(int(length))
+                    except TimeoutError:
+                        pass
         except KeyError:
             self._error(404, "Voice not registered", "voice_not_found", "voice")
         except (Busy, Deadline) as exc:

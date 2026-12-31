@@ -326,6 +326,22 @@ with Server(Engine()) as server:
             self.assertEqual(self.call(body=RAW, Origin=origin)[0], 403)
         self.assertEqual(len(self.engine.calls), 2)
 
+    def test_preview_rejection_with_separate_header_and_body_writes(self):
+        for _ in range(12):
+            client = HTTPConnection("127.0.0.1", self.port, timeout=2)
+            try:
+                client.putrequest("POST", "/preview/residency")
+                client.putheader("Origin", "null")
+                client.putheader("Content-Type", "application/json")
+                client.putheader("Content-Length", "2")
+                client.endheaders()
+                client.send(b"{}")
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.loads(response.read())["error"]["code"], "forbidden")
+            finally:
+                client.close()
+
     def test_preview_idle_policy_and_restore(self):
         path = "/preview/residency"
         self.assertEqual(self.call(path=path, body={"resident": False})[0], 403)
