@@ -92,7 +92,8 @@ def serving(engine, **options):
         try:
             yield server.server_port
         finally:
-            engine.pause.set()
+            if isinstance(engine, Engine):
+                engine.pause.set()
             server.shutdown()
             worker.join()
 
@@ -258,6 +259,7 @@ with Server(Engine()) as server:
                 _run(vars(args))
                 pool.load_voices.assert_called_once_with("voices")
                 self.assertEqual(pool.suspend.call_count, int(seconds == "0"))
+                self.assertEqual(listener.call_args.kwargs["idle_control"], seconds is None)
 
     def test_cli(self):
         args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])
@@ -323,6 +325,34 @@ with Server(Engine()) as server:
                        f"http://127.0.0.1:{self.port + 1}", f"http://127.0.0.1:{self.port}/"):
             self.assertEqual(self.call(body=RAW, Origin=origin)[0], 403)
         self.assertEqual(len(self.engine.calls), 2)
+
+    def test_preview_idle_policy_and_restore(self):
+        path = "/preview/residency"
+        self.assertEqual(self.call(path=path, body={"resident": False})[0], 403)
+
+        def lanes():
+            return [SimpleNamespace(placement=Placement(128, 1, 0, False, 0, 0, 0, 0),
+                                    reusable=True, _reset_conditioning=lambda: None, close=lambda: None)]
+
+        pool = Pool(lanes(), 1)
+        self.addCleanup(pool.close)
+        pool._manage(None, lanes, None)
+        with serving(pool, idle_control=True) as port:
+            origin = f"http://127.0.0.1:{port}"
+            state = request(port, "GET", "/health", Origin=origin)[2]
+            self.assertTrue(state["idle_control"])
+            self.assertIsNone(state["residency"]["idle_s"])
+            self.assertEqual(request(port, path=path, body={"resident": False}, Origin="null")[0], 403)
+            for invalid in ({}, {"resident": 1}, {"resident": True, "other": 1}):
+                self.assertEqual(request(port, path=path, body=invalid, Origin=origin)[0], 400)
+            self.assertIsNone(pool.state()["residency"]["idle_s"])
+            with pool.reserve():
+                status, _, state = request(port, path=path, body={"resident": False}, Origin=origin)
+                self.assertEqual((status, state["idle_s"], state["phase"]), (200, 60, "resident"))
+            self.assertTrue(pool.suspend())
+            status, _, state = request(port, path=path, body={"resident": True}, Origin=origin)
+            self.assertEqual((status, state["idle_s"], state["phase"], state["restores"]),
+                             (200, None, "resident", 1))
 
     def test_transcription_is_opt_in_and_separate_from_speech(self):
         path = "/preview/transcribe"

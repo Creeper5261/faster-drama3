@@ -67,15 +67,28 @@ class Pool:
         self._owner = None
         self._last_use = monotonic()
         self._idle_s = None
+        self._idle_watcher = None
         self._releases = self._restores = 0
         self._release_ms = self._restore_ms = None
 
     def _manage(self, owner, factory, idle_s):
         # Called once before publishing the pool. The owner retains the
         # host model, tokenizer and reference cache across GPU generations.
-        self._owner, self._factory, self._idle_s = owner, factory, idle_s
-        if idle_s is not None and idle_s > 0:
-            Thread(target=self._watch_idle, daemon=True, name="fd3-idle").start()
+        self._owner, self._factory = owner, factory
+        self._set_idle_timeout(idle_s)
+
+    def _set_idle_timeout(self, delay):
+        """Reset the idle countdown without touching running or queued work."""
+        with self._condition:
+            if self._closed or self._factory is None:
+                raise ValueError("Expected a managed CUDA pool")
+            if delay and self._idle_watcher is None:
+                watcher = Thread(target=self._watch_idle, daemon=True, name="fd3-idle")
+                watcher.start()
+                self._idle_watcher = watcher
+            self._idle_s = delay
+            self._last_use = monotonic()
+            self._condition.notify_all()
 
     def state(self):
         with self._condition:
@@ -102,7 +115,7 @@ class Pool:
             with self._condition:
                 if self._closed:
                     return
-                if not self._can_suspend():
+                if not self._idle_s or not self._can_suspend():
                     self._condition.wait()
                     continue
                 remaining = self._idle_s - (monotonic() - self._last_use)
@@ -118,7 +131,9 @@ class Pool:
 
     def _suspend(self, cutoff):
         with self._condition:
-            if not self._can_suspend() or (cutoff is not None and self._last_use != cutoff):
+            if not self._can_suspend():
+                return False
+            if cutoff is not None and (not self._idle_s or self._last_use != cutoff):
                 return False
             self._phase = "releasing"
             self._retired = 0

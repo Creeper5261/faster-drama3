@@ -32,6 +32,7 @@ _PAGES = {
 }
 _VOICES = "/v1/audio/voices"
 _TRANSCRIBE = "/preview/transcribe"
+_RESIDENCY = "/preview/residency"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
 
 
@@ -46,6 +47,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         # Do not log voice IDs, arbitrary URLs, or request bodies.
+        if self.command == "GET" and self.path == "/health" and code == 200:
+            return
         self.log_message("%s %s", self.command, code)
 
     def _headers(self, status, mime, length, **headers):
@@ -198,6 +201,22 @@ class Handler(BaseHTTPRequestHandler):
         self._prepare_write()
         self._json(200, {"text": text})
 
+    def _residency(self):
+        if not self.server.idle_control:
+            raise Problem("Idle policy fixed at startup", status=403, code="forbidden")
+        body = self._body()
+        if set(body) != {"resident"} or type(body["resident"]) is not bool:
+            raise Problem("Expected a resident boolean", "resident")
+        pool = self.server.pool
+        pool._set_idle_timeout(None if body["resident"] else 60)
+        if body["resident"] and pool.state()["residency"]["phase"] in ("releasing", "suspended"):
+            # Reuse normal admission and the existing single-owner restore path.
+            self.deadline = self.start + 120
+            with pool.reserve(wait_s=self._remaining(), cancelled=self._cancelled):
+                pass
+        self._prepare_write()
+        self._json(200, pool.state()["residency"])
+
     def _voice(self):
         name = voice_name(unquote(self.path[len(_VOICES)+1:], errors="strict"))
         if self.command == "DELETE":
@@ -234,6 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             state = pool.state()
+            state["idle_control"] = self.server.idle_control
             if self.server.transcriber is not None:
                 state["asr"] = dict(loaded=getattr(self.server.transcriber, "recognizer", True) is not None,
                                     busy=self.server.asr_lock.locked())
@@ -261,8 +281,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
         # Browser access is limited to the preview's own origin and endpoints.
-        preview = (self.command == "GET" and (self.path in _PAGES or self.path == _VOICES)
-                   or self.command == "POST" and self.path in ("/v1/audio/speech", _TRANSCRIBE))
+        preview = (self.command == "GET" and (self.path in _PAGES or self.path in (_VOICES, "/health"))
+                   or self.command == "POST" and self.path in ("/v1/audio/speech", _TRANSCRIBE, _RESIDENCY))
         if origins and (not preview or origins != ["http://" + hosts[0].lower()]):
             raise Problem("Local clients only", status=403, code="forbidden")
         if self.command == "GET":
@@ -271,6 +291,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._speak()
         if self.command == "POST" and self.path == _TRANSCRIBE:
             return self._transcribe()
+        if self.command == "POST" and self.path == _RESIDENCY:
+            return self._residency()
         if self.command in ("PUT", "DELETE") and self.path.startswith(_VOICES + "/"):
             return self._voice()
         raise Problem("Unexpected path", status=404, code="not_found")
@@ -334,7 +356,8 @@ class Server(ThreadingHTTPServer):
 
     daemon_threads = False
 
-    def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000, transcriber=None):
+    def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000,
+                 transcriber=None, idle_control=False):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
         self.max_queue_wait_ms = _int("max_queue_wait_ms", max_queue_wait_ms, 0, 60000)
@@ -346,6 +369,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
         self.pool = pool
+        self.idle_control = idle_control
         self.transcriber = transcriber
         self.asr_lock = Lock()
         self.instance_id = uuid4().hex
@@ -470,6 +494,7 @@ def _run(args):
         raise ValueError("Expected port 0 to 65535")
     voices = args.pop("voices_dir")
     release_warmup = args.get("idle_s") == 0
+    idle_control = args["device"] == "cuda" and args.get("idle_s") is None
     owner = None
     if args.pop("exit_on_stdin_eof"):
         if sys.stdin is None:
@@ -492,7 +517,7 @@ def _run(args):
         # A successful TCP connection must not sit in the backlog while
         # the potentially lengthy reference encoding pass is in progress.
         with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
-                    transcriber=transcriber) as server:
+                    transcriber=transcriber, idle_control=idle_control) as server:
             if owner is not None:
                 server.watch_stdin(owner)
             print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)

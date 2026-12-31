@@ -18,7 +18,15 @@
       </svg>
       faster-drama3
     </h1>
-    <button type="button" class="quiet" id="language">中文</button>
+    <div class="engine">
+      <span id="engine-status" role="status"></span>
+      <select id="residency" hidden>
+        <option value="resident" data-label="resident">Keep in VRAM</option>
+        <option value="idle" data-label="idle">Release after 60 s idle</option>
+      </select>
+      <span id="fixed-policy" hidden></span>
+      <button type="button" class="quiet" id="language">中文</button>
+    </div>
   </header>
   <main>
     <section class="panel">
@@ -61,6 +69,7 @@
         </fieldset>
         <div class="actions">
           <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
+          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
           <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
           <p class="status" role="status" id="speak-status"></p>
           <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
