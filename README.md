@@ -90,6 +90,8 @@ Close the Python session before starting the service. Check `http://127.0.0.1:80
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
+
 ### Serving several callers
 
 For two simultaneous requests on a laptop, start one server and point both clients at it. Use one session if the first sound matters more than combined throughput.

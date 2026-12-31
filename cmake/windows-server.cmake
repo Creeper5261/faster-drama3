@@ -29,4 +29,5 @@ set(runtime "${CMAKE_INSTALL_BINDIR}/runtime")
 install(DIRECTORY "${python_root}/" DESTINATION "${runtime}" FILES_MATCHING
     PATTERN "*.dll" PATTERN "*.pyd" PATTERN "python314.zip" PATTERN "python314._pth" PATTERN "LICENSE.txt")
 install(DIRECTORY python/faster_drama3 DESTINATION "${runtime}" FILES_MATCHING
-    PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
+    PATTERN "*.py" PATTERN "index.html" PATTERN "preview.css" PATTERN "*.js"
+    PATTERN "LICENSE-speech.txt" PATTERN "__pycache__" EXCLUDE)

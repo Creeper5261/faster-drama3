@@ -2,6 +2,7 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 import json
 import os
 import re
@@ -22,6 +23,13 @@ from .pool import Busy, cpu_pool, cuda_pool
 from .session import _int
 
 
+_PAGES = {
+    "/": ("index.html", "text/html"),
+    "/preview.css": ("preview.css", "text/css"),
+    **{f"/{name}.js": (f"{name}.js", "text/javascript")
+       for name in ("preview", "pcm", "player", "wav", "waveform")},
+    "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
+}
 _VOICES = "/v1/audio/voices"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
 
@@ -176,6 +184,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get(self):
         pool = self.server.pool
+        if self.path in _PAGES:
+            name, mime = _PAGES[self.path]
+            try:
+                data = files(__package__).joinpath("web").joinpath(name).read_bytes()
+            except OSError:
+                raise Problem("Missing preview asset", status=404, code="not_found") from None
+            self._headers(200, mime + "; charset=utf-8", len(data), **{
+                "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                           "connect-src 'self'; media-src blob:; frame-ancestors 'none'; "
+                                           "base-uri 'none'; form-action 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Referrer-Policy": "no-referrer",
+            })
+            self.wfile.write(data)
+            return
         if self.path == "/health":
             state = pool.state()
             ready = not state["closed"] and state["retired"] < pool.capacity
@@ -197,8 +221,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self):
         hosts = self.headers.get_all("Host", [])
-        if (len(hosts) != 1 or hosts[0].lower() not in self.server.hosts
-                or "Origin" in self.headers):
+        origins = self.headers.get_all("Origin", [])
+        if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
+            raise Problem("Local clients only", status=403, code="forbidden")
+        # Browser access is limited to the preview's own origin and endpoints.
+        preview = (self.command == "GET" and (self.path in _PAGES or self.path == _VOICES)
+                   or self.command == "POST" and self.path == "/v1/audio/speech")
+        if origins and (not preview or origins != ["http://" + hosts[0].lower()]):
             raise Problem("Local clients only", status=403, code="forbidden")
         if self.command == "GET":
             return self._get()
@@ -418,6 +447,7 @@ def _run(args):
             if owner is not None:
                 server.watch_stdin(owner)
             print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)
+            print(f"Preview: http://127.0.0.1:{server.server_port}/", file=sys.stderr, flush=True)
             server.serve_forever()
 
 

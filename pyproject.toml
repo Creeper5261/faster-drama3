@@ -26,3 +26,6 @@ server = ["numpy>=1.23", "soundfile>=0.13.1", "soxr>=1.0"]
 [tool.setuptools]
 package-dir = {"" = "python"}
 packages = ["faster_drama3"]
+
+[tool.setuptools.package-data]
+faster_drama3 = ["web/index.html", "web/preview.css", "web/*.js", "web/LICENSE-speech.txt"]

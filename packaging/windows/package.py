@@ -44,6 +44,9 @@ def package(native, notices, output, static_mingw=False):
             archive.write(ROOT / "cmake" / name, "bin/" + name)
         for source in sorted((ROOT / "python/faster_drama3").glob("*.py")):
             archive.write(source, "bin/runtime/faster_drama3/" + source.name)
+        for name in ("index.html", "preview.css", "preview.js", "pcm.js", "player.js",
+                     "waveform.js", "wav.js", "LICENSE-speech.txt"):
+            archive.write(ROOT / "python/faster_drama3/web" / name, "bin/runtime/faster_drama3/web/" + name)
         archive.writestr("runtime.lock.json", lock)
         for name in ("Setup.cmd", "setup.ps1"):
             archive.write(HERE / name, name)

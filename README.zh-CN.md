@@ -90,6 +90,8 @@ fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+打开[本地试听页](http://127.0.0.1:8000/)，输入文字就能边生成边听，也可以下载 WAV。支持切换已注册音色，或临时使用一段 WAV 和对应的转写。
+
 ### 多个应用共用服务
 
 笔记本上同时生成两条语音，只需启动一个服务，让两个客户端连接同一地址。更看重首包延迟时，建议用单路。

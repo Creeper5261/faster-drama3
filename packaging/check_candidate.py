@@ -26,7 +26,8 @@ def inspect(file, bindings):
                     f"Unexpected artifact {name}")
         prefix = "bin/runtime/" if file.suffix == ".zip" else ""
         sources = {name.removeprefix(prefix): package.read(name) for name in names
-                   if name.startswith(prefix + "faster_drama3/") and name.endswith(".py")}
+                   if name.startswith(prefix + "faster_drama3/web/")
+                   or (name.startswith(prefix + "faster_drama3/") and name.endswith(".py"))}
         require(sources == bindings, f"Bindings drift in {file.name}")
         require(package.testzip() is None, f"Corrupt archive {file.name}")
         if prefix:
@@ -53,6 +54,8 @@ def check(folder):
     root = Path(__file__).resolve().parents[1]
     bindings = {"faster_drama3/" + p.name: p.read_bytes()
                 for p in (root / "python/faster_drama3").glob("*.py")}
+    bindings.update({"faster_drama3/web/" + p.name: p.read_bytes()
+                     for p in (root / "python/faster_drama3/web").iterdir() if p.is_file()})
     win, = folder.glob("*win_amd64.whl")
     linux, = folder.glob("*manylinux*x86_64.whl")
     release, = folder.glob("*win-x64.zip")

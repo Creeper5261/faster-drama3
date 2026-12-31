@@ -295,6 +295,35 @@ with Server(Engine()) as server:
         self.assertEqual(self.call("GET", "/unknown")[0], 404)
         self.assertFalse(self.engine.calls)
 
+    def test_preview_assets(self):
+        for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
+                           ("/LICENSE-speech.txt", "text/plain"),
+                           *((f"/{name}.js", "text/javascript")
+                             for name in ("preview", "pcm", "player", "waveform", "wav"))):
+            status, headers, data = self.call("GET", path)
+            self.assertEqual((status, headers.get_content_type()), (200, mime))
+            self.assertTrue(data)
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+            self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+        for path in ("/server.py", "/../server.py", "/%2e%2e/server.py", "/preview.js/.."):
+            self.assertEqual(self.call("GET", path)[0], 404)
+        self.assertFalse(self.engine.calls)
+
+    def test_preview_origin(self):
+        for host in ("localhost", "127.0.0.1"):
+            authority = f"{host}:{self.port}"
+            local = {"Host": authority, "Origin": "http://" + authority}
+            self.assertEqual(self.call("GET", "/preview.js", **local)[0], 200)
+            self.assertEqual(self.call("GET", VOICES, **local)[0], 200)
+            self.assertEqual(self.call(body=RAW, **local)[2], PCM)
+            self.assertEqual(self.call("PUT", VOICES + "/name", body={}, **local)[0], 403)
+            self.assertEqual(self.call("DELETE", VOICES + "/name", **local)[0], 403)
+        for origin in ("null", "https://example.com", f"http://localhost:{self.port}",
+                       f"http://127.0.0.1:{self.port + 1}", f"http://127.0.0.1:{self.port}/"):
+            self.assertEqual(self.call(body=RAW, Origin=origin)[0], 403)
+        self.assertEqual(len(self.engine.calls), 2)
+
     def test_legacy_pcm_and_finish(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:
             body = json.dumps(dict(input="Hello", seed=5, max_frames=2, wait_ms=100)).encode()
