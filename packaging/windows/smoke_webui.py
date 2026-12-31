@@ -85,8 +85,12 @@ sys.addaudithook(deny)
     return dest
 
 
-def smoke(root, audit):
-    if not (root / "models/drama3-Q4_K.gguf").is_file():
+def smoke(root, audit, direct=False):
+    model = root / "models/drama3-Q4_K.gguf"
+    if direct:
+        if audit or model.exists() or not (root / "app/download.json").is_file():
+            raise ValueError("Direct download needs a download edition with no installed Q4")
+    elif not model.is_file():
         raise ValueError("Provide a fully populated directory. This test never downloads weights.")
     system = Path(os.environ["SystemRoot"])
     command = [system / "System32/cmd.exe", "/d", "/c", "启动配音.cmd"]
@@ -99,6 +103,9 @@ def smoke(root, audit):
         env = dict(SystemRoot=str(system), WINDIR=str(system), USERPROFILE=tmp, TEMP=tmp, TMP=tmp,
                    APPDATA=tmp, LOCALAPPDATA=tmp, PATH=f"{system}/System32;{system}",
                    HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
+        if direct:
+            # Override environment and Windows proxy discovery in this process tree only.
+            env.update(HTTP_PROXY="", HTTPS_PROXY="", NO_PROXY="*")
         options = dict(cwd=root, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         log = home / "run.log"
         address = root / "app/data/port"
@@ -108,10 +115,15 @@ def smoke(root, audit):
                 command + ["--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=output,
                 stderr=subprocess.STDOUT, **options) as child:
             try:
+                # Keep the regular startup timeout separate from a progressing download.
                 deadline = time.monotonic() + 120
+                previous = 0
                 while child.poll() is None and time.monotonic() < deadline:
                     if address.is_file() and address.stat().st_size:
                         break
+                    if direct and log.stat().st_size > previous:
+                        previous = log.stat().st_size  # flushed progress while receiving weights
+                        deadline = time.monotonic() + 300
                     time.sleep(0.2)
                 else:
                     raise RuntimeError("Server failed to start")
@@ -134,11 +146,16 @@ def smoke(root, audit):
             if audit:
                 assert data.count(b"OFFLINE AUDIT") == 2 and b"fd3-server.exe" in data
                 assert f"BROWSER http://127.0.0.1:{port}/".encode() in data
+            if direct:
+                assert model.is_file() and b"Downloaded" in data
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--audit", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--audit", action="store_true")
+    modes.add_argument("--download-direct", action="store_true",
+                       help="Fetch Q4 without application proxies, then run the full smoke check")
     args = parser.parse_args()
-    smoke(args.directory.resolve(), args.audit)
+    smoke(args.directory.resolve(), args.audit, args.download_direct)

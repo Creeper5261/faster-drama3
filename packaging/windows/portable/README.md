@@ -5,9 +5,11 @@
 | 版本 | 首次启动 | 以后启动 |
 | --- | --- | --- |
 | 离线完整版 | 直接使用包内的 Drama 3 Q4_K 和 SenseVoiceSmall | 无需联网 |
-| 分离版 | 内置 SenseVoiceSmall，缺少 Q4_K 时从指定仓库下载 | 复用本地模型 |
+| 分离版 | 内置 SenseVoiceSmall，缺少 Q4_K 时自动下载 | 复用本地模型 |
 
 已有对应版本的 GGUF 时，放在 `models/drama3-Q4_K.gguf`。分离版下载中断后，再次双击即可续传。下载器在 SHA-256 校验通过后才会写入正式文件名。请使用支持硬链接的本地 NTFS 目录下载。升级时将程序解压到新目录，复用原有权重即可。
+
+双源下载包默认使用魔搭。首次下载时，启动器同时从魔搭和 Hugging Face 匿名试读同一段权重，Hugging Face 更快时会优先使用它。下载中断会尝试从另一站点接着下载。已有模型和离线版均跳过测速，无需登录或配置令牌。
 
 两个版本都需要 Windows x64、受支持的 NVIDIA 显卡和兼容 CUDA 13 的驱动。仅包含通用基座，无角色录音或适配器。使用服务器原有的本地试听页和推理路径。默认 4 GiB 显存预算，单会话常驻，转写按需在 CPU 加载。
 
@@ -24,7 +26,7 @@ python packaging/windows/build_webui.py @inputs --q4 ../weights/drama3-Q4_K.gguf
 python packaging/windows/build_webui.py @inputs --output ../download.zip
 ```
 
-The download build uses the project's pinned Hugging Face artifact by default. For a published ModelScope copy, supply `--modelscope OWNER/REPO --revision COMMIT` in the download build. Verify the repository serves the identical GGUF and notices and supports anonymous byte ranges before distributing it. The download URL changes, the pinned checksums stay the same. No account or SDK is required to run either edition.
+For a dual-source build, supply `--modelscope OWNER/REPO --revision COMMIT` for the published ModelScope copy. The launcher races anonymous reads of the first MiB, validates the range and sample SHA-256, and favors ModelScope on a close finish (150 ms) or an inconclusive probe (6 s). A transport failure can switch sources once. Both sources share a partial file and the same pinned full-file digest. A local write error or failed final integrity check stops the download. Builds with only the original Hugging Face configuration still work.
 
 ## Acceptance
 
@@ -36,7 +38,7 @@ python -B packaging/windows/smoke_webui.py ../extracted
 python -B packaging/windows/smoke_webui.py ../extracted --audit
 ```
 
-These checks use real warmup, WAV, ASR, reference-conditioned synthesis, PCM and repeated default voice requests. The smoke test never fetches weights. Test any newly deployed download source separately, including cancellation and resumption.
+These checks use real warmup, WAV, ASR, reference-conditioned synthesis, PCM and repeated default voice requests. By default the test never fetches weights. To test first-run acquisition, extract a separate download edition and run `python -B packaging/windows/smoke_webui.py ../download-test --download-direct`. This opts into a real download or resume and clears application proxies for the test processes. Check the host routing separately if a system VPN is in use.
 
 The launcher owns one local server. A second launch reopens the same address. Ctrl+C closes the owner pipe to let the server shut down. If the child is still stuck after 15 seconds, the launcher terminates only that child. On Windows this also bounds a possible wait during native library teardown.
 
