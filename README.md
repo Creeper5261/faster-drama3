@@ -92,6 +92,10 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
 
+For a recording without a transcript, install `faster-drama3[server,asr]` and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
+
+The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. The first start with `--asr` downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
+
 ### Serving several callers
 
 For two simultaneous requests on a laptop, start one server and point both clients at it. Use one session if the first sound matters more than combined throughput.

@@ -347,7 +347,10 @@ h1 svg { color: var(--accent); }
 .line, .masthead, .result-actions { justify-content: space-between; }
 .result-actions { align-items: center; }
 .actions .hint { margin-left: auto; }
-.line label { font-size: 1.1rem; font-weight: 650; }
+label[for="speak-text"] { font-size: 1.1rem; font-weight: 650; }
+#transcript-label { font-size: 0.85rem; font-weight: 600; }
+#wav { min-width: 0; }
+#transcribe { white-space: nowrap; }
 #seed { min-width: 0; font-variant-numeric: tabular-nums; }
 #voice { text-overflow: ellipsis; }
 #reference {

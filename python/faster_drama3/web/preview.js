@@ -8,6 +8,9 @@ const $ = (id) => document.getElementById(id);
 const form = $('speak-form');
 const text = $('speak-text');
 const voice = $('voice');
+const wav = $('wav');
+const transcript = $('transcript');
+const status = $('speak-status');
 const player = new Player();
 const waveform = new Waveform($('speech-wave'), $('speech-seek'), (seconds) => {
   player.seek(seconds);
@@ -15,10 +18,11 @@ const waveform = new Waveform($('speech-wave'), $('speech-seek'), (seconds) => {
 });
 const rate = 44100;
 let controller, frame, result;
+let asr = false;
 
 const labels = {
   text: '试听文本', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
-  seed: '随机种子', random: '随机', wav: '参考录音 · WAV，最大 16 MiB', transcript: '录音里的原话',
+  seed: '随机种子', random: '随机', wav: '参考录音 · 建议 3–5 秒人声，WAV 最大 16 MiB', transcribe: '本地转写',
   generate: '生成并播放', stop: '停止', save: '下载 WAV',
 };
 const examples = [
@@ -43,6 +47,10 @@ function translate() {
     el.textContent = t(english.get(el), labels[el.dataset.label]);
   }
   if (examples[example].includes(text.value)) text.value = examples[example][Number(zh)];
+  $('transcript-label').textContent = asr ? t('Transcript (optional)', '录音原文（选填）')
+    : t('Transcript (required)', '录音原文（必填）');
+  transcript.placeholder = asr ? t('Leave blank to transcribe locally.', '留空时自动在本机转写。')
+    : t('Enter the words spoken in the recording.', '请填写录音里的原话。');
   $('speech-seek').ariaLabel = t('Position in the speech', '播放位置');
   paint();
   if (result) showStats();
@@ -93,33 +101,55 @@ function showError(error) {
   $('speak-error').hidden = false;
 }
 
-async function speak(event) {
-  event.preventDefault();
+async function transcribe(audio, signal) {
+  status.textContent = t('Transcribing locally…', '正在本机转写…');
+  const response = await fetch('/preview/transcribe', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({audio}), signal,
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    if (data.error.code === 'busy') throw new Error(t('Transcriber busy. Try again.', '转写正在使用中，请稍后重试。'));
+    if (data.error.code === 'no_speech') throw new Error(t('No speech detected. Check the recording.',
+      '没有识别到人声，请检查录音。'));
+    throw new Error(t('Could not transcribe. Enter the words or try a speech WAV up to 30 seconds.',
+      '转写失败。请手动填写原文，或换一段 30 秒内的清晰人声 WAV。'));
+  }
+  if (!signal.aborted) transcript.value = data.text;
+}
+
+async function preview(transcribeOnly) {
   if (controller) return;
   const body = {
     input: text.value, model: 'drama-3', voice: voice.value || 'default',
     seed: $('seed').valueAsNumber, response_format: 'pcm', sample_rate: rate,
   };
-  if (!body.input.trim()) return showError(new Error(t('Enter some text.', '请输入要朗读的文字。')));
+  if (!transcribeOnly && !body.input.trim()) {
+    return showError(new Error(t('Enter some text.', '请输入要朗读的文字。')));
+  }
   controller = new AbortController();
   const {signal} = controller;
-  const file = $('wav').files[0];
-  const transcript = $('transcript').value;
-  const custom = !voice.value;
-  const status = $('speak-status');
-  result = null;
-  $('speak-start').hidden = true;
+  $('speak-start').hidden = $('speak-error').hidden = true;
   $('speak-stop').hidden = false;
-  $('speak-error').hidden = $('speech-result').hidden = true;
-  $('speech-meta').textContent = '';
+  voice.disabled = $('reference').disabled = true;
   status.textContent = t('Preparing…', '准备中…');
   try {
-    // Unlock Web Audio inside the user gesture, before awaiting a file or HTTP.
-    await player.begin(rate);
-    paint();
-    if (custom) {
-      if (!transcript.trim()) throw new Error(t('Enter the transcript.', '请填写录音里的原话。'));
-      body.references = [{transcript, audio: await readWav(file)}];
+    if (!transcribeOnly) {
+      result = null;
+      $('speech-result').hidden = true;
+      $('speech-meta').textContent = '';
+      // Unlock Web Audio inside the user gesture, before awaiting a file or HTTP.
+      await player.begin(rate);
+      paint();
+    }
+    if (!voice.value) {
+      const audio = await readWav(wav.files[0]);
+      if (asr && (transcribeOnly || !transcript.value.trim())) {
+        await transcribe(audio, signal);
+        if (transcribeOnly || signal.aborted) return;
+        status.textContent = t('Preparing…', '准备中…');
+      }
+      if (!transcript.value.trim()) throw new Error(t('Enter the transcript.', '请填写录音里的原话。'));
+      body.references = [{transcript: transcript.value, audio}];
     }
     const start = performance.now();
     const response = await fetch('/v1/audio/speech', {
@@ -157,11 +187,13 @@ async function speak(event) {
         '连接中断，请检查 fd3-server 是否在运行。')) : error);
     }
   } finally {
-    if (!result) {
+    if (!transcribeOnly && !result) {
       player.pause();
       $('speech-result').hidden = true;
     }
     controller = null;
+    voice.disabled = false;
+    selectVoice();
     status.textContent = '';
     $('speak-start').hidden = false;
     $('speak-stop').hidden = true;
@@ -172,7 +204,18 @@ function selectVoice() {
   $('reference').disabled = $('reference').hidden = !!voice.value;
 }
 
-form.addEventListener('submit', speak);
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  preview(false);
+});
+$('transcribe').onclick = () => preview(true);
+let hadRecording = false;
+wav.onchange = () => {
+  if (hadRecording) transcript.value = '';
+  hadRecording = !!wav.files.length;
+  $('transcribe').disabled = !hadRecording;
+  $('speak-error').hidden = true;
+};
 text.addEventListener('keydown', (event) => {
   if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
@@ -197,6 +240,10 @@ text.value = examples[example][Number(zh)];
 translate();
 selectVoice();
 $('speak-start').disabled = false;
-fetch('/v1/audio/voices').then(response => response.json()).then(({voices}) => {
+fetch('/v1/audio/voices').then(async (response) => {
+  const {voices} = await response.json();
+  asr = response.headers.has('X-FD3-ASR');
+  $('transcribe').hidden = transcript.required = !asr;
+  translate();
   for (const {id} of voices) if (id !== 'default') voice.add(new Option(id, id));
 }).catch(() => showError(new Error(t('Could not list voices. Reload to retry.', '无法获取音色列表，请刷新重试。'))));

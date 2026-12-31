@@ -48,11 +48,14 @@
         </div>
         <fieldset id="reference" disabled hidden>
           <div class="field">
-            <label for="wav" data-label="wav">Reference recording · WAV up to 16 MiB</label>
+            <label for="wav" data-label="wav">Reference WAV · Try 3–5 s of speech (max 16 MiB)</label>
             <input id="wav" type="file" accept=".wav,audio/wav" required>
           </div>
           <div class="field">
-            <label for="transcript" data-label="transcript">Exact words in the recording</label>
+            <div class="line">
+              <label for="transcript" id="transcript-label">Transcript (required)</label>
+              <button type="button" class="quiet" id="transcribe" data-label="transcribe" hidden disabled>Transcribe locally</button>
+            </div>
             <textarea id="transcript" rows="2" dir="auto" required></textarea>
           </div>
         </fieldset>

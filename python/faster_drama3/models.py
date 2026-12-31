@@ -31,10 +31,11 @@ class _Artifact(NamedTuple):
     size: int
     digest: str
     terms: dict[str, str]
+    card: str = CARD
 
     @property
     def url(self):
-        return f"{CARD}/resolve/{self.revision}/{self.file}"
+        return f"{self.card}/resolve/{self.revision}/{self.file}"
 
     def matches(self, path):
         if not path.is_file() or path.stat().st_size != self.size:
@@ -89,8 +90,8 @@ def _hub_token():
     return get_token()
 
 
-def _open(url, **headers):
-    token = _hub_token() if url.startswith("https://huggingface.co/") else None
+def _open(url, *, anonymous=False, **headers):
+    token = _hub_token() if not anonymous and url.startswith("https://huggingface.co/") else None
     opener = build_opener(_HTTPS)
     while True:
         request = Request(url, headers={"Accept-Encoding": "identity", **headers})
@@ -104,7 +105,8 @@ def _open(url, **headers):
             if exc.code not in (401, 403):
                 raise
             if not token or not url.startswith(f"{CARD}/resolve/"):
-                raise ValueError(f"HTTP {exc.code} downloading the model. Check {CARD} and your network.") from None
+                card = url.partition("/resolve/")[0]
+                raise ValueError(f"HTTP {exc.code} downloading the model. Check {card} and your network.") from None
             # A stale local login must not block the public download. Retry once anonymously.
             token = None
 
@@ -120,7 +122,8 @@ def _terms(path, artifact):
         if target.is_symlink():
             raise ValueError("Refusing linked license file")
         if not target.exists():
-            with _open(f"{CARD}/resolve/{artifact.revision}/{name}") as response:
+            with _open(f"{artifact.card}/resolve/{artifact.revision}/{name}",
+                       anonymous=artifact.card != CARD) as response:
                 data = response.read(65537)
             if len(data) > 65536 or sha256(data).hexdigest() != digest:
                 raise ValueError(f"Invalid {name} from model repository")
@@ -145,7 +148,7 @@ def _download(file, artifact, directory):
         raise OSError(f"Need {remaining:,} more bytes for the model, only {free:,} available. "
                       "Choose another destination or reuse a compatible GGUF")
     try:
-        with _open(artifact.url, Range=f"bytes={start}-") as response:
+        with _open(artifact.url, anonymous=artifact.card != CARD, Range=f"bytes={start}-") as response:
             if response.status == 206:
                 if response.headers.get("Content-Range") != f"bytes {start}-{size-1}/{size}":
                     raise ValueError("Unexpected byte range. Partial download retained")
@@ -183,7 +186,10 @@ def _lock(file):
 
 def fetch(path, *, mirror=False, experts="q4_k"):
     """Only publish a complete, digest-verified file. Never replace user weights."""
-    artifact = ARTIFACTS[experts]
+    return _fetch(path, ARTIFACTS[experts], mirror=mirror)
+
+
+def _fetch(path, artifact, *, mirror=False):
     path = Path(path)
     if path.is_symlink():
         raise ValueError("Use a regular destination path")
@@ -194,7 +200,8 @@ def fetch(path, *, mirror=False, experts="q4_k"):
     path.parent.mkdir(parents=True, exist_ok=True)
     if mirror:
         raise ValueError("Use the official Hub endpoint for the licensed base model")
-    _terms(path, artifact)
+    if artifact.terms:
+        _terms(path, artifact)
     partial = path.with_name(path.name + "." + artifact.digest[:12] + ".part")
     if partial.is_symlink() or (partial.exists() and not partial.is_file()):
         raise ValueError("Invalid partial download path")

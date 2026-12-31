@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from . import Finish
 from ._audio import Audio, CodecUnavailable
-from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, legacy_speech,
+from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, decode_wav, legacy_speech,
                         parse_json, registration, speech, voice_name)
 from .pool import Busy, cpu_pool, cuda_pool
 from .session import _int
@@ -31,6 +31,7 @@ _PAGES = {
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"
+_TRANSCRIBE = "/preview/transcribe"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
 
 
@@ -166,6 +167,28 @@ class Handler(BaseHTTPRequestHandler):
             self._prepare_write()
             self.wfile.write(file)
 
+    def _transcribe(self):
+        if self.server.transcriber is None:
+            raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
+        body = self._body()
+        if set(body) != {"audio"}:
+            raise Problem("Expected a reference WAV", "audio")
+        wav = decode_wav(body["audio"])
+        if not self.server.asr_lock.acquire(blocking=False):
+            raise Busy("Another recording is being transcribed")
+        try:
+            text = self.server.transcriber(wav)
+        except ValueError as exc:
+            raise Problem("Use a short speech WAV (up to 30 seconds)", "audio") from exc
+        except RuntimeError as exc:
+            raise Problem("Transcription failed", status=500, code="asr_failed") from exc
+        finally:
+            self.server.asr_lock.release()
+        if not text:
+            raise Problem("No speech recognized", "audio", code="no_speech")
+        self._prepare_write()
+        self._json(200, {"text": text})
+
     def _voice(self):
         name = voice_name(unquote(self.path[len(_VOICES)+1:], errors="strict"))
         if self.command == "DELETE":
@@ -216,7 +239,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"models": [dict(id=MODEL, name=MODEL)]})
         if self.path == _VOICES:
             names = ["default", *pool.voices()]
-            return self._json(200, {"voices": [dict(id=v, name=v) for v in names]})
+            headers = {"X-FD3-ASR": "SenseVoiceSmall"} if self.server.transcriber is not None else {}
+            return self._json(200, {"voices": [dict(id=v, name=v) for v in names]}, **headers)
         raise Problem("Unexpected path", status=404, code="not_found")
 
     def _dispatch(self):
@@ -226,13 +250,15 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Local clients only", status=403, code="forbidden")
         # Browser access is limited to the preview's own origin and endpoints.
         preview = (self.command == "GET" and (self.path in _PAGES or self.path == _VOICES)
-                   or self.command == "POST" and self.path == "/v1/audio/speech")
+                   or self.command == "POST" and self.path in ("/v1/audio/speech", _TRANSCRIBE))
         if origins and (not preview or origins != ["http://" + hosts[0].lower()]):
             raise Problem("Local clients only", status=403, code="forbidden")
         if self.command == "GET":
             return self._get()
         if self.command == "POST" and self.path == "/v1/audio/speech":
             return self._speak()
+        if self.command == "POST" and self.path == _TRANSCRIBE:
+            return self._transcribe()
         if self.command in ("PUT", "DELETE") and self.path.startswith(_VOICES + "/"):
             return self._voice()
         raise Problem("Unexpected path", status=404, code="not_found")
@@ -296,7 +322,7 @@ class Server(ThreadingHTTPServer):
 
     daemon_threads = False
 
-    def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000):
+    def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000, transcriber=None):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
         self.max_queue_wait_ms = _int("max_queue_wait_ms", max_queue_wait_ms, 0, 60000)
@@ -308,6 +334,8 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
         self.pool = pool
+        self.transcriber = transcriber
+        self.asr_lock = Lock()
         self.instance_id = uuid4().hex
         self.stats_lock = Lock()
         self.disconnects = 0
@@ -357,6 +385,9 @@ def _parser():
     parser.add_argument("-m", "--model", required=True)
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--asr", nargs="?", const="", metavar="DIR",
+                        help="Enable CPU reference transcription in the preview. Download SenseVoiceSmall "
+                             "on first start, or use a local sherpa-onnx model directory")
     parser.add_argument("--burst-after-ms", type=int, default=0,
                         help="Hold the last CUDA session until each active stream emits this much audio")
     parser.add_argument("--queue-wait-ms", type=int, default=10000,
@@ -432,6 +463,12 @@ def _run(args):
         if sys.stdin is None:
             raise ValueError("Expected an open stdin pipe")
         owner = sys.stdin.fileno()
+    asr = args.pop("asr", None)
+    transcriber = None
+    if asr is not None:
+        from ._asr import prepare
+        print("Preparing SenseVoiceSmall on CPU...", file=sys.stderr, flush=True)
+        transcriber = prepare(asr)
     print("Preparing the model and sessions...", file=sys.stderr, flush=True)
     with _open_pool(args) as pool:
         # The service can wait indefinitely for its first request. Treat
@@ -443,7 +480,8 @@ def _run(args):
             pool.load_voices(voices)
         # A successful TCP connection must not sit in the backlog while
         # the potentially lengthy reference encoding pass is in progress.
-        with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms) as server:
+        with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
+                    transcriber=transcriber) as server:
             if owner is not None:
                 server.watch_stdin(owner)
             print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)

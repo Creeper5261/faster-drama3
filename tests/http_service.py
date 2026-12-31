@@ -324,6 +324,87 @@ with Server(Engine()) as server:
             self.assertEqual(self.call(body=RAW, Origin=origin)[0], 403)
         self.assertEqual(len(self.engine.calls), 2)
 
+    def test_transcription_is_opt_in_and_separate_from_speech(self):
+        path = "/preview/transcribe"
+        job = {"audio": base64.b64encode(b"example").decode()}
+        self.assertNotIn("X-FD3-ASR", self.call("GET", VOICES)[1])
+        self.assertEqual(self.call(path=path, body=job)[0], 404)
+        calls = []
+
+        def transcribe(wav):
+            calls.append(wav)
+            return "Good morning."
+
+        with serving(self.engine, transcriber=transcribe) as port:
+            local = {"Origin": f"http://127.0.0.1:{port}"}
+            self.assertEqual(request(port, "GET", VOICES, **local)[1]["X-FD3-ASR"], "SenseVoiceSmall")
+            self.assertEqual(request(port, path=path, body=job, Origin="null")[0], 403)
+            for invalid in ({}, {"audio": "!"}, dict(job, path="wav"), dict(job, transcript="x")):
+                self.assertEqual(request(port, path=path, body=invalid, **local)[0], 400)
+            # Enabling the preview helper must not relax ICL request validation.
+            self.assertEqual(request(port, body=dict(RAW, references=[dict(job, transcript="")]))[0], 400)
+            self.assertFalse(calls)
+            status, _, result = request(port, path=path, body=job, **local)
+            self.assertEqual((status, result, calls), (200, {"text": "Good morning."}, [b"example"]))
+            self.assertFalse(self.engine.calls)
+
+    def test_transcriber_recovers_after_failure(self):
+        path = "/preview/transcribe"
+        job = {"audio": "AA=="}
+        results = iter([ValueError(), RuntimeError("private"), "", "done"])
+
+        def transcribe(wav):
+            value = next(results)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        with serving(self.engine, transcriber=transcribe) as port:
+            for expected in (400, 500, 400, 200):
+                status, _, result = request(port, path=path, body=job)
+                self.assertEqual(status, expected)
+                self.assertNotIn("private", str(result))
+
+    def test_transcription_has_an_independent_slot(self):
+        with Server(self.engine, transcriber=lambda wav: "hi") as server:
+            worker = Thread(target=server.serve_forever, args=(0.01,))
+            worker.start()
+            try:
+                with server.asr_lock:
+                    self.assertEqual(request(server.server_port, path="/preview/transcribe",
+                                             body={"audio": "AA=="})[0], 503)
+                    self.assertEqual(request(server.server_port, body=RAW)[2], PCM)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    @unittest.skipUnless(MP3 and importlib.util.find_spec("numpy"), "Install server audio dependencies")
+    def test_reference_input_guard_and_empty_recognition(self):
+        from faster_drama3 import _asr
+
+        def recording(samples):
+            output = io.BytesIO()
+            with wave.open(output, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(samples)
+            return output.getvalue()
+
+        with patch.object(_asr, "_weights", return_value=Path(".")), \
+                patch.dict(sys.modules, {"sherpa_onnx": unittest.mock.Mock()}) as modules:
+            factory = modules["sherpa_onnx"].OfflineRecognizer.from_sense_voice
+            transcribe = _asr.prepare("")
+            self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
+            for invalid in (b"no WAV", recording(bytes(31 * 32000))):
+                with self.assertRaises(ValueError):
+                    transcribe(invalid)
+            self.assertEqual(transcribe(recording(bytes(32000))), "")
+            factory.return_value.decode_stream.assert_not_called()
+            stream = factory.return_value.create_stream.return_value
+            stream.result.text = "。"
+            self.assertEqual(transcribe(recording(PCM)), "")
+            stream.result.text = "  下车了。  "
+            self.assertEqual(transcribe(recording(PCM)), "下车了。")
+
     def test_legacy_pcm_and_finish(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:
             body = json.dumps(dict(input="Hello", seed=5, max_frames=2, wait_ms=100)).encode()
