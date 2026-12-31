@@ -1,0 +1,367 @@
+// Adapted from speech.cpp's Speak panel (see LICENSE-speech.txt).
+import { Player } from './player.js';
+import { save } from './wav.js';
+import { Waveform } from './waveform.js';
+import { samples } from './pcm.js';
+
+const $ = (id) => document.getElementById(id);
+const form = $('speak-form');
+const text = $('speak-text');
+const voice = $('voice');
+const wav = $('wav');
+const transcript = $('transcript');
+const status = $('speak-status');
+const policy = $('residency');
+const engine = $('engine-status');
+const player = new Player();
+const waveform = new Waveform($('speech-wave'), $('speech-seek'), (seconds) => {
+  player.seek(seconds);
+  paint();
+});
+const rate = 44100;
+let controller, frame, result;
+let health, job, refreshTimer, probe, noticeTimer;
+let asr = false;
+
+const labels = {
+  text: '试听文本', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
+  seed: '随机种子', random: '随机', wav: '参考录音 · 建议 3–5 秒人声，WAV 最大 16 MiB', transcribe: '本地转写',
+  generate: '生成并播放', stop: '停止', save: '下载 WAV',
+  warmup: '预热', resident: '常驻显存', idle: '空闲 60 秒释放',
+};
+const examples = [
+  ['How about a movie this weekend?', '周末一起去看电影吧！'],
+  ['[whispering] Wait for him to open the door. [excited] Happy birthday!',
+   '[小声] 等他推门再喊。[兴奋] 三，二，一，生日快乐！'],
+  ['Next stop, Central Station. Please take your belongings with you.',
+   '下一站，人民广场。下车时，请带好您的随身物品。'],
+  ['[laughing] You said five minutes. That was an hour ago!',
+   '[笑着说] 你一个小时前就说，还有五分钟。'],
+];
+const english = new Map();
+let zh = navigator.language.startsWith('zh');
+let example = 0;
+const t = (en, cn) => zh ? cn : en;
+
+function translate() {
+  document.documentElement.lang = t('en', 'zh-CN');
+  $('language').textContent = t('中文', 'English');
+  for (const el of document.querySelectorAll('[data-label]')) {
+    if (!english.has(el)) english.set(el, el.textContent);
+    el.textContent = t(english.get(el), labels[el.dataset.label]);
+  }
+  if (examples[example].includes(text.value)) text.value = examples[example][Number(zh)];
+  $('transcript-label').textContent = asr ? t('Transcript (optional)', '录音原文（选填）')
+    : t('Transcript (required)', '录音原文（必填）');
+  transcript.placeholder = asr ? t('Leave blank to transcribe locally.', '留空时自动在本机转写。')
+    : t('Enter the words spoken in the recording.', '请填写录音里的原话。');
+  $('speech-seek').ariaLabel = t('Position in the speech', '播放位置');
+  $('warmup').title = t('Silently warm up the selected voice', '静默预热当前音色');
+  policy.ariaLabel = policy.title = t('VRAM policy for this server', '本服务的显存策略');
+  renderEngine();
+  paint();
+  if (result) showStats();
+}
+
+function renderEngine() {
+  const phase = health?.residency?.phase;
+  const idle = health?.residency?.idle_s;
+  const cuda = health?.placement?.device === 'cuda';
+  const fixed = $('fixed-policy');
+  policy.hidden = !cuda || !health.idle_control;
+  policy.disabled = !!job;
+  if (job !== 'policy') policy.value = idle == null ? 'resident' : 'idle';
+  fixed.hidden = !cuda || health.idle_control;
+  fixed.textContent = idle == null ? t('Keep in VRAM', '常驻显存')
+    : idle === 0 ? t('Release after use', '用完即释放')
+    : t('Release after ' + idle + ' s idle', '空闲 ' + idle + ' 秒释放');
+  const offline = health === null || health?.ready === false;
+  $('warmup').disabled = !health?.ready || idle === 0 || !!job;
+  $('speak-start').disabled = !!job || offline;
+  let state = 'busy', label;
+  if (health === undefined) label = t('Connecting…', '连接中…');
+  else if (offline) {
+    state = 'offline';
+    label = t('Engine offline', '引擎未连接');
+  } else if (job === 'warmup') label = t('Warming up…', '预热中…');
+  else if (phase === 'restoring' || (job === 'policy' && policy.value === 'resident' && phase === 'suspended')) {
+    label = t('Loading GPU…', '恢复显存中…');
+  } else if (phase === 'releasing') label = t('Releasing VRAM…', '释放显存中…');
+  else if (phase === 'suspended') {
+    state = 'idle';
+    label = t('VRAM released', '显存已释放');
+  } else if (health.active || job === 'speak') label = t('Engine busy', '引擎工作中');
+  else {
+    state = 'ready';
+    label = t('Engine ready', '引擎就绪');
+  }
+  engine.dataset.state = state;
+  if (engine.textContent !== label) engine.textContent = label;
+}
+
+async function refreshEngine() {
+  clearTimeout(refreshTimer);
+  probe?.abort();
+  const pending = probe = new AbortController();
+  const timeout = setTimeout(() => pending.abort(), 4000);
+  try {
+    const response = await fetch('/health', {signal: pending.signal});
+    const next = await response.json();
+    if (pending === probe) health = next;
+  } catch {
+    if (pending === probe) health = null;
+  } finally {
+    clearTimeout(timeout);
+    if (pending === probe) {
+      renderEngine();
+      if (!document.hidden) refreshTimer = setTimeout(refreshEngine, 5000);
+    }
+  }
+}
+
+policy.onchange = async () => {
+  const resident = policy.value === 'resident';
+  status.textContent = '';
+  job = 'policy';
+  renderEngine();
+  $('speak-error').hidden = true;
+  try {
+    const response = await fetch('/preview/residency', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({resident}),
+    });
+    if (!response.ok) throw new Error();
+  } catch {
+    showError(new Error(t('Could not change the VRAM policy.', '显存策略切换失败，请检查服务状态。')));
+  } finally {
+    job = null;
+    await refreshEngine();
+  }
+};
+
+function clock(seconds) {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+function paint() {
+  waveform.update(player.chunks, player.duration, player.position);
+  $('speech-time').textContent = `${clock(player.position)} / ${clock(player.duration)}`;
+  $('speech-play').ariaLabel = player.playing ? t('Pause', '暂停') : t('Play', '播放');
+  $('speech-play').classList.toggle('playing', player.playing);
+}
+
+function animate() {
+  cancelAnimationFrame(frame);
+  paint();
+  if (player.playing) frame = requestAnimationFrame(animate);
+}
+
+function showStats() {
+  const { first, elapsed, seed } = result;
+  $('speech-meta').textContent = [
+    t('First audio', '首包') + ' ' + Math.round(first) + ' ms',
+    t('Generated in', '生成耗时') + ' ' + (elapsed / 1000).toFixed(2) + ' s',
+    (player.duration * 1000 / elapsed).toFixed(2) + '×',
+    'Seed ' + seed,
+  ].join(' · ');
+}
+
+function readWav(file) {
+  if (!file?.size || file.size > 16 * 1024 * 1024) {
+    throw new Error(t('Choose a WAV up to 16 MiB.', '请选择不超过 16 MiB 的 WAV 文件。'));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function showError(error) {
+  $('speak-error').textContent = error.message;
+  $('speak-error').hidden = false;
+}
+
+async function transcribe(audio, signal) {
+  status.textContent = health?.asr?.loaded ? t('Transcribing locally…', '正在本机转写…')
+    : t('Loading local transcription…', '正在加载转写模型…');
+  const response = await fetch('/preview/transcribe', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({audio}), signal,
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    if (data.error.code === 'asr_unavailable' || data.error.code === 'asr_load_failed') {
+      throw new Error(t('Transcriber unavailable. Check the ASR install or enter the transcript.',
+        '转写模型未能加载，请检查依赖和网络，或手动填写录音原文。'));
+    }
+    if (data.error.code === 'busy') throw new Error(t('Transcriber busy. Try again.', '转写正在使用中，请稍后重试。'));
+    if (data.error.code === 'no_speech') throw new Error(t('No speech detected. Check the recording.',
+      '没有识别到人声，请检查录音。'));
+    throw new Error(t('Could not transcribe. Enter the words or try a speech WAV up to 30 seconds.',
+      '转写失败。请手动填写原文，或换一段 30 秒内的清晰人声 WAV。'));
+  }
+  if (!signal.aborted) transcript.value = data.text;
+}
+
+async function preview(action) {
+  if (job) return;
+  clearTimeout(noticeTimer);
+  const speak = action === 'speak';
+  const warmup = action === 'warmup';
+  const body = {
+    input: warmup ? t('This is a short warm-up.', '你好，欢迎来试听。') : text.value,
+    model: 'drama-3', voice: voice.value || 'default', seed: $('seed').valueAsNumber,
+    response_format: warmup ? 'wav' : 'pcm', sample_rate: rate,
+  };
+  if (warmup) body.max_frames = 8;
+  if (speak && !body.input.trim()) {
+    return showError(new Error(t('Enter some text.', '请输入要朗读的文字。')));
+  }
+  controller = new AbortController();
+  const {signal} = controller;
+  job = action;
+  renderEngine();
+  $('speak-start').hidden = $('warmup').hidden = $('speak-error').hidden = true;
+  $('speak-stop').hidden = false;
+  voice.disabled = $('reference').disabled = true;
+  status.textContent = t('Preparing…', '准备中…');
+  try {
+    if (speak) {
+      result = null;
+      $('speech-result').hidden = true;
+      $('speech-meta').textContent = '';
+      // Unlock Web Audio inside the user gesture, before awaiting a file or HTTP.
+      await player.begin(rate);
+      paint();
+    }
+    if (!voice.value) {
+      const audio = await readWav(wav.files[0]);
+      if (asr && (action === 'transcribe' || !transcript.value.trim())) {
+        await transcribe(audio, signal);
+        if (action === 'transcribe' || signal.aborted) return;
+        status.textContent = t('Preparing…', '准备中…');
+      }
+      if (!transcript.value.trim()) throw new Error(t('Enter the transcript.', '请填写录音里的原话。'));
+      body.references = [{transcript: transcript.value, audio}];
+    }
+    if (warmup) status.textContent = t('Warming up this voice…', '正在预热当前音色…');
+    const start = performance.now();
+    const response = await fetch('/v1/audio/speech', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
+    });
+    if (!response.ok) {
+      const problem = (await response.json()).error;
+      if (problem.code === 'invalid_request' && !problem.param) {
+        throw new Error(t('Try a shorter text or reference and check the WAV format.',
+          '请缩短文本或参考录音，并确认上传的是有效 WAV。'));
+      }
+      throw new Error(problem.message);
+    }
+    if (Number(response.headers.get('X-Sample-Rate')) !== rate) throw new Error('Unexpected sample rate');
+    if (warmup) {
+      // Consume the complete bounded response without touching the last take.
+      const audio = await response.arrayBuffer();
+      if (audio.byteLength <= 44) throw new Error(t('No warm-up audio received.', '预热未返回音频。'));
+      if (!signal.aborted) {
+        status.textContent = t('Warm-up complete', '预热完成');
+        noticeTimer = setTimeout(() => { status.textContent = ''; }, 3500);
+      }
+      return;
+    }
+    let first;
+    for await (const chunk of samples(response.body)) {
+      if (signal.aborted) return;
+      if (first === undefined) {
+        first = performance.now() - start;
+        $('speech-result').hidden = false;
+        $('speech-play').disabled = $('speech-seek').disabled = $('speech-save').disabled = true;
+        status.textContent = t('Streaming…', '正在生成…');
+      }
+      player.push(chunk);
+    }
+    if (signal.aborted) return;
+    if (first === undefined) throw new Error(t('No speech received.', '没有收到音频。'));
+    result = { first, elapsed: performance.now() - start, seed: body.seed };
+    $('speech-play').disabled = $('speech-seek').disabled = $('speech-save').disabled = false;
+    showStats();
+    animate();
+  } catch (error) {
+    if (!signal.aborted) {
+      showError(error instanceof TypeError ? new Error(t('Connection lost. Check fd3-server.',
+        '连接中断，请检查 fd3-server 是否在运行。')) : error);
+    }
+  } finally {
+    if (speak && !result) {
+      player.pause();
+      $('speech-result').hidden = true;
+    }
+    controller = null;
+    job = null;
+    voice.disabled = false;
+    selectVoice();
+    if (!warmup || signal.aborted || !$('speak-error').hidden) status.textContent = '';
+    $('speak-start').hidden = $('warmup').hidden = false;
+    $('speak-stop').hidden = true;
+    refreshEngine();
+  }
+}
+
+function selectVoice() {
+  $('reference').disabled = $('reference').hidden = !!voice.value;
+}
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  preview('speak');
+});
+$('warmup').onclick = () => {
+  if ($('seed').reportValidity() && wav.reportValidity() && transcript.reportValidity()) preview('warmup');
+};
+$('transcribe').onclick = () => preview('transcribe');
+let hadRecording = false;
+wav.onchange = () => {
+  status.textContent = '';
+  if (hadRecording) transcript.value = '';
+  hadRecording = !!wav.files.length;
+  $('transcribe').disabled = !hadRecording;
+  $('speak-error').hidden = true;
+};
+text.addEventListener('keydown', (event) => {
+  if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+$('speak-stop').onclick = () => {
+  controller?.abort();
+  if (job === 'speak') player.pause();
+};
+$('speech-play').onclick = () => player.playing ? player.pause() : player.play();
+$('speech-save').onclick = () => save(player.wav(), 'drama-3.wav');
+player.onchange = animate;
+$('random').onclick = () => { $('seed').value = crypto.getRandomValues(new Uint32Array(1))[0]; };
+$('language').onclick = () => { zh = !zh; translate(); };
+$('example').onclick = () => {
+  example = (example + 1) % examples.length;
+  text.value = examples[example][Number(zh)];
+};
+voice.onchange = () => {
+  status.textContent = '';
+  selectVoice();
+};
+text.value = examples[example][Number(zh)];
+translate();
+selectVoice();
+refreshEngine();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(refreshTimer);
+  else refreshEngine();
+});
+fetch('/v1/audio/voices').then(async (response) => {
+  const {voices} = await response.json();
+  asr = response.headers.has('X-FD3-ASR');
+  $('transcribe').hidden = transcript.required = !asr;
+  translate();
+  for (const {id} of voices) if (id !== 'default') voice.add(new Option(id, id));
+}).catch(() => showError(new Error(t('Could not list voices. Reload to retry.', '无法获取音色列表，请刷新重试。'))));

@@ -73,7 +73,10 @@ def _recording(item):
     if not isinstance(item, dict) or set(item) != {"transcript", "audio"}:
         raise Problem("Expected audio and transcript", "references")
     transcript = _text(item["transcript"], "transcript")
-    audio = item["audio"]
+    return decode_wav(item["audio"]), transcript
+
+
+def decode_wav(audio):
     if not isinstance(audio, str) or not audio:
         raise Problem("Expected base64 WAV", "audio")
     try:
@@ -82,7 +85,7 @@ def _recording(item):
         raise Problem("Invalid base64 WAV", "audio") from exc
     if len(wav) > 16 * 1024 * 1024:
         raise Problem("WAV exceeds 16 MiB", "audio", status=413)
-    return wav, transcript
+    return wav
 
 
 def registration(body):

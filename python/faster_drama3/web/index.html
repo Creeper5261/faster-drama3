@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Speak panel adapted from https://github.com/nyosegawa/speech.cpp/tree/94dd8f5fa0d622f88068a090306c3a88553d2dce/tools/server/page
+     Copyright (c) 2026 Sakasegawa. See LICENSE-speech.txt. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>faster-drama3</title>
+  <link rel="stylesheet" href="/preview.css">
+  <script type="module" src="/preview.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <h1>
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <path d="M3 12v6m6-12v18M15 3v24m6-18v12m6-9v6" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+      </svg>
+      faster-drama3
+    </h1>
+    <div class="engine">
+      <span id="engine-status" role="status"></span>
+      <select id="residency" hidden>
+        <option value="resident" data-label="resident">Keep in VRAM</option>
+        <option value="idle" data-label="idle">Release after 60 s idle</option>
+      </select>
+      <span id="fixed-policy" hidden></span>
+      <button type="button" class="quiet" id="language">中文</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel">
+      <form id="speak-form" autocomplete="off">
+        <div class="field">
+          <div class="line">
+            <label for="speak-text" data-label="text">Text to speak</label>
+            <button class="quiet" type="button" id="example" data-label="example">Next example</button>
+          </div>
+          <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+        </div>
+        <div class="fields">
+          <div class="field">
+            <label for="voice" data-label="voice">Voice</label>
+            <select id="voice">
+              <option value="default" data-label="default">Default voice</option>
+              <option value="" data-label="custom">Use a reference WAV…</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="seed" data-label="seed">Seed</label>
+            <div class="line">
+              <input id="seed" type="number" value="17" min="0" max="4294967295" required>
+              <button type="button" id="random" data-label="random">Random</button>
+            </div>
+          </div>
+        </div>
+        <fieldset id="reference" disabled hidden>
+          <div class="field">
+            <label for="wav" data-label="wav">Reference WAV · Try 3–5 s of speech (max 16 MiB)</label>
+            <input id="wav" type="file" accept=".wav,audio/wav" required>
+          </div>
+          <div class="field">
+            <div class="line">
+              <label for="transcript" id="transcript-label">Transcript (required)</label>
+              <button type="button" class="quiet" id="transcribe" data-label="transcribe" hidden disabled>Transcribe locally</button>
+            </div>
+            <textarea id="transcript" rows="2" dir="auto" required></textarea>
+          </div>
+        </fieldset>
+        <div class="actions">
+          <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
+          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
+          <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
+          <p class="status" role="status" id="speak-status"></p>
+          <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
+        </div>
+        <p class="error" id="speak-error" role="alert" hidden></p>
+      </form>
+      <div class="result speech-result" id="speech-result" hidden>
+        <div class="player">
+          <button type="button" class="icon-button" id="speech-play" aria-label="Play">
+            <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>
+            <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/></svg>
+          </button>
+          <div class="wave">
+            <canvas id="speech-wave" aria-hidden="true"></canvas>
+            <input type="range" id="speech-seek" min="0" max="1" step="0.001" value="0" aria-label="Position in the speech">
+          </div>
+          <span class="time" id="speech-time">0:00</span>
+        </div>
+        <div class="result-actions">
+          <p class="meta" id="speech-meta"></p>
+          <button type="button" id="speech-save" data-label="save">Download WAV</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

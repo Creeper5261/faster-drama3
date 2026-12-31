@@ -30,7 +30,12 @@ def build(pure, platform, native, notices, output):
         for path in src.namelist():
             if path.endswith(("/RECORD", "/RECORD.jws", "/RECORD.p7s")):
                 continue
-            if not re.fullmatch(r"faster_drama3/(?:\w+\.py)|faster_drama3-[\w.]+\.dist-info/(?:METADATA|WHEEL|entry_points.txt|top_level.txt|licenses/LICENSE)", path):
+            if not re.fullmatch(
+                r"faster_drama3/(?:\w+\.py|web/(?:index\.html|preview\.css|LICENSE-speech\.txt|"
+                r"(?:preview|pcm|wav|player|waveform)\.js))|"
+                r"faster_drama3-[\w.]+\.dist-info/(?:METADATA|WHEEL|entry_points.txt|top_level.txt|licenses/LICENSE)",
+                path,
+            ):
                 raise ValueError(f"Unexpected bindings file: {path}")
             data = src.read(path)
             if path.endswith(".dist-info/WHEEL"):

@@ -277,6 +277,29 @@ class Residency(unittest.TestCase):
             self.assertTrue(one.result(timeout=2) and two.result(timeout=2))
         self.assertEqual(len(attempts), 1)
 
+    def test_disable_and_rearm_idle_clock(self):
+        pool = self.managed()
+        with pool.reserve() as lane:
+            pool._set_idle_timeout(0.02)
+            watcher = pool._idle_watcher
+            time.sleep(0.05)
+            self.assertTrue(lane.reusable)
+        cutoff = pool._last_use
+        pool._set_idle_timeout(None)
+        self.assertFalse(pool._suspend(cutoff))
+        time.sleep(0.05)
+        self.assertTrue(lane.reusable)
+        pool._set_idle_timeout(0.02)
+        self.assertIs(pool._idle_watcher, watcher)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and pool.state()["residency"]["phase"] != "suspended":
+            time.sleep(0.005)
+        self.assertFalse(lane.reusable)
+        pool._set_idle_timeout(None)
+        with pool.reserve() as restored:
+            self.assertTrue(restored.reusable)
+        self.assertEqual(pool.state()["residency"]["releases"], 1)
+
     def test_idle_clock_does_not_overlap_borrower(self):
         pool = self.managed(delay=0.03)
         with pool.reserve() as lane:

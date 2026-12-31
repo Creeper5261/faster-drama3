@@ -68,6 +68,18 @@ class Downloads(unittest.TestCase):
         self.assertEqual(models.fetch(self.dest), "verified existing")
         self.assertEqual(self.open.call_count, 2)
 
+    def test_progress_rate_excludes_bytes_from_an_earlier_run(self):
+        mib = 1024 * 1024
+        data = b"x" * (3 * mib)
+        artifact = self.base._replace(size=len(data))
+        stream = io.BytesIO(data[:mib])
+        log = io.StringIO()
+        with patch.object(models, "_remote_chunks", return_value=[data[:mib], data[:mib]]), \
+                patch.object(models, "monotonic", side_effect=[0, 5, 7]), redirect_stderr(log):
+            models._download(stream, artifact, self.dest.parent)
+        self.assertEqual(log.getvalue().splitlines(),
+                         ["Downloaded 66.7%  0.20 MiB/s", "Downloaded 100.0%  0.50 MiB/s"])
+
     def test_q8_resume_never_uses_a_q4_partial_or_notice(self):
         model = b"GGUF optional"
         pin = models.ARTIFACTS["q8_0"]._replace(
@@ -149,6 +161,24 @@ class Downloads(unittest.TestCase):
             self.assertEqual(models.fetch(self.dest), "downloaded")
         self.open.assert_called_once()
         self.assertFalse(self.open.call_args.args[0].has_header("Authorization"))
+
+    def test_optional_transcriber_download_is_pinned_anonymous_and_offline_reusable(self):
+        from faster_drama3 import _asr
+        asset = _asr._FILES[0]._replace(digest=self.base.digest, size=len(self.data))
+        self.reply(200, self.data)
+        with patch.object(_asr, "_FILES", (asset,)), patch.object(models, "_hub_token") as token, \
+                patch.dict(os.environ, FD3_HOME=str(self.dest.parent / "home")):
+            folder = _asr._weights("")
+            self.assertEqual(self.open.call_args.args[0].full_url, asset.url)
+            token.assert_not_called()
+            self.assertEqual(_asr._weights(""), folder)
+            self.assertEqual(_asr._weights(str(folder)), folder)
+            (folder / asset.file).write_bytes(bytes(len(self.data)))
+            with self.assertRaises(ValueError):
+                _asr._weights(str(folder))
+            with self.assertRaises(FileExistsError):
+                _asr._weights("")
+            self.open.assert_called_once()
 
     def test_expired_token_retries_public_range_once(self):
         url = self.base.url

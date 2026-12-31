@@ -78,9 +78,14 @@ def smoke(model, folder, reference):
                           stdout=subprocess.PIPE) as server:
         try:
             port = json.loads(server.stdout.readline())["port"]
+            origin = f"http://127.0.0.1:{port}"
+            with urlopen(origin + "/", timeout=5) as page:
+                assert b"/preview.js" in page.read()
+            with urlopen(origin + "/preview.js", timeout=5) as module:
+                assert module.headers.get_content_type() == "text/javascript"
             data = dict(model="drama-3", input=TEXT, voice="default", response_format="wav", seed=17, max_frames=192)
-            req = Request(f"http://127.0.0.1:{port}/v1/audio/speech", json.dumps(data).encode(),
-                          {"Content-Type": "application/json"})
+            req = Request(origin + "/v1/audio/speech", json.dumps(data).encode(),
+                          {"Content-Type": "application/json", "Origin": origin})
             with urlopen(req, timeout=180) as response:
                 (folder / "server.wav").write_bytes(response.read())
             assert read(folder / "server.wav") == pcm

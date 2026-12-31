@@ -1,0 +1,220 @@
+"""Small fixtures for the Windows archive. Real hardware smoke lives alongside the builder."""
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packaging/windows"))
+import build_webui
+from portable import launch
+from faster_drama3 import _asr, models
+
+
+def fake_runtime(stage, *_):
+    app = stage / "app"
+    app.mkdir()
+    (app / "LICENSE").write_bytes(b"MIT")
+    (app / "runtime.lock.json").write_bytes(b"[]")
+
+
+class Portable(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.data = b"GGUF" + bytes(range(128))
+        self.model = self.root / "base.gguf"
+        self.model.write_bytes(self.data)
+        self.q4 = launch.Q4._replace(size=len(self.data), digest=sha256(self.data).hexdigest(),
+                                     terms={"Notice": sha256(b"notice").hexdigest()})
+        self.mirror = self.q4._replace(card="https://modelscope.cn/models/org/repo", revision="v1")
+        for key, value in (("SAMPLE", 32), ("SAMPLE_SHA", sha256(self.data[:32]).hexdigest())):
+            sample = patch.object(launch, key, value)
+            sample.start()
+            self.addCleanup(sample.stop)
+        (self.root / "Notice").write_bytes(b"notice")
+        for target in (build_webui, launch):
+            pin = patch.object(target, "Q4", self.q4)
+            pin.start()
+            self.addCleanup(pin.stop)
+        for item in _asr._FILES:
+            (self.root / item.file).write_bytes(b"asr")
+        asr = patch.object(_asr, "_FILES", tuple(
+            item._replace(size=3, digest=sha256(b"asr").hexdigest()) for item in _asr._FILES))
+        asr.start()
+        self.addCleanup(asr.stop)
+        network = patch.object(models, "_open", side_effect=AssertionError("unexpected download"))
+        self.network = network.start()
+        self.addCleanup(network.stop)
+
+    def build(self, **kwargs):
+        result = self.root / "result.zip"
+        with patch.object(build_webui, "runtime", fake_runtime):
+            build_webui.build(*(self.root,) * 5, result, **kwargs)
+        with ZipFile(result) as archive:
+            archive.extractall(self.root / "install")
+        self.app = self.root / "install/app"
+        self.folder = self.root / "install/models"
+        self.cmd = (self.root / "install/启动配音.cmd").read_text("utf-8")
+
+    def test_full_offline_even_if_incomplete(self):
+        self.build(q4=self.model)
+        self.assertNotIn("--download", self.cmd)
+        self.assertFalse((self.app / "download.json").exists())
+        path, asr = launch.prepare(self.folder, None)
+        self.assertTrue(self.q4.matches(path))
+        self.assertEqual(_asr._weights(asr), asr)
+        path.rename(self.root / "held.gguf")
+        with self.assertRaisesRegex(ValueError, "gguf"):
+            launch.prepare(self.folder, None)
+
+    def test_do_not_publish_mismatched_weights_or_terms(self):
+        self.model.write_bytes(b"x" * len(self.data))
+        with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+            self.build(q4=self.model)
+        (self.root / "Notice").write_bytes(b"unrelated")
+        with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+            self.build()
+        self.assertFalse((self.root / "result.zip").exists())
+
+    def test_download_build_reuses_existing_and_does_not_overwrite(self):
+        self.build()
+        self.assertIn("--download", self.cmd)
+        source = json.loads((self.app / "download.json").read_text())
+        self.assertEqual(source, {"card": self.q4.card, "revision": self.q4.revision})
+        path = self.folder / self.q4.file
+        self.assertFalse(path.exists())
+        path.write_bytes(b"partial")
+        with self.assertRaises(ValueError):
+            launch.prepare(self.folder, source)
+        self.assertEqual(path.read_bytes(), b"partial")
+        path.write_bytes(self.data)
+        self.assertEqual(launch.prepare(self.folder, source)[0], path)
+        (self.folder / "SenseVoiceSmall/tokens.txt").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "tokens"):
+            launch.prepare(self.folder, source)
+
+    def test_separate_transport_same_pinned_digest(self):
+        self.build(modelscope="org/repo", revision="v1")
+        source = json.loads((self.app / "download.json").read_text())
+        with self.assertRaisesRegex(ValueError, "下载源"):
+            launch.prepare(self.folder, dict(card="https://example.com", revision="x"))
+        partial = self.folder / f"{self.q4.file}.{self.q4.digest[:12]}.part"
+        partial.write_bytes(self.data[:4])
+        response = io.BytesIO(self.data[4:])
+        response.status = 206
+        response.headers = {"Content-Range": f"bytes 4-{self.q4.size-1}/{self.q4.size}"}
+        self.network.side_effect = None
+        self.network.return_value = response
+        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
+            path, _ = launch.prepare(self.folder, source)
+        self.network.assert_called_once_with(f"https://modelscope.cn/models/org/repo/resolve/v1/{self.q4.file}",
+                                             anonymous=True, Range="bytes=4-")
+        self.assertTrue(self.q4.matches(path))
+        self.assertFalse(partial.exists())
+
+    def reply(self, body, start=0, end=None):
+        response = io.BytesIO(body)
+        response.status = 206
+        end = len(self.data) - 1 if end is None else end
+        response.headers = {"Content-Range": f"bytes {start}-{end}/{len(self.data)}"}
+        return response
+
+    def test_anonymous_race_rejects_corrupt_and_non_range_samples(self):
+        for bad in ("hash", "range", "timeout"):
+            calls = []
+
+            def get(url, **kwargs):
+                calls.append((url, kwargs))
+                if url == self.q4.url:
+                    return self.reply(self.data[:32], end=31)
+                if bad == "timeout":
+                    raise TimeoutError()
+                response = self.reply(bytes(32) if bad == "hash" else self.data[:32], end=31)
+                if bad == "range":
+                    response.status = 200
+                return response
+
+            self.network.side_effect = get
+            self.assertEqual(launch._prefer(self.mirror), (self.q4, self.mirror))
+            self.assertCountEqual([u for u, _ in calls], [self.q4.url, self.mirror.url])
+            for _, options in calls:
+                self.assertEqual(options, {"anonymous": True, "timeout": launch.PROBE_SECONDS,
+                                           "Range": "bytes=0-31"})
+
+    def test_blocked_endpoint_does_not_hold_up_the_faster_source(self):
+        for slow, fast in ((self.q4, self.mirror), (self.mirror, self.q4)):
+            unblock, finished = Event(), Event()
+
+            def get(url, **kwargs):
+                if url == slow.url:
+                    unblock.wait(4)
+                    finished.set()
+                return self.reply(self.data[:32], end=31)
+
+            self.network.side_effect = get
+            try:
+                start = monotonic()
+                self.assertEqual(launch._prefer(self.mirror), (fast, slow))
+                self.assertLess(monotonic() - start, 2)
+            finally:
+                unblock.set()
+                self.assertTrue(finished.wait(2))
+
+    def test_unavailable_probes_default_to_domestic(self):
+        self.network.side_effect = TimeoutError()
+        self.assertEqual(launch._prefer(self.mirror), (self.mirror, self.q4))
+
+    def test_mid_download_switch_preserves_bytes_and_checks_digest(self):
+        self.build(modelscope="org/repo", revision="v1")
+        source = json.loads((self.app / "download.json").read_text())
+        for first, second in [(self.mirror, self.q4), (self.q4, self.mirror)]:
+            self.network.reset_mock()
+            self.network.side_effect = [self.reply(self.data[:42]), self.reply(self.data[42:], start=42)]
+            with patch.object(launch, "_prefer", return_value=(first, second)):
+                path, _ = launch.prepare(self.folder, source)
+            self.assertTrue(self.q4.matches(path))
+            self.assertEqual([(c.args[0], c.kwargs["Range"]) for c in self.network.call_args_list],
+                             [(first.url, "bytes=0-"), (second.url, "bytes=42-")])
+            self.assertFalse(list(self.folder.glob("*.part")))
+            path.rename(self.root / (first.revision + ".ok"))
+
+    def test_local_and_integrity_errors_never_switch(self):
+        self.build(modelscope="org/repo", revision="v1")
+        source = json.loads((self.app / "download.json").read_text())
+        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
+            with patch.object(models, "disk_usage") as usage:
+                usage.return_value.free = 0
+                with self.assertRaisesRegex(OSError, "more bytes"):
+                    launch.prepare(self.folder, source)
+                self.network.assert_not_called()
+            self.network.side_effect = [self.reply(bytes(len(self.data)))]
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                launch.prepare(self.folder, source)
+            self.network.assert_called_once()
+            self.assertFalse((self.folder / self.q4.file).exists())
+
+    def test_shutdown_grace_and_bounded_recovery(self):
+        child = Mock()
+        launch.stop(child)
+        child.stdin.close.assert_called_once()
+        child.kill.assert_not_called()
+        child = Mock()
+        child.wait.side_effect = [subprocess.TimeoutExpired("fd3-server", 15), 1]
+        launch.stop(child)
+        child.stdin.close.assert_called_once()
+        child.kill.assert_called_once()
+        self.assertEqual(child.wait.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

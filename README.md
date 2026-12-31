@@ -90,6 +90,20 @@ Close the Python session before starting the service. Check `http://127.0.0.1:80
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+### Local WebUI
+
+The WebUI is available in the Windows WebUI bundle and [source builds](#build-from-source).
+
+Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
+
+**Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.
+
+For a recording without a transcript, run `pip install ".[server,asr]"` in the source checkout and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
+
+The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. With `--asr`, only the first transcription loads the recognizer. It downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
+
+For the separate [Windows WebUI bundle](packaging/windows/portable/README.md), extract the entire ZIP and double-click **启动配音.cmd**. The offline edition includes Q4_K and local transcription. The download edition retrieves Q4_K on first use or reuses the same file from `models/`.
+
 ### Serving several callers
 
 For two simultaneous requests on a laptop, start one server and point both clients at it. Use one session if the first sound matters more than combined throughput.

@@ -1,0 +1,25 @@
+Built with Fish Audio
+
+The Drama 3 base model is converted by faster-drama3, with the routed experts
+quantized to Q4_K. The Fish Audio Community License and change notice are in
+models/drama3-Q4_K.gguf.license/. Observe the restrictions in section IV(b).
+https://huggingface.co/dat218/faster-drama3-GGUF
+
+SenseVoiceSmall by Alibaba Group's FunAudioLLM / FunASR team.
+https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+INT8 ONNX conversion and vocabulary from the sherpa-onnx project
+https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+See models/SenseVoiceSmall/SenseVoice-MODEL_LICENSE.md for the full terms.
+
+The MIT license in LICENSE covers faster-drama3. See licenses/ for the native
+dependencies, ONNX Runtime and NVIDIA redistributable terms. The NVIDIA driver
+is supplied by the user. See https://docs.nvidia.com/cuda/eula/ for CUDA terms.
+Python's license is in bin/runtime/LICENSE.txt. The web player attribution is
+in bin/runtime/faster_drama3/web/LICENSE-speech.txt.
+
+See bin/audio/ for separately licensed audio libraries including sherpa-onnx,
+NumPy, SoundFile, libsndfile and soxr. Keep those components replaceable.
+Archive sources and checksums are recorded in runtime.lock.json and extra.lock.json.
+Before redistribution review vendor terms, source, notice, relinking and
+end-user agreement requirements. This local preview contains no authorization
+to offer a hosted service.

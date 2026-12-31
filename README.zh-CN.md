@@ -90,6 +90,20 @@ fd3 plan -m drama-3 --positions 512 --vram 4G --compact-tower
 fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 ```
 
+### 本地试听
+
+可用 Windows 试听整合包或[从源码构建](#源码构建)体验 WebUI。
+
+打开[本地试听页](http://127.0.0.1:8000/)，输入文字就能边生成边听，也可以下载 WAV。支持切换已注册音色，或临时使用一段 WAV 和对应的转写。
+
+点击**预热**会用当前音色静默合成一小段语音，保留上次试听。页面顶部显示引擎状态。CUDA 会话默认常驻显存，可切换为空闲 60 秒后释放。启动时显式指定 `--idle-seconds` 会锁定服务的显存策略。
+
+如果只有录音，在源码根目录执行 `pip install ".[server,asr]"`，启动服务时加上 `--asr`。选择一段 30 秒以内的 WAV，原文留空就会自动转写。也可以先点「本地转写」，核对后再生成。有原稿时直接填写即可，服务会跳过识别。
+
+转写由 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 在 CPU 上完成。启用 `--asr` 后，首次转写时才加载识别模型。服务会把 [sherpa-onnx 的 INT8 版模型和词表](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 下载到 `FD3_HOME` 下。离线使用可传 `--asr 目录`，目录中放上述版本的 `model.int8.onnx`、`tokens.txt`。音频只在本机处理。
+
+拿到 [Windows 试听整合包](packaging/windows/portable/README.md) 后，完整解压，双击 **启动配音.cmd**。离线版已内置 Q4_K 和转写模型。分离版首次启动时下载 Q4_K，已有同款权重可放到 `models/drama3-Q4_K.gguf` 直接复用。
+
 ### 多个应用共用服务
 
 笔记本上同时生成两条语音，只需启动一个服务，让两个客户端连接同一地址。更看重首包延迟时，建议用单路。

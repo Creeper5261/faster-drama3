@@ -41,6 +41,7 @@ def assemble(windows, linux, notices, output):
             shutil.copyfile(ROOT / name, root / name)
         for module in (ROOT / "python/faster_drama3").glob("*.py"):
             shutil.copyfile(module, stage / module.name)
+        shutil.copytree(ROOT / "python/faster_drama3/web", stage / "web")
         subprocess.run([sys.executable, "-I", "-c",
                         "from setuptools.build_meta import build_wheel; build_wheel('pure')"],
                        cwd=root, check=True, env=dict(os.environ, SOURCE_DATE_EPOCH="315532800"))

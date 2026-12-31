@@ -92,7 +92,8 @@ def serving(engine, **options):
         try:
             yield server.server_port
         finally:
-            engine.pause.set()
+            if isinstance(engine, Engine):
+                engine.pause.set()
             server.shutdown()
             worker.join()
 
@@ -258,6 +259,7 @@ with Server(Engine()) as server:
                 _run(vars(args))
                 pool.load_voices.assert_called_once_with("voices")
                 self.assertEqual(pool.suspend.call_count, int(seconds == "0"))
+                self.assertEqual(listener.call_args.kwargs["idle_control"], seconds is None)
 
     def test_cli(self):
         args = _parser().parse_args(["-m", "model", "--vram", "4G", "--voices-dir", "voices"])
@@ -294,6 +296,168 @@ with Server(Engine()) as server:
             self.assertEqual(self.call(body=RAW, **headers)[0], 403)
         self.assertEqual(self.call("GET", "/unknown")[0], 404)
         self.assertFalse(self.engine.calls)
+
+    def test_preview_assets(self):
+        for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
+                           ("/LICENSE-speech.txt", "text/plain"),
+                           *((f"/{name}.js", "text/javascript")
+                             for name in ("preview", "pcm", "player", "waveform", "wav"))):
+            status, headers, data = self.call("GET", path)
+            self.assertEqual((status, headers.get_content_type()), (200, mime))
+            self.assertTrue(data)
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+            self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+        for path in ("/server.py", "/../server.py", "/%2e%2e/server.py", "/preview.js/.."):
+            self.assertEqual(self.call("GET", path)[0], 404)
+        self.assertFalse(self.engine.calls)
+
+    def test_preview_origin(self):
+        for host in ("localhost", "127.0.0.1"):
+            authority = f"{host}:{self.port}"
+            local = {"Host": authority, "Origin": "http://" + authority}
+            self.assertEqual(self.call("GET", "/preview.js", **local)[0], 200)
+            self.assertEqual(self.call("GET", VOICES, **local)[0], 200)
+            self.assertEqual(self.call(body=RAW, **local)[2], PCM)
+            self.assertEqual(self.call("PUT", VOICES + "/name", body={}, **local)[0], 403)
+            self.assertEqual(self.call("DELETE", VOICES + "/name", **local)[0], 403)
+        for origin in ("null", "https://example.com", f"http://localhost:{self.port}",
+                       f"http://127.0.0.1:{self.port + 1}", f"http://127.0.0.1:{self.port}/"):
+            self.assertEqual(self.call(body=RAW, Origin=origin)[0], 403)
+        self.assertEqual(len(self.engine.calls), 2)
+
+    def test_preview_rejection_with_separate_header_and_body_writes(self):
+        for _ in range(12):
+            client = HTTPConnection("127.0.0.1", self.port, timeout=2)
+            try:
+                client.putrequest("POST", "/preview/residency")
+                client.putheader("Origin", "null")
+                client.putheader("Content-Type", "application/json")
+                client.putheader("Content-Length", "2")
+                client.endheaders()
+                client.send(b"{}")
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.loads(response.read())["error"]["code"], "forbidden")
+            finally:
+                client.close()
+
+    def test_preview_idle_policy_and_restore(self):
+        path = "/preview/residency"
+        self.assertEqual(self.call(path=path, body={"resident": False})[0], 403)
+
+        def lanes():
+            return [SimpleNamespace(placement=Placement(128, 1, 0, False, 0, 0, 0, 0),
+                                    reusable=True, _reset_conditioning=lambda: None, close=lambda: None)]
+
+        pool = Pool(lanes(), 1)
+        self.addCleanup(pool.close)
+        pool._manage(None, lanes, None)
+        with serving(pool, idle_control=True) as port:
+            origin = f"http://127.0.0.1:{port}"
+            state = request(port, "GET", "/health", Origin=origin)[2]
+            self.assertTrue(state["idle_control"])
+            self.assertIsNone(state["residency"]["idle_s"])
+            self.assertEqual(request(port, path=path, body={"resident": False}, Origin="null")[0], 403)
+            for invalid in ({}, {"resident": 1}, {"resident": True, "other": 1}):
+                self.assertEqual(request(port, path=path, body=invalid, Origin=origin)[0], 400)
+            self.assertIsNone(pool.state()["residency"]["idle_s"])
+            with pool.reserve():
+                status, _, state = request(port, path=path, body={"resident": False}, Origin=origin)
+                self.assertEqual((status, state["idle_s"], state["phase"]), (200, 60, "resident"))
+            self.assertTrue(pool.suspend())
+            status, _, state = request(port, path=path, body={"resident": True}, Origin=origin)
+            self.assertEqual((status, state["idle_s"], state["phase"], state["restores"]),
+                             (200, None, "resident", 1))
+
+    def test_transcription_is_opt_in_and_separate_from_speech(self):
+        path = "/preview/transcribe"
+        job = {"audio": base64.b64encode(b"example").decode()}
+        self.assertNotIn("X-FD3-ASR", self.call("GET", VOICES)[1])
+        self.assertEqual(self.call(path=path, body=job)[0], 404)
+        calls = []
+
+        def transcribe(wav):
+            calls.append(wav)
+            return "Good morning."
+
+        with serving(self.engine, transcriber=transcribe) as port:
+            local = {"Origin": f"http://127.0.0.1:{port}"}
+            self.assertEqual(request(port, "GET", VOICES, **local)[1]["X-FD3-ASR"], "SenseVoiceSmall")
+            self.assertEqual(request(port, path=path, body=job, Origin="null")[0], 403)
+            for invalid in ({}, {"audio": "!"}, dict(job, path="wav"), dict(job, transcript="x")):
+                self.assertEqual(request(port, path=path, body=invalid, **local)[0], 400)
+            # Enabling the preview helper must not relax ICL request validation.
+            self.assertEqual(request(port, body=dict(RAW, references=[dict(job, transcript="")]))[0], 400)
+            self.assertFalse(calls)
+            status, _, result = request(port, path=path, body=job, **local)
+            self.assertEqual((status, result, calls), (200, {"text": "Good morning."}, [b"example"]))
+            self.assertFalse(self.engine.calls)
+
+    def test_transcriber_recovers_after_failure(self):
+        path = "/preview/transcribe"
+        job = {"audio": "AA=="}
+        results = iter([ValueError(), RuntimeError("private"), "", "done"])
+
+        def transcribe(wav):
+            value = next(results)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        with serving(self.engine, transcriber=transcribe) as port:
+            for expected in (400, 500, 400, 200):
+                status, _, result = request(port, path=path, body=job)
+                self.assertEqual(status, expected)
+                self.assertNotIn("private", str(result))
+
+    def test_transcription_has_an_independent_slot(self):
+        with Server(self.engine, transcriber=lambda wav: "hi") as server:
+            worker = Thread(target=server.serve_forever, args=(0.01,))
+            worker.start()
+            try:
+                with server.asr_lock:
+                    self.assertEqual(request(server.server_port, path="/preview/transcribe",
+                                             body={"audio": "AA=="})[0], 503)
+                    self.assertEqual(request(server.server_port, body=RAW)[2], PCM)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    @unittest.skipUnless(MP3 and importlib.util.find_spec("numpy"), "Install server audio dependencies")
+    def test_reference_input_guard_and_empty_recognition(self):
+        from faster_drama3 import _asr
+
+        def recording(samples):
+            output = io.BytesIO()
+            with wave.open(output, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(samples)
+            return output.getvalue()
+
+        with patch.object(_asr, "_weights", return_value=Path(".")) as weights, \
+                patch.dict(sys.modules, {"sherpa_onnx": unittest.mock.Mock()}) as modules:
+            factory = modules["sherpa_onnx"].OfflineRecognizer.from_sense_voice
+            transcribe = _asr.Transcriber("")
+            with serving(self.engine, transcriber=transcribe) as port:
+                self.assertFalse(request(port, "GET", "/health")[2]["asr"]["loaded"])
+                self.assertEqual(request(port, body=RAW)[0], 200)
+                manual = {"audio": "AA==", "transcript": "Hi"}
+                self.assertEqual(request(port, body=dict(RAW, references=[manual]))[0], 200)
+            for invalid in (b"no WAV", recording(bytes(31 * 32000))):
+                with self.assertRaises(ValueError):
+                    transcribe(invalid)
+            self.assertEqual(transcribe(recording(bytes(32000))), "")
+            factory.assert_not_called()
+            weights.assert_not_called()
+            stream = factory.return_value.create_stream.return_value
+            stream.result.text = "。"
+            self.assertEqual(transcribe(recording(PCM)), "")
+            stream.result.text = "  下车了。  "
+            self.assertEqual(transcribe(recording(PCM)), "下车了。")
+            factory.assert_called_once()
+            weights.assert_called_once()
+            self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
 
     def test_legacy_pcm_and_finish(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:
