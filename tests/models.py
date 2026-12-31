@@ -68,6 +68,18 @@ class Downloads(unittest.TestCase):
         self.assertEqual(models.fetch(self.dest), "verified existing")
         self.assertEqual(self.open.call_count, 2)
 
+    def test_progress_rate_excludes_bytes_from_an_earlier_run(self):
+        mib = 1024 * 1024
+        data = b"x" * (3 * mib)
+        artifact = self.base._replace(size=len(data))
+        stream = io.BytesIO(data[:mib])
+        log = io.StringIO()
+        with patch.object(models, "_remote_chunks", return_value=[data[:mib], data[:mib]]), \
+                patch.object(models, "monotonic", side_effect=[0, 5, 7]), redirect_stderr(log):
+            models._download(stream, artifact, self.dest.parent)
+        self.assertEqual(log.getvalue().splitlines(),
+                         ["Downloaded 66.7%  0.20 MiB/s", "Downloaded 100.0%  0.50 MiB/s"])
+
     def test_q8_resume_never_uses_a_q4_partial_or_notice(self):
         model = b"GGUF optional"
         pin = models.ARTIFACTS["q8_0"]._replace(

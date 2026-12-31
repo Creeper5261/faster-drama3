@@ -183,12 +183,14 @@ def _download(file, artifact, directory):
     if free < remaining:
         raise OSError(f"Need {remaining:,} more bytes for the model, only {free:,} available. "
                       "Choose another destination or reuse a compatible GGUF")
-    last = 0
+    last, measured = monotonic(), start
     for data in _remote_chunks(artifact, start):
         file.write(data)
-        if monotonic() - last >= 5:
-            print(f"Downloaded {file.tell() / size:.1%}", file=sys.stderr, flush=True)
-            last = monotonic()
+        now, current = monotonic(), file.tell()
+        if now - last >= 5 or current == size:
+            rate = (current - measured) / (1024 * 1024) / max(now - last, 0.001)
+            print(f"Downloaded {current / size:.1%}  {rate:.2f} MiB/s", file=sys.stderr, flush=True)
+            last, measured = now, current
 
 
 def _lock(file):
