@@ -273,8 +273,8 @@ int fd3_cuda_expert_profile(fd3_model* model, const uint32_t* counts, uint32_t l
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("expert profile setup failed"); }
 
-int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
-              fd3_sink sink, void* context) try {
+static int speak(const fd3_model* model, const char* text, const fd3_options* opt,
+                 fd3_sink sink, void* context, std::vector<fd3::Reference>* references) try {
     error_text[0] = 0;
     if (!model || !sink || !opt || opt->size != sizeof(*opt)) return failed("invalid fd3_speak arguments");
     if (opt->sampling < FD3_STANDARD || opt->sampling > FD3_RAS) return failed("invalid sampling mode");
@@ -283,6 +283,12 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     auto prompt=resources.tokenizer.encode(text,model->references);
     fd3::Request request{std::move(prompt.tokens), opt->seed, opt->max_frames,
         {static_cast<fd3::Mode>(opt->sampling), opt->temperature, opt->top_k, opt->top_p, opt->epsilon},std::move(prompt.audio),prompt.prefix};
+    std::vector<fd3::Reference> next;
+    if (references) {
+        auto& ref=next.emplace_back();
+        ref.transcript=text;
+        request.capture=&ref.codes;
+    }
     std::ofstream trace;
     if (opt->trace_path) {
         auto path = std::filesystem::path(reinterpret_cast<const char8_t*>(opt->trace_path));
@@ -304,6 +310,10 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
                  reason == fd3::Finish::limit ? "length" : "cancelled") << '\n';
         trace.close();
     }
+    if (references && reason == fd3::Finish::eos && !next.front().codes.empty()) {
+        resources.tokenizer.encode("<|speaker:0|>",next);
+        references->swap(next);
+    }
     error_text[0] = 0;
     return reason == fd3::Finish::eos ? FD3_OK :
            reason == fd3::Finish::limit ? FD3_LIMIT : FD3_CANCELLED;
@@ -311,5 +321,15 @@ int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
     return failed(e.what());
 } catch (...) {
     return failed("generation failed");
+}
+
+int fd3_speak(const fd3_model* model, const char* text, const fd3_options* opt,
+              fd3_sink sink, void* context) {
+    return speak(model,text,opt,sink,context,nullptr);
+}
+
+int fd3_speak_and_reference(fd3_model* model, const char* text, const fd3_options* opt,
+                            fd3_sink sink, void* context) {
+    return speak(model,text,opt,sink,context,model ? &model->references : nullptr);
 }
 }

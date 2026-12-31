@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
         fd3_open_preloaded(NULL) || !strlen(fd3_error()) ||
         fd3_cuda_ex(NULL,40,0,0,1,0)!=FD3_ERROR ||
         fd3_cuda(NULL, 40, 0, 0, 0) != FD3_ERROR ||
+        fd3_speak_and_reference(NULL, NULL, &opt, NULL, NULL) != FD3_ERROR ||
         fd3_speak(NULL, NULL, &opt, NULL, NULL) != FD3_ERROR) return 1;
     fd3_close(NULL);
     if (argc == 1) return 0;

@@ -16,10 +16,10 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from . import Finish
-from ._audio import Audio, CodecUnavailable
+from ._audio import Audio, CodecUnavailable, EmptyAudio
 from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, decode_wav, legacy_speech,
                         parse_json, registration, speech, voice_name)
-from .pool import Busy, cpu_pool, cuda_pool
+from .pool import Busy, _LIMIT_HINT, cpu_pool, cuda_pool
 from .session import _int
 
 
@@ -148,12 +148,20 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[!-~]{1,128}", client) or len(self.headers.get_all("X-FD3-Client")) != 1:
                 raise Problem("Expected one printable client identifier", "X-FD3-Client")
             req.settings["client_id"] = client
+        # Batch writes a file but uses the same checked PCM transport as bench.
+        buffered = req.fmt != "pcm" or self.headers.get("X-FD3-Complete") == "1"
+        if buffered and "max_frames" not in req.settings:
+            req.settings["complete"] = True
         finish = self.server.pool.speak(req.text, output.write, wait_s=wait,
                                         cancelled=self._cancelled, **req.settings)
         if self._cancelled():
             raise ConnectionAbortedError
         if finish == Finish.CANCELLED:
             raise Problem("Generation cancelled", status=503, code="cancelled")
+        if finish == Finish.LIMIT and "max_frames" not in req.settings:
+            if buffered:
+                raise Problem(_LIMIT_HINT, "input", status=422, code="context_length_exceeded")
+            self.log_message("X-Finish: limit. %s", _LIMIT_HINT)
         if not req.legacy and not output.received:
             raise Problem("No audio produced", status=500, code="empty_audio")
         reason = finish.name.lower()
@@ -314,7 +322,10 @@ class Handler(BaseHTTPRequestHandler):
                     except TimeoutError:
                         pass
         except KeyError:
-            self._error(404, "Voice not registered", "voice_not_found", "voice")
+            message = "Voice not registered"
+            if self.command == "POST":
+                message += ". Use 'default' or a voice listed at /v1/audio/voices"
+            self._error(404, message, "voice_not_found", "voice")
         except (Busy, Deadline) as exc:
             if isinstance(exc, Deadline) or monotonic() >= self.deadline:
                 self._error(504, "Request deadline expired", "timeout", "timeout_ms")
@@ -324,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "Invalid prompt, reference or context length", "invalid_request")
         except CodecUnavailable as exc:
             self._error(503, str(exc), "codec_unavailable")
+        except EmptyAudio:
+            self._error(500, "No audio produced", "empty_audio")
         except RuntimeError:
             self._error(500, "Generation failed", "generation_failed")
 

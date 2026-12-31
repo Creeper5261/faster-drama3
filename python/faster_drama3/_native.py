@@ -83,6 +83,8 @@ def load(path=None):
         declare("cuda_auto_ex", c.c_int, P, c.POINTER(Plan), U32)
     declare("defaults", c.c_int, c.POINTER(Options), U32)
     declare("speak", c.c_int, P, c.c_char_p, c.POINTER(Options), Sink, P)
+    if hasattr(lib, "fd3_speak_and_reference"):
+        declare("speak_and_reference", c.c_int, *lib.fd3_speak.argtypes)
     declare("error", c.c_char_p)
     declare("close", None, P)
     return lib

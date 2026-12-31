@@ -268,7 +268,7 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 .\fd3.exe batch --port 8000 script.jsonl -o takes --resume
 ```
 
-每条台词按行号生成 WAV 和回执。单角色也可以用每行一句的 UTF-8 文本。重试时保持服务实例和已完成行不变。更换角色录音或重启服务后，改用新的输出目录。
+每条台词按行号生成 WAV 和回执。单角色也可以用每行一句的 UTF-8 文本。用 `--resume` 续跑时，保持服务实例、已完成的台词、角色录音和参数（包括种子和本地推理的 `--positions`）不变。删改已完成的台词或更换配置后，请换个输出目录，保留原录音。
 
 ## 接入已有应用
 
@@ -278,6 +278,8 @@ RTX 4060 Laptop 8 GB 搭配 i7-13650HX、48 GB 内存，使用 Windows 11 或 WS
 | SillyTavern | OpenAI 兼容语音接口 | `http://127.0.0.1:8000/v1/audio/speech` |
 | 自研应用 | 模型 / 声音 | `drama-3` / `default` 或已注册的角色名 |
 
+第一次接入时，Open WebUI 的声音填 `default`。在 SillyTavern 的 **Available Voices** 里填 `default`，再把它分配给角色。`alloy` 等名称需要先注册才能用。
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
 Invoke-RestMethod http://127.0.0.1:8000/v1/audio/voices
@@ -286,6 +288,12 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 ```
 
 目前语速使用 1.0。服务默认仅监听本机回环地址，没有身份认证，请勿暴露到公网。容器内的回环地址指向容器自身。
+
+**长台词（源码版）。** 通过 HTTP 请求 WAV、MP3 或使用 `pool.save()`、`fd3 batch` 时，FD3 会扣除提示和参考录音占用的空间，预估剩下的上下文能读多长。长文会提前分段，相邻短句尽量一起读。触及上限时只拆短当前段重试。没有指定声音时，直接复用首段生成的音频码作参考。
+
+拆开的台词会保留说话人标签和 `[pause]` 等提示，`<whisper>别出声</whisper>` 这样的片段不会被拆开。多人对白建议为每位角色提供参考录音，并在每份参考文本开头标明对应的 `<|speaker:N|>`。每个文件上限为 4096 帧（约 190 秒）。遇到 HTTP 422 时，请缩短台词或调大 `--positions`。
+
+实时 PCM 和显式设置 `max_frames` 的试听保留原有限制。可查看 `X-Finish` 判断是自然结束（`eos`）还是达到上限（`limit`），PCM 的标记在响应尾部。使用 0.1.0 时，请先调大 `--positions` 或自行分句。
 
 ## 硬件与测速
 

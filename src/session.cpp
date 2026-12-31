@@ -281,6 +281,7 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
             *trace << ' ' << elapsed() << std::endl;
         }
         last = *frame;
+        if (request.capture) request.capture->push_back(last);
         pending.push_back(last);
         // Build playback credit gradually before switching to full DAC blocks.
         size_t chunk = early_chunks && i<=32 ? 4 : 8;
