@@ -1,0 +1,30 @@
+[
+  {
+    "kind": "audio",
+    "url": "https://files.pythonhosted.org/packages/24/a5/100a7c200e696b2756838b0bdb83e9cf96f62e524d44d43daba0a8e9d6fe/sherpa_onnx-1.13.8-cp314-cp314-win_amd64.whl",
+    "sha256": "1ced230bdd02f4d50106ce5c41e5f9142b45248e67ca532c84439d0475932bb8"
+  },
+  {
+    "kind": "audio",
+    "url": "https://files.pythonhosted.org/packages/94/38/64356ad97f68fffcf01fe7545407ad18a2ea86c1ffae5b0950f7fac73638/sherpa_onnx_core-1.13.8-py3-none-win_amd64.whl",
+    "sha256": "5579e80196d516e6dae23c8f629292ce3142ab8869925d32b94612fd86f93733"
+  },
+  {
+    "kind": "notice",
+    "file": "SenseVoice-MODEL_LICENSE.md",
+    "url": "https://raw.githubusercontent.com/QwenAudio/SenseVoice/main/MODEL_LICENSE.md",
+    "sha256": "43e61671aac902b3b60ca4f86f66c0e2b682f1326140ff3a7a7f602b184d8f91"
+  },
+  {
+    "kind": "notice",
+    "file": "onnxruntime-LICENSE",
+    "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE",
+    "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+  },
+  {
+    "kind": "notice",
+    "file": "onnxruntime-ThirdPartyNotices.txt",
+    "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt",
+    "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+  }
+]

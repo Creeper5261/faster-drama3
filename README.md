@@ -98,6 +98,8 @@ For a recording without a transcript, install `faster-drama3[server,asr]` and st
 
 The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. With `--asr`, only the first transcription loads the recognizer. It downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
 
+For the separate [Windows WebUI bundle](packaging/windows/portable/README.md), extract the entire ZIP and double-click **启动配音.cmd**. The offline edition includes Q4_K and local transcription. The download edition retrieves Q4_K on first use or reuses the same file from `models/`.
+
 ### Serving several callers
 
 For two simultaneous requests on a laptop, start one server and point both clients at it. Use one session if the first sound matters more than combined throughput.

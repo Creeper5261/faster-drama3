@@ -1,0 +1,45 @@
+# Windows WebUI 整合包
+
+将整包解压到本机可写目录，双击 **启动配音.cmd**。页面会在默认浏览器打开，只监听本机。输入文字即可试听。参考录音可选，上传 WAV 后留空原文会在本机自动转写。关闭命令行窗口会停止服务。
+
+| 版本 | 首次启动 | 以后启动 |
+| --- | --- | --- |
+| 离线完整版 | 直接使用包内的 Drama 3 Q4_K 和 SenseVoiceSmall | 无需联网 |
+| 分离版 | 内置 SenseVoiceSmall，缺少 Q4_K 时从指定仓库下载 | 复用本地模型 |
+
+已有对应版本的 GGUF 时，放在 `models/drama3-Q4_K.gguf`。分离版下载中断后，再次双击即可续传。下载器在 SHA-256 校验通过后才会写入正式文件名。请使用支持硬链接的本地 NTFS 目录下载。升级时将程序解压到新目录，复用原有权重即可。
+
+两个版本都需要 Windows x64、受支持的 NVIDIA 显卡和兼容 CUDA 13 的驱动。仅包含通用基座，无角色录音或适配器。使用服务器原有的本地试听页和推理路径。默认 4 GiB 显存预算，单会话常驻，转写按需在 CPU 加载。
+
+## Building local candidates
+
+Use the release native products built with static MinGW runtimes, their audited notices, Python 3.10+, GNU objdump and Windows PowerShell. Populate `cache` with the files from [runtime.lock.json](../runtime.lock.json) except the GCC archive, plus [extra.lock.json](extra.lock.json). Use the filename from the URL unless a `file` field is supplied. The builder installs these private runtimes from the cache and needs no network.
+
+Put the pinned [GGUF](https://huggingface.co/dat218/faster-drama3-GGUF/tree/0f31f7a20aa51bfa7c1fc16432972ef7998f8bb6), its LICENSE and its Notice under `weights`. Put [model.int8.onnx and tokens.txt](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `asr`. Keep all model files and build products outside the Git worktree.
+
+```powershell
+$inputs = @('--native', '../native', '--notices', '../notices', '--cache', '../cache',
+            '--terms', '../weights', '--asr', '../asr')
+python packaging/windows/build_webui.py @inputs --q4 ../weights/drama3-Q4_K.gguf --output ../offline.zip
+python packaging/windows/build_webui.py @inputs --output ../download.zip
+```
+
+The download build uses the project's pinned Hugging Face artifact by default. For a published ModelScope copy, supply `--modelscope OWNER/REPO --revision COMMIT` in the download build. Verify the repository serves the identical GGUF and notices and supports anonymous byte ranges before distributing it. The download URL changes, the pinned checksums stay the same. No account or SDK is required to run either edition.
+
+## Acceptance
+
+Extract to a fresh directory and close any running instance from that directory. Use a machine with enough free GPU memory. The first smoke check runs the shipped launcher with a clean user profile, system-only PATH and invalid HTTP proxies. The second uses temporary NTFS hard links and installs a test-only audit hook in both the launcher and server. It rejects outgoing Python connections and checks the requested browser address without opening a tab. Check the browser launch by double-clicking the command file on a disconnected machine before public distribution.
+
+```powershell
+python -B tests/portable_webui.py
+python -B packaging/windows/smoke_webui.py ../extracted
+python -B packaging/windows/smoke_webui.py ../extracted --audit
+```
+
+These checks use real warmup, WAV, ASR, reference-conditioned synthesis, PCM and repeated default voice requests. The smoke test never fetches weights. Test any newly deployed download source separately, including cancellation and resumption.
+
+The launcher owns one local server. A second launch reopens the same address. Ctrl+C closes the owner pipe to let the server shut down. If the child is still stuck after 15 seconds, the launcher terminates only that child. On Windows this also bounds a possible wait during native library teardown.
+
+## Distribution
+
+Built with Fish Audio. The [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE) governs the model. Include the original agreement, Notice and changes. Review the user terms required by section IV(b) before external distribution. SenseVoiceSmall is by Alibaba Group's FunAudioLLM / FunASR team. See the [model terms](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) and [third-party notices](notices.txt). Review the [CUDA redistribution terms](https://docs.nvidia.com/cuda/eula/) and applicable library source and relinking obligations for each release. Building a local ZIP does not publish it.

@@ -98,6 +98,8 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 转写由 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 在 CPU 上完成。启用 `--asr` 后，首次转写时才加载识别模型。服务会把 [sherpa-onnx 的 INT8 版模型和词表](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 下载到 `FD3_HOME` 下。离线使用可传 `--asr 目录`，目录中放上述版本的 `model.int8.onnx`、`tokens.txt`。音频只在本机处理。
 
+拿到 [Windows 试听整合包](packaging/windows/portable/README.md) 后，完整解压，双击 **启动配音.cmd**。离线版已内置 Q4_K 和转写模型。分离版首次启动时下载 Q4_K，已有同款权重可放到 `models/drama3-Q4_K.gguf` 直接复用。
+
 ### 多个应用共用服务
 
 笔记本上同时生成两条语音，只需启动一个服务，让两个客户端连接同一地址。更看重首包延迟时，建议用单路。
