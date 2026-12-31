@@ -7,7 +7,7 @@ Start with one session. A larger VRAM budget lets the planner keep more routed e
 | Workload | Start with | Check next |
 |---|---|---|
 | Interactive speech | 4 GiB, compact Tower, one session | First PCM and playback stalls |
-| Long narration | Increase positions or split on sentence boundaries | Prompt length, EOS and first-packet delay |
+| Long narration | Use automatic splitting for file output or increase positions for streaming | Prompt length, EOS and first-packet delay |
 | Recurring characters | Keep one server running and reuse a registered voice | First use and cached requests separately |
 | Two clients | Two sessions and enough context for both | Aggregate throughput and per-client latency |
 
@@ -15,7 +15,7 @@ Start with one session. A larger VRAM budget lets the planner keep more routed e
 
 Use Q4_K for the default model (`drama-3`). The optional `drama-3-q8` has its own [Hugging Face file](https://huggingface.co/dat218/faster-drama3-GGUF), pinned revision, checksums and cache entry. Both models can stay registered. See the [matched benchmarks](benchmark.md#q4_k-and-q8_0-routed-experts) before choosing a format for concurrent playback.
 
-Both the 0.1.0 wheel and Windows ZIP include Q8_0 support. To upgrade from a preview wheel and try the model, run
+The wheel and Windows ZIP both support Q8_0. To upgrade and try the model, run
 
 ```sh
 python -m pip install -U faster-drama3
