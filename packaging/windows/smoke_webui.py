@@ -1,0 +1,144 @@
+"""Check an extracted Windows WebUI with real CUDA inference and local ASR."""
+import argparse
+import base64
+from hashlib import sha256
+from http.client import HTTPConnection
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import wave
+
+
+def request(port, path, body=None):
+    conn = HTTPConnection("127.0.0.1", port, timeout=120)
+    try:
+        headers = {"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+        conn.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
+        with conn.getresponse() as response:
+            data = response.read()
+            if response.status != 200:
+                raise RuntimeError(path, response.status, data[:512])
+            return json.loads(data) if "json" in response.getheader("Content-Type") else data
+    finally:
+        conn.close()
+
+
+def speak(port, text, **extra):
+    body = dict(model="drama-3", voice="default", input=text, response_format="wav",
+                sample_rate=44100, seed=17)
+    body.update(extra)
+    data = request(port, "/v1/audio/speech", body)
+    if body["response_format"] == "pcm":
+        return data
+    with wave.open(io.BytesIO(data)) as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 44100)
+        pcm = wav.readframes(wav.getnframes())
+        assert len(pcm) > 1000 and any(pcm)
+        print(text, len(pcm), sha256(pcm).hexdigest(), flush=True)
+    return data
+
+
+def exercise(port):
+    for url in ("/", "/preview.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
+        assert request(port, url)
+    initial = request(port, "/health")
+    assert initial["ready"] and initial["placement"]["device"] == "cuda"
+    assert not initial["asr"]["loaded"]
+    speak(port, "你好，欢迎来试听。", max_frames=8)
+    wav = speak(port, "周末一起去看电影吧！")
+    assert not request(port, "/health")["asr"]["loaded"]
+    ref = dict(audio=base64.b64encode(wav).decode())
+    ref["transcript"] = request(port, "/preview/transcribe", ref)["text"]
+    print("ASR", ref["transcript"], flush=True)
+    assert "电影" in ref["transcript"] and request(port, "/health")["asr"]["loaded"]
+    text = "先订两张票吧。"
+    result = speak(port, text, references=[ref])
+    with wave.open(io.BytesIO(result)) as audio:
+        assert audio.readframes(audio.getnframes()) == speak(port, text, references=[ref], response_format="pcm")
+    assert wav == speak(port, "周末一起去看电影吧！")
+
+
+def instrument(root, dest):
+    # Exercise both embedded interpreters. Never edit the extracted runtime.
+    shutil.copytree(root, dest, copy_function=os.link,
+                    ignore=shutil.ignore_patterns("python314._pth", "data", "sitecustomize.py"))
+    runtime = dest / "app/bin/runtime"
+    paths = (root / "app/bin/runtime/python314._pth").read_bytes()
+    (runtime / "python314._pth").write_bytes(paths + b"\nimport site\n")
+    (runtime / "sitecustomize.py").write_text("""
+import sys
+print('OFFLINE AUDIT', sys.executable, file=sys.stderr, flush=True)
+def deny(event, args):
+    if event in ('socket.connect', 'socket.sendto', 'urllib.Request'):
+        print('UNEXPECTED NETWORK ACCESS', event, file=sys.stderr, flush=True)
+        raise PermissionError(event)
+    if event == 'os.startfile':
+        print('BROWSER', args[0], file=sys.stderr, flush=True)
+        raise OSError('No browser in test')
+sys.addaudithook(deny)
+""", encoding="ascii")
+    return dest
+
+
+def smoke(root, audit):
+    if not (root / "models/drama3-Q4_K.gguf").is_file():
+        raise ValueError("Provide a fully populated directory. This test never downloads weights.")
+    system = Path(os.environ["SystemRoot"])
+    command = [system / "System32/cmd.exe", "/d", "/c", "启动配音.cmd"]
+    if not audit:
+        command.append("--no-browser")
+    with TemporaryDirectory(dir=root.parent) as tmp:
+        home = Path(tmp)
+        if audit:
+            root = instrument(root, home / "offline")
+        env = dict(SystemRoot=str(system), WINDIR=str(system), USERPROFILE=tmp, TEMP=tmp, TMP=tmp,
+                   APPDATA=tmp, LOCALAPPDATA=tmp, PATH=f"{system}/System32;{system}",
+                   HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
+        options = dict(cwd=root, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+        log = home / "run.log"
+        address = root / "app/data/port"
+        if address.exists():
+            raise RuntimeError("Start from a fresh extraction with no server running")
+        with log.open("wb") as output, subprocess.Popen(
+                command + ["--exit-on-stdin-eof"], stdin=subprocess.PIPE, stdout=output,
+                stderr=subprocess.STDOUT, **options) as child:
+            try:
+                deadline = time.monotonic() + 120
+                while child.poll() is None and time.monotonic() < deadline:
+                    if address.is_file() and address.stat().st_size:
+                        break
+                    time.sleep(0.2)
+                else:
+                    raise RuntimeError("Server failed to start")
+                port = int(address.read_text("ascii"))
+                repeat = subprocess.run(command + (["--no-browser"] if audit else []),
+                                        input=b"", capture_output=True, timeout=10, **options)
+                assert repeat.returncode == 0 and f"127.0.0.1:{port}/".encode() in repeat.stdout
+                exercise(port)
+            finally:
+                child.stdin.close()
+                try:
+                    child.wait(timeout=45)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+                data = log.read_bytes()
+                print(data.decode("utf-8", "replace")[-1400:])
+            assert child.returncode == 0 and not address.exists()
+            assert b"UNEXPECTED NETWORK ACCESS" not in data and b"Traceback" not in data
+            if audit:
+                assert data.count(b"OFFLINE AUDIT") == 2 and b"fd3-server.exe" in data
+                assert f"BROWSER http://127.0.0.1:{port}/".encode() in data
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--audit", action="store_true")
+    args = parser.parse_args()
+    smoke(args.directory.resolve(), args.audit)
