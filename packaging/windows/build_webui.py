@@ -117,7 +117,9 @@ def build(native, notices, cache, terms, asr, output, q4=None, modelscope=None, 
                 config = dict(card=card, revision=revision or Q4.revision)
                 archive.writestr("app/download.json", json.dumps(config))
                 command = command.replace("%*", "--download %*")
-                edition = (f"分离版。首次启动自动从 {card} 下载 Q4_K，可断点续传。\n"
+                sources = ("默认使用魔搭，Hugging Face 实测更快时优先用它。断线后自动换源续传。"
+                           if modelscope else "从 Hugging Face 下载，可断点续传。")
+                edition = (f"分离版。首次启动自动下载 Q4_K，无需登录。{sources}\n"
                            f"已有相同模型可放在 models/{Q4.file}，跳过下载。转写模型已内置。")
             guide = (PORTABLE / "guide.txt").read_text("utf-8").format(edition=edition)
             archive.writestr("启动配音.cmd", command.replace("\n", "\r\n"))

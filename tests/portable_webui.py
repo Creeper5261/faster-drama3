@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -34,6 +36,11 @@ class Portable(unittest.TestCase):
         self.model.write_bytes(self.data)
         self.q4 = launch.Q4._replace(size=len(self.data), digest=sha256(self.data).hexdigest(),
                                      terms={"Notice": sha256(b"notice").hexdigest()})
+        self.mirror = self.q4._replace(card="https://modelscope.cn/models/org/repo", revision="v1")
+        for key, value in (("SAMPLE", 32), ("SAMPLE_SHA", sha256(self.data[:32]).hexdigest())):
+            sample = patch.object(launch, key, value)
+            sample.start()
+            self.addCleanup(sample.stop)
         (self.root / "Notice").write_bytes(b"notice")
         for target in (build_webui, launch):
             pin = patch.object(target, "Q4", self.q4)
@@ -108,11 +115,93 @@ class Portable(unittest.TestCase):
         response.headers = {"Content-Range": f"bytes 4-{self.q4.size-1}/{self.q4.size}"}
         self.network.side_effect = None
         self.network.return_value = response
-        path, _ = launch.prepare(self.folder, source)
+        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
+            path, _ = launch.prepare(self.folder, source)
         self.network.assert_called_once_with(f"https://modelscope.cn/models/org/repo/resolve/v1/{self.q4.file}",
                                              anonymous=True, Range="bytes=4-")
         self.assertTrue(self.q4.matches(path))
         self.assertFalse(partial.exists())
+
+    def reply(self, body, start=0, end=None):
+        response = io.BytesIO(body)
+        response.status = 206
+        end = len(self.data) - 1 if end is None else end
+        response.headers = {"Content-Range": f"bytes {start}-{end}/{len(self.data)}"}
+        return response
+
+    def test_anonymous_race_rejects_corrupt_and_non_range_samples(self):
+        for bad in ("hash", "range", "timeout"):
+            calls = []
+
+            def get(url, **kwargs):
+                calls.append((url, kwargs))
+                if url == self.q4.url:
+                    return self.reply(self.data[:32], end=31)
+                if bad == "timeout":
+                    raise TimeoutError()
+                response = self.reply(bytes(32) if bad == "hash" else self.data[:32], end=31)
+                if bad == "range":
+                    response.status = 200
+                return response
+
+            self.network.side_effect = get
+            self.assertEqual(launch._prefer(self.mirror), (self.q4, self.mirror))
+            self.assertCountEqual([u for u, _ in calls], [self.q4.url, self.mirror.url])
+            for _, options in calls:
+                self.assertEqual(options, {"anonymous": True, "timeout": launch.PROBE_SECONDS,
+                                           "Range": "bytes=0-31"})
+
+    def test_blocked_endpoint_does_not_hold_up_the_faster_source(self):
+        for slow, fast in ((self.q4, self.mirror), (self.mirror, self.q4)):
+            unblock, finished = Event(), Event()
+
+            def get(url, **kwargs):
+                if url == slow.url:
+                    unblock.wait(4)
+                    finished.set()
+                return self.reply(self.data[:32], end=31)
+
+            self.network.side_effect = get
+            try:
+                start = monotonic()
+                self.assertEqual(launch._prefer(self.mirror), (fast, slow))
+                self.assertLess(monotonic() - start, 2)
+            finally:
+                unblock.set()
+                self.assertTrue(finished.wait(2))
+
+    def test_unavailable_probes_default_to_domestic(self):
+        self.network.side_effect = TimeoutError()
+        self.assertEqual(launch._prefer(self.mirror), (self.mirror, self.q4))
+
+    def test_mid_download_switch_preserves_bytes_and_checks_digest(self):
+        self.build(modelscope="org/repo", revision="v1")
+        source = json.loads((self.app / "download.json").read_text())
+        for first, second in [(self.mirror, self.q4), (self.q4, self.mirror)]:
+            self.network.reset_mock()
+            self.network.side_effect = [self.reply(self.data[:42]), self.reply(self.data[42:], start=42)]
+            with patch.object(launch, "_prefer", return_value=(first, second)):
+                path, _ = launch.prepare(self.folder, source)
+            self.assertTrue(self.q4.matches(path))
+            self.assertEqual([(c.args[0], c.kwargs["Range"]) for c in self.network.call_args_list],
+                             [(first.url, "bytes=0-"), (second.url, "bytes=42-")])
+            self.assertFalse(list(self.folder.glob("*.part")))
+            path.rename(self.root / (first.revision + ".ok"))
+
+    def test_local_and_integrity_errors_never_switch(self):
+        self.build(modelscope="org/repo", revision="v1")
+        source = json.loads((self.app / "download.json").read_text())
+        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
+            with patch.object(models, "disk_usage") as usage:
+                usage.return_value.free = 0
+                with self.assertRaisesRegex(OSError, "more bytes"):
+                    launch.prepare(self.folder, source)
+                self.network.assert_not_called()
+            self.network.side_effect = [self.reply(bytes(len(self.data)))]
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                launch.prepare(self.folder, source)
+            self.network.assert_called_once()
+            self.assertFalse((self.folder / self.q4.file).exists())
 
     def test_shutdown_grace_and_bounded_recovery(self):
         child = Mock()

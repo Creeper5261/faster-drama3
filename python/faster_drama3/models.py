@@ -90,7 +90,15 @@ def _hub_token():
     return get_token()
 
 
-def _open(url, *, anonymous=False, **headers):
+class _SourceError(ValueError):
+    """The remote source refused or returned an invalid range."""
+
+
+class _Interrupted(OSError):
+    """A network read failed. The existing partial can be resumed."""
+
+
+def _open(url, *, anonymous=False, timeout=60, **headers):
     token = _hub_token() if not anonymous and url.startswith("https://huggingface.co/") else None
     opener = build_opener(_HTTPS)
     while True:
@@ -99,14 +107,14 @@ def _open(url, *, anonymous=False, **headers):
             # Signed CDN redirects must never receive the user's Hub credentials.
             request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
-            return opener.open(request, timeout=60)
+            return opener.open(request, timeout=timeout)
         except HTTPError as exc:
             exc.close()
             if exc.code not in (401, 403):
                 raise
             if not token or not url.startswith(f"{CARD}/resolve/"):
                 card = url.partition("/resolve/")[0]
-                raise ValueError(f"HTTP {exc.code} downloading the model. Check {card} and your network.") from None
+                raise _SourceError(f"HTTP {exc.code} downloading the model. Check {card} and your network.") from None
             # A stale local login must not block the public download. Retry once anonymously.
             token = None
 
@@ -135,6 +143,34 @@ def _terms(path, artifact):
             raise ValueError(f"Existing {name} differs from the distribution. Kept unchanged")
 
 
+def _read_range(response, start, end, size):
+    if response.status == 206:
+        if response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
+            raise _SourceError("Unexpected byte range. Partial download retained")
+    elif response.status != 200 or start or end != size - 1:
+        raise _SourceError("Source refused resume. Partial download retained")
+    length = response.headers.get("Content-Length")
+    if length is not None and length != str(end + 1 - start):
+        raise _SourceError("Unexpected download length")
+    remaining = end + 1 - start
+    while remaining:
+        amount = min(CHUNK, remaining)
+        data = response.read(amount)
+        if not data or len(data) > amount:
+            raise OSError("Unexpected end or size of model download")
+        remaining -= len(data)
+        yield data
+
+
+def _remote_chunks(artifact, start):
+    # Wrap network failures only. Local write errors must not trigger a mirror retry.
+    try:
+        with _open(artifact.url, anonymous=artifact.card != CARD, Range=f"bytes={start}-") as response:
+            yield from _read_range(response, start, artifact.size - 1, artifact.size)
+    except (HTTPException, OSError) as exc:
+        raise _Interrupted(f"Download interrupted ({type(exc).__name__}). Repeat to resume") from exc
+
+
 def _download(file, artifact, directory):
     size = artifact.size
     start = file.seek(0, os.SEEK_END)
@@ -147,28 +183,12 @@ def _download(file, artifact, directory):
     if free < remaining:
         raise OSError(f"Need {remaining:,} more bytes for the model, only {free:,} available. "
                       "Choose another destination or reuse a compatible GGUF")
-    try:
-        with _open(artifact.url, anonymous=artifact.card != CARD, Range=f"bytes={start}-") as response:
-            if response.status == 206:
-                if response.headers.get("Content-Range") != f"bytes {start}-{size-1}/{size}":
-                    raise ValueError("Unexpected byte range. Partial download retained")
-            elif response.status != 200 or start:
-                raise ValueError("Source refused resume. Partial download retained")
-            length = response.headers.get("Content-Length")
-            if length is not None and int(length) != size - start:
-                raise ValueError("Unexpected download length")
-            last = 0
-            while file.tell() < size:
-                amount = min(CHUNK, size - file.tell())
-                data = response.read(amount)
-                if not data or len(data) > amount:
-                    raise OSError("Unexpected end or size of model download")
-                file.write(data)
-                if monotonic() - last >= 5:
-                    print(f"Downloaded {file.tell() / size:.1%}", file=sys.stderr, flush=True)
-                    last = monotonic()
-    except (HTTPException, OSError) as exc:
-        raise OSError(f"Download interrupted ({type(exc).__name__}). Repeat to resume") from exc
+    last = 0
+    for data in _remote_chunks(artifact, start):
+        file.write(data)
+        if monotonic() - last >= 5:
+            print(f"Downloaded {file.tell() / size:.1%}", file=sys.stderr, flush=True)
+            last = monotonic()
 
 
 def _lock(file):

@@ -1,18 +1,78 @@
 """Entry point for the extracted Windows WebUI, using only its private runtime."""
 import argparse
+from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import subprocess
 import sys
 from threading import Event, Thread
+from time import monotonic
 
 from faster_drama3 import _asr, models, server
 
 APP = Path(__file__).resolve().parent
 MODELS = APP.parent / "models"
 Q4 = models.ARTIFACTS["q4_k"]
+# SHA-256 of the first MiB of the pinned Q4, including the GGUF header.
+SAMPLE = 1024 * 1024
+SAMPLE_SHA = "ea3b89d500137542c682cafdc2091276b934789fea1c6e58d677f773cd52d952"
+PROBE_SECONDS = 6
+
+
+def _probe(artifact, results):
+    # Include connection setup and CDN redirects in the time to a usable sample.
+    ok = False
+    try:
+        with models._open(artifact.url, anonymous=True, timeout=PROBE_SECONDS,
+                          Range=f"bytes=0-{SAMPLE - 1}") as response:
+            digest = sha256()
+            for block in models._read_range(response, 0, SAMPLE - 1, artifact.size):
+                digest.update(block)
+            ok = digest.hexdigest() == SAMPLE_SHA
+    except (OSError, HTTPException, ValueError):
+        pass
+    results.put((artifact, ok))
+
+
+def _prefer(mirror):
+    """Race equal ranges without letting a blocked DNS lookup stall startup."""
+    results = Queue()
+    deadline = monotonic() + PROBE_SECONDS
+    for item in (mirror, Q4):
+        Thread(target=_probe, args=(item, results), daemon=True).start()
+    preferred = mirror
+    for _ in range(2):
+        try:
+            item, ok = results.get(timeout=max(0, deadline - monotonic()))
+        except Empty:
+            break
+        if ok and item == mirror:
+            return mirror, Q4
+        if ok:
+            preferred = Q4
+            # Prefer the domestic endpoint when completion times are nearly tied.
+            deadline = min(deadline, monotonic() + 0.15)
+    return (preferred, mirror if preferred == Q4 else Q4)
+
+
+def _obtain(path, artifact):
+    if artifact == Q4:
+        # Compatibility with HF-only download configurations.
+        models._fetch(path, Q4)
+        return
+    print("正在测试魔搭和 Hugging Face 下载速度…", flush=True)
+    first, second = _prefer(artifact)
+    print(f"下载源  {first.card}", flush=True)
+    try:
+        models._fetch(path, first)
+    except (models._Interrupted, models._SourceError):
+        # Same digest, same locked partial. Never retry local errors or failed integrity checks.
+        print(f"下载源连接中断，切换到 {second.card} 续传。", flush=True)
+        models._fetch(path, second)
 
 
 def prepare(folder, source):
@@ -33,9 +93,8 @@ def prepare(folder, source):
         ):
             raise ValueError("下载源配置有误，请重新解压程序包。")
         print(f"首次启动，正在下载 {Q4.file}，完成后自动启动。中断后可再次双击续传。", flush=True)
-        print(artifact.card, flush=True)
         try:
-            models._fetch(path, artifact)
+            _obtain(path, artifact)
         except OSError as exc:
             raise OSError(f"下载未完成，重新双击可续传。也可以手动将模型放到 {path}\n{exc}") from exc
     if not path.is_file() or path.stat().st_size != Q4.size:
