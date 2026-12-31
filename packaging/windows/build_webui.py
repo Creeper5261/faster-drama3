@@ -103,6 +103,12 @@ def build(native, notices, cache, terms, asr, output, q4=None, modelscope=None, 
                 archive.write(stage / "app" / name, "app/" + name)
             for name in ("launch.py", "extra.lock.json", "notices.txt"):
                 archive.write(PORTABLE / name, "app/" + ("NOTICES.txt" if name == "notices.txt" else name))
+            version, = re.findall(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', (ROOT / "pyproject.toml").read_text("utf-8"), re.M)
+            archive.writestr("app/version.txt", version)
+            archive.write(PORTABLE / "webui-ed25519.pub", "app/webui-ed25519.pub")
+            archive.write(PORTABLE / "update.py", "app/update.py")
+            update = (PORTABLE / "update.cmd").read_text("utf-8")
+            archive.writestr("检查更新.cmd", update.replace("\n", "\r\n"))
             for name in Q4.terms:
                 archive.write(terms / name, f"models/{Q4.file}.license/{name}")
             for item in _asr._FILES:

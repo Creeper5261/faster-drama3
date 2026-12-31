@@ -7,11 +7,19 @@
 | 离线完整版 | 直接使用包内的 Drama 3 Q4_K 和 SenseVoiceSmall | 无需联网 |
 | 分离版 | 内置 SenseVoiceSmall，缺少 Q4_K 时自动下载 | 复用本地模型 |
 
-已有对应版本的 GGUF 时，放在 `models/drama3-Q4_K.gguf`。分离版下载中断后，再次双击即可续传。下载器在 SHA-256 校验通过后才会写入正式文件名。请使用支持硬链接的本地 NTFS 目录下载。升级时将程序解压到新目录，复用原有权重即可。
+已有对应版本的 GGUF 时，放在 `models/drama3-Q4_K.gguf`。分离版下载中断后，再次双击即可续传。下载器在 SHA-256 校验通过后才会写入正式文件名。请使用支持硬链接的本地 NTFS 目录下载。
 
 双源下载包默认使用魔搭。首次下载时，启动器同时从魔搭和 Hugging Face 匿名试读同一段权重，Hugging Face 更快时会优先使用它。下载中断会尝试从另一站点接着下载。已有模型和离线版均跳过测速，无需登录或配置令牌。
 
 两个版本都需要 Windows x64、受支持的 NVIDIA 显卡和兼容 CUDA 13 的驱动。仅包含通用基座，无角色录音或适配器。使用服务器原有的本地试听页和推理路径。默认 4 GiB 显存预算，单会话常驻，转写按需在 CPU 加载。
+
+## 检查更新
+
+双击 **检查更新.cmd** 即可手动查询。确认安装时输入 `Y`。新版放在原目录旁边，启动时双击新版的 **启动配音.cmd** 即可。正常启动不查询更新，不需要登录。
+
+- 从魔搭和 GitHub Release 查询签名清单，选择可验证的最新稳定版。若只有一个站点可用，仍可检查更新。两站都没有可验证的清单时，旧版可以照常使用。
+- 更新只下载包含程序和转写模型的分离版。已有 Q4_K 通过校验后以 NTFS 硬链接复用，旧版目录保留。需要回退时关闭新版并启动旧版即可。
+- 若检查更新时提示无法验证或版本冲突，稍后再试。手动安装请完整解压到新目录，避免覆盖已有程序。
 
 ## Building local candidates
 
@@ -41,6 +49,14 @@ python -B packaging/windows/smoke_webui.py ../extracted --audit
 These checks use real warmup, WAV, ASR, reference-conditioned synthesis, PCM and repeated default voice requests. By default the test never fetches weights. To test first-run acquisition, extract a separate download edition and run `python -B packaging/windows/smoke_webui.py ../download-test --download-direct`. This opts into a real download or resume and clears application proxies for the test processes. Check the host routing separately if a system VPN is in use.
 
 The launcher owns one local server. A second launch reopens the same address. Ctrl+C closes the owner pipe to let the server shut down. If the child is still stuck after 15 seconds, the launcher terminates only that child. On Windows this also bounds a possible wait during native library teardown.
+
+## Update channel
+
+The client checks `fd3-webui-update.json` on the [Windows mirror](https://modelscope.cn/models/Creeper5261/faster-drama3-WebUI) and the latest stable [GitHub release](https://github.com/Creeper5261/faster-drama3/releases/latest). A regular CLI release without the Windows ZIP and signed manifest does not offer a WebUI upgrade. Each version must identify exactly one download ZIP.
+
+Release the tested `FD3-WebUI-Windows-Download.zip` to the stable GitHub tag `vX.Y.Z` and copy the identical asset to the mirror. Upload the matching signed manifest to each channel after the ZIP is available. The installed client's public key authenticates the manifest. The signed fields are `product` (`faster-drama3-webui-windows-x64-v1`), `version` (`X.Y.Z`), `size` (bytes) and `sha256` (lowercase hex). The `signature` field contains an Ed25519 signature in hex over the other four fields serialized with Python's `json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("ascii")`. Never place signing credentials in the build directory. The original installer and its embedded public key must come from a trusted source.
+
+Run `tests/webui_update.py` with the ZIP's embedded Python on Windows to exercise the shipped OpenSSL library, including rejection of tampered manifests and a mismatched key.
 
 ## Distribution
 
