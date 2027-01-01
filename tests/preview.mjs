@@ -1,9 +1,17 @@
 // Run with node --test tests/preview.mjs (Node 22.7+). No package installation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseLines } from '../python/faster_drama3/web/production.js';
 import { samples } from '../python/faster_drama3/web/pcm.js';
 import { wavFile } from '../python/faster_drama3/web/wav.js';
 import { cueEdit, directionEdit, suggestions } from '../python/faster_drama3/web/studio.js';
+
+test('script lines preserve cues, timestamps and speaker tokens', () => {
+  assert.deepEqual(parseLines('甲：[笑]到了。\n\n乙: 走吧。\r\n12:30 到站\n<|speaker:1|> 好'), [
+    {role:'甲',text:'[笑]到了。'}, {role:'乙',text:'走吧。'},
+    {role:'',text:'12:30 到站'}, {role:'',text:'<|speaker:1|> 好'},
+  ]);
+});
 
 test('directions preserve words, change the last mood and keep delivery cues', () => {
   function edit(text, from, to, cue) {

@@ -45,7 +45,7 @@ def speak(port, text, **extra):
 
 
 def exercise(port):
-    for url in ("/", "/desk.css", "/desk.js", "/cue-tags.js", "/speech-engine.js", "/voice-warmup.js", "/history.js", "/timing.js", "/upload.js",
+    for url in ("/", "/desk.css", "/desk.js", "/production.js", "/cue-tags.js", "/speech-engine.js", "/voice-warmup.js", "/history.js", "/timing.js", "/upload.js",
                  "/preview.js", "/studio.js", "/recordings.js", "/workbench.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
         assert request(port, url)
     initial = request(port, "/health")
@@ -77,14 +77,19 @@ def exercise(port):
     # Exercise the same HTTP path and seed order as the three-take selector.
     refs = [ref, dict(audio=base64.b64encode(result).decode(), transcript=text)]
     before = request(port, "/health")["voices"]
-    lanes = min(2, initial["placement"]["sessions"])
+    assert initial["workspace"]["elastic"]
+    plan = request(port, "/preview/engine", {"batch": 2})["placement"]
+    assert plan["slots"] == initial["placement"]["slots"]
+    lanes = plan["sessions"]
 
     def take(seed):
         return speak(port, "我们一起出发。", references=refs, seed=seed)
 
     with ThreadPoolExecutor(lanes) as pool:
         group = list(pool.map(take, range(17, 20)))
-    after = request(port, "/health")["voices"]
+    trimmed = request(port, "/preview/engine", {"batch": 1})
+    assert trimmed["placement"] == initial["placement"]
+    after = trimmed["voices"]
     assert after["encodes"] - before["encodes"] == 1
     assert after["hits"] - before["hits"] == 5
     assert group == [take(seed) for seed in range(17, 20)]

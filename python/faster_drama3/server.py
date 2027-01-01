@@ -1,7 +1,7 @@
 """Local speech service. Run python -m faster_drama3.server --help."""
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
@@ -29,12 +29,13 @@ _PAGES = {
     "/desk.css": ("desk.css", "text/css"),
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
-       for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
+       for name in ("desk", "production", "cue-tags", "speech-engine", "history", "timing", "upload",
                     "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"
 _TRANSCRIBE = "/preview/transcribe"
+_ENGINE = "/preview/engine"
 _RESIDENCY = "/preview/residency"
 _REFERENCES = "/preview/references"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
@@ -272,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.transcriber is not None:
                 state["asr"] = dict(loaded=getattr(self.server.transcriber, "recognizer", True) is not None,
                                     busy=self.server.asr_lock.locked())
+            if self.server.workspace and pool is not None:
+                state["workspace"] = self.server.workspace.info(pool)
             state["warmup"] = warmup
             ready = (pool is not None and warmup["phase"] != "warming" and not state["closed"]
                      and state["retired"] < pool.capacity)
@@ -299,6 +302,12 @@ class Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
+        if self.command == "POST" and self.path == _ENGINE and self.server.workspace:
+            if origins != ["http://" + hosts[0].lower()]:
+                raise Problem("Local preview only", status=403, code="forbidden")
+            if self.server.warming:
+                raise Busy("引擎预热中")
+            return self._json(200, self.server.workspace.apply(self.server, self._body()))
         if self.command == "POST" and self.path == _REFERENCES and self.server.preview_library:
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
@@ -336,7 +345,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self):
         try:
-            self._dispatch()
+            workspace = self.server.workspace
+            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE)
+            with workspace.use() if guarded else nullcontext():
+                self._dispatch()
         except Problem as exc:
             self._error(exc.status, str(exc), exc.code, exc.param)
             # Unread request bytes can reset the reply on Windows. Allow
@@ -430,6 +442,7 @@ class Server(ThreadingHTTPServer):
         self.request_queue_size = max(self.request_queue_size, min(capacity, socket.SOMAXCONN))
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
+        self.workspace = None
         self.pool = pool
         self.warmup = (dict(phase="warming", mode="calibration") if startup_slots is not None
                        else dict(phase="skipped", mode="off"))
@@ -440,7 +453,7 @@ class Server(ThreadingHTTPServer):
         self.instance_id = uuid4().hex
         self.stats_lock = Lock()
         self.disconnects = 0
-        self._slots = BoundedSemaphore(capacity)
+        self._slots = BoundedSemaphore(max(14, capacity) if preview_library else capacity)
         self.import_queue = None
         if preview_library and transcriber is not None:
             from ._references import TranscriptionQueue
@@ -602,6 +615,8 @@ def _warmup_mode(pool, mode, preload, idle_s, cache_mib):
 
 
 def _prepare_icl(pool, mode):
+    if mode == "off":
+        return mode
     # All forks share this checkpoint. Reserve only one idle lane, once,
     # after calibration and any pressure-driven replan have succeeded.
     with pool.reserve() as lane:
@@ -675,6 +690,13 @@ def _run(args):
     early = early and not voices and args["device"] == "cuda"
     slots = args["sessions"] + args["max_queue"]
     with ExitStack() as stack:
+        workspace = None
+        if preview_library and not voices and not burst and idle_s is None:
+            from ._workspace import Workspace
+            if args["device"] == "cuda" and args["sessions"] == 1:
+                args["elastic"] = True
+            workspace = Workspace(args, stack, _open_pool,
+                                  lambda p: _prepare_icl(p, _warmup_mode(p, icl, preload, None, cache_mib)))
         pool = None if early else stack.enter_context(_open_pool(args))
         if voices:
             print("Encoding registered voices...", file=sys.stderr, flush=True)
@@ -682,13 +704,21 @@ def _run(args):
         with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
                     transcriber=transcriber, idle_control=idle_control, preview_library=preview_library,
                     startup_slots=slots) as server:
+            server.workspace = workspace
             port = server.server_port
             if owner is not None:
                 server.watch_stdin(owner)
             with _listening(server) as listener:
                 if early:
                     print(json.dumps(dict(port=port, ready=False, warmup=server.warmup)), flush=True)
-                    pool = stack.enter_context(_open_pool(args))
+                    try:
+                        pool = stack.enter_context(_open_pool(args))
+                    except Error as exc:
+                        if not workspace or not workspace.args.get("elastic"):
+                            raise
+                        print(f"CUDA setup failed ({exc}). Starting CPU workspace.", file=sys.stderr, flush=True)
+                        pool = stack.enter_context(_open_pool(workspace.cpu_fallback()))
+                        server.idle_control = False
                     server.pool = pool
                 if release_warmup:
                     pool.suspend()

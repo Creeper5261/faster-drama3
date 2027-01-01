@@ -1,7 +1,7 @@
 """Local HTTP protocol tests with a deterministic, model-free PCM source."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from http.client import HTTPConnection, IncompleteRead
 import importlib.util
 import io
@@ -24,6 +24,8 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Busy, Error, Finish, Placement, Pool
+from faster_drama3._workspace import Workspace
+from faster_drama3._protocol import Problem
 from faster_drama3.server import Server, _parser, _prepare_icl, _run, _warmup_mode
 
 
@@ -484,11 +486,70 @@ with Server(Engine()) as server:
                 else:
                     self.fail("no background transcription")
 
+    def test_engine_controls_require_local_origin_and_idle_workspace(self):
+        args = dict(device="cuda", model="drama3-Q4_K.gguf", sessions=1, elastic=True,
+                    vram_mib=0, positions=512)
+        with ExitStack() as stack, Server(self.engine, preview_library=".") as server:
+            self.engine._elastic = True
+            self.engine.placement = SimpleNamespace(slots=40)
+            self.engine.resize = Mock()
+            self.engine.state = lambda: dict(residency={"phase": "resident"})
+            w = Workspace(args, stack, Mock(), Mock())
+            server.workspace = w
+            port = server.server_port
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
+            worker.start()
+            try:
+                def call(body, origin=None):
+                    headers = {"Origin": origin} if origin else {}
+                    return request(port, path="/preview/engine", body=body, **headers)[0]
+
+                origin = f"http://127.0.0.1:{port}"
+                self.assertEqual(call({"batch": 2}), 403)
+                self.assertEqual(call({"batch": 2}, "http://example.com"), 403)
+                self.assertEqual(call({"batch": True}, origin), 400)
+                self.assertEqual(call(dict(w.selection, model="../evil.gguf"), origin), 400)
+                self.assertEqual(call({"batch": 5}, origin), 200)
+                self.engine.resize.assert_called_once_with(2)
+                with w.use():
+                    self.assertEqual(call(dict(w.selection, vram=4096), origin), 503)
+                w.open_pool.assert_not_called()
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_model_swap_rollback(self):
+        args = dict(device="cuda", model="drama3-Q4_K.gguf", sessions=1, elastic=True,
+                    vram_mib=0, positions=512)
+        loads = []
+
+        @contextmanager
+        def opening(config):
+            loads.append(config["vram_mib"])
+            if config["vram_mib"] == 1:
+                raise Error("bad budget")
+            engine = Engine()
+            engine._elastic = config.get("elastic", False)
+            engine.state = lambda: dict(closed=False, residency={"idle_s": None})
+            yield engine
+
+        with ExitStack() as stack:
+            server = SimpleNamespace(pool=stack.enter_context(opening(args)))
+            w = Workspace(args, stack, opening, Mock(return_value="prefix"))
+            with self.assertRaises(Problem):
+                w.apply(server, dict(w.selection, vram=1))
+            self.assertEqual(loads, [0, 1, 0])
+            self.assertEqual(w.selection["vram"], 0)
+            self.assertEqual(server.warmup["phase"], "ready")
+            result = w.apply(server, dict(w.selection, device="cpu", parallel=1))
+            self.assertFalse(result["elastic"])
+            self.assertFalse(server.idle_control)
+
     def test_preview_assets(self):
         for path, mime in (("/", "text/html"), ("/desk.css", "text/css"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
-                             for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
+                             for name in ("desk", "production", "cue-tags", "speech-engine", "history", "timing", "upload",
                                           "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))

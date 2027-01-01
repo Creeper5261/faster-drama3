@@ -240,13 +240,15 @@ def launch(options):
         print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
         serve(["-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
                "--preview-library", str(APP.parent / "voices"),
-               "--vram", "4G", "--compact-tower", "--sessions", str(options.sessions)], address, options)
+               *(["--device", "cpu"] if options.cpu else ["--compact-tower"]),
+               "--sessions", str(options.sessions)], address, options)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", dest="browser", action="store_false")
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--sessions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--exit-on-stdin-eof", action="store_true")
     print("faster-drama3  ·  Built with Fish Audio", flush=True)

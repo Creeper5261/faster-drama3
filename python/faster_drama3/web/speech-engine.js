@@ -68,6 +68,7 @@ export class SpeechEngine {
       model: 'drama-3',
       voice: 'default',
       seed: task.seed,
+      ...(!warm && task.sampling),
       response_format: 'pcm',
       sample_rate: rate,
     };

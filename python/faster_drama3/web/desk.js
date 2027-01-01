@@ -1,3 +1,4 @@
+import { configure, production, showSampling } from './production.js';
 import { cuePalette } from './cue-tags.js';
 import { uploader } from './upload.js';
 let inspected;
@@ -59,7 +60,7 @@ function key(t) {
   return [t.actor, t.text, t.seed, ...t.refs.map(refName)].join(' ').toLowerCase();
 }
 function snapshot(t) {
-  return { actor: t.actor, refs: [...t.refs], seed: t.seed, text: t.text };
+  return { actor: t.actor, refs: [...t.refs], seed: t.seed, text: t.text, sampling: t.sampling };
 }
 let current = 1,
   count = 1,
@@ -88,9 +89,10 @@ function loadTakes(items) {
   indexAll();
   if (all.length) {
     current = all[0].line;
+    if (all[0].scriptLine) scope = 2;
     for (const g of lines) {
       g.draft = snapshot(g.takes[0]);
-      g.draft.seed = (Math.max(...g.takes.slice(0, 5).map((t) => t.seed)) + 1) >>> 0;
+      g.draft.seed = (Math.max(...g.takes.slice(0, 20).map((t) => t.seed)) + 1) >>> 0;
     }
   }
 }
@@ -120,7 +122,14 @@ function indexAll() {
     indexLine(l);
     all.push(...l.takes);
   }
-  all.sort((a, b) => (b.time || 0) - (a.time || 0) || b.line - a.line || b.round - a.round || a.n - b.n);
+  all.sort(
+    (a, b) =>
+      (b.time || 0) - (a.time || 0) ||
+      (a.scriptLine || 0) - (b.scriptLine || 0) ||
+      b.line - a.line ||
+      b.round - a.round ||
+      a.n - b.n,
+  );
 }
 
 let library = false,
@@ -344,6 +353,11 @@ const ib = (name, title, fn, cls = 'ghost') => {
 const words = (s) => s.trim().toLowerCase().split(/\s+/).filter(Boolean);
 function showBook() {
   $('done').textContent = '';
+  $('scriptOrder').hidden = !all.some((t) => t.scriptLine);
+  if ($('scriptOrder').hidden && scope === 2) {
+    scope = 1;
+    Array.from($('scope').children).forEach((b, i) => b.classList.toggle('active', i === scope));
+  }
 
   $('stats').textContent = lines.length + ' 句 · ' + refDB.size + ' 参考 · ' + all.length + ' 条结果';
 }
@@ -652,12 +666,13 @@ function selectVoiceWarmup() {
 function paintService() {
   autoVoice.resume();
   const s = serviceState;
+  $('engineSettings').hidden = !s?.workspace;
   const starting = s?.warmup?.phase === 'warming';
   const warming = starting || voiceWarming || (!!s?.ready && autoVoice.pending);
   const disabled = !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
-  generate.textContent = warming ? '预热中' : '生成';
+  generate.textContent = warming ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
   generate.setAttribute('aria-busy', String(warming));
   $('warmup').disabled = disabled || s?.residency?.idle_s === 0;
   $('warmup').textContent = voiceWarming ? '预热中' : '预热';
@@ -672,7 +687,10 @@ function paintService() {
   else if (phase === 'restoring') mode.textContent = '正在恢复显存';
   else if (phase === 'releasing') mode.textContent = '正在释放显存';
   else if (phase === 'suspended') mode.textContent = '显存已释放';
-  else mode.textContent = s.active ? '生成中' : '引擎就绪 · ' + s.lanes + ' 路';
+  else
+    mode.textContent = s.active
+      ? '生成中'
+      : (s.placement?.device === 'cpu' ? 'CPU · ' : '引擎就绪 · ') + s.lanes + ' 路';
 }
 async function status() {
   clearTimeout(statusTimer);
@@ -704,8 +722,8 @@ $('warmup').onclick = async () => {
     status();
   }
 };
-function prepare() {
-  const item = snapshot(draft());
+function prepare(input = draft()) {
+  const item = snapshot(input);
   item.transcripts = item.refs.map((id) => {
     const opt = refDB.get(id);
     if (!opt) throw Error('参考已移除，请重新选择');
@@ -754,8 +772,9 @@ function takeRow(t) {
   row.classList.add('take');
 
   const top = el('div', 'trunc take-label');
-  top.append(el('b', '', t.actor), el('small', 'variant', library ? t.round + variant(t) : variant(t)));
-  if (scope && !library) {
+  top.append(el('b', '', t.actor), el('small', 'variant', t.round + variant(t)));
+  if (t.scriptLine) top.prepend(el('small', 'takeID', pad(t.scriptLine)));
+  if (scope === 1 && !library) {
     const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g);
     if (tags) top.append(el('small', 'tone', tags.join(' ')));
     info.append(top);
@@ -905,20 +924,25 @@ function changed(t) {
   if (library) showTakes();
   persist([t]);
 }
+function scriptOrder(a, b) {
+  return b.time - a.time || a.scriptLine - b.scriptLine || a.n - b.n;
+}
 function showTakes(reset = false) {
   const q = words($('search').value),
     r = +$('round').value;
   const actor = $('cast').value;
-  const fast = !library && scope && !actor && !q.length && !r;
+  const fast = !library && scope === 1 && !actor && !q.length && !r;
   const data = fast
     ? all
     : (scope || library ? all : line().takes).filter(
         (t) =>
           (!library || t.star) &&
+          (library || scope !== 2 || t.scriptLine) &&
           (!actor || actor === t.actor) &&
           (!r || r === t.round) &&
           (!q.length || (q.length === 1 ? t.key.includes(q[0]) : q.every((w) => t.key.includes(w)))),
       );
+  if (!library && scope === 2) data.sort(scriptOrder);
   matched = data;
   if (managing) {
     if (selected.size) {
@@ -927,7 +951,7 @@ function showTakes(reset = false) {
     }
     selectionStatus();
   }
-  if (library) {
+  if (library || scope === 2) {
     $('takeCount').textContent = data.length + ' 条';
     results.set(data, reset);
     return;
@@ -950,7 +974,8 @@ function showTakes(reset = false) {
       g.items.push(t);
     }
   const keys = [...groups.keys()];
-  if (fast) keys.sort((a, b) => (lines[b - 1].takes[0].time || 0) - (lines[a - 1].takes[0].time || 0) || b - a);
+  if (fast)
+    keys.sort((a, b) => (lines[b - 1].takes[0].time || 0) - (lines[a - 1].takes[0].time || 0) || b - a);
   if (!filtered && groups.has(current)) keys.unshift(...keys.splice(keys.indexOf(current), 1));
   if (reset) {
     expanded.clear();
@@ -975,6 +1000,7 @@ function filters() {
 Array.from($('scope').children).forEach(
   (b, i) =>
     (b.onclick = () => {
+      if (scope === i) return;
       scope = i;
       filters();
     }),
@@ -991,6 +1017,7 @@ function loadEditor() {
   $('heading').textContent = '配音台词';
   script.value = d.text;
   $('seed').value = d.seed;
+  showSampling(d.sampling);
   edited();
   update();
 }
@@ -1036,7 +1063,22 @@ function warnPending(e) {
   e.preventDefault();
   e.returnValue = true;
 }
+const unfinished = new Set();
+$('resume').onclick = () => {
+  if ($('generate').disabled) return notify('请等引擎就绪');
+  const tasks = all
+    .filter((t) => unfinished.has(t))
+    .sort((a, b) => a.time - b.time || (a.scriptLine || 0) - (b.scriptLine || 0) || a.n - b.n);
+  if (tasks.some((t) => t.model && t.model !== serviceState.placement?.expert_format))
+    return notify('有未完成记录使用了其他模型，请切回原模型后逐条重试');
+  for (const task of tasks) enqueue(task);
+  persist(tasks);
+  showTakes();
+  pump();
+};
 function queueLabel() {
+  $('resume').hidden = !unfinished.size;
+  $('resume').textContent = '继续未完成 · ' + unfinished.size;
   if (active.size || pending.size) window.addEventListener('beforeunload', warnPending);
   else window.removeEventListener('beforeunload', warnPending);
   const a = active.size,
@@ -1063,6 +1105,8 @@ function dropTasks(items) {
   pump();
 }
 function enqueue(t) {
+  unfinished.delete(t);
+  delete t.error;
   t.job = 'waiting';
   pending.add(t);
   byLine.set(t.line, (byLine.get(t.line) || 0) + 1);
@@ -1077,8 +1121,10 @@ function complete(t, state) {
   const left = byLine.get(t.line) - 1;
   if (left) byLine.set(t.line, left);
   else byLine.delete(t.line);
-  if (state) t.job = state;
-  else {
+  if (state) {
+    t.job = state;
+    unfinished.add(t);
+  } else {
     delete t.job;
     lines[t.line - 1].ready++;
     paintGroupStar(t.line);
@@ -1086,9 +1132,33 @@ function complete(t, state) {
   refreshTask(t);
   pump();
 }
+let resizing = false,
+  batchLanes = 0;
+async function resize(target) {
+  resizing = true;
+  queueLabel();
+  try {
+    const p = await configure({ batch: target });
+    batchLanes = target > 1 ? Math.max(1, p.placement.sessions - p.retired) : 0;
+    if (target > 1 && batchLanes === 1 && pending.size) notify('当前为单路，' + pending.size + ' 条依次生成');
+  } catch (error) {
+    batchLanes = target > 1 ? 1 : 0;
+    notify(error.message);
+  } finally {
+    resizing = false;
+    status();
+    pump();
+  }
+}
 function pump() {
-  if (pendingStream) return;
-  while (active.size < (serviceState?.lanes ?? 1) && pending.size) {
+  if (pendingStream || resizing) return;
+  if (!active.size) {
+    if (!pending.size && batchLanes) return resize(1);
+    if (pending.size > 1 && !batchLanes && serviceState?.workspace?.elastic)
+      return resize(Math.min(8, pending.size));
+  }
+  const limit = batchLanes || (serviceState?.workspace?.elastic ? 1 : (serviceState?.lanes ?? 1));
+  while (active.size < limit && pending.size) {
     const t = pending.values().next().value;
     pending.delete(t);
     t.job = 'running';
@@ -1120,6 +1190,8 @@ function jobRow(t, info) {
   const msg = { waiting: '等待中', running: '生成中', cancelled: '已取消', failed: '未完成' };
   const act = button(busy ? '取消' : '重试', busy ? 'cancel' : 'retry', () => {
     if (busy) complete(t, 'cancelled');
+    else if (t.model && t.model !== serviceState?.placement?.expert_format)
+      notify('请先切回 ' + t.model + ' 模型');
     else if ($('generate').disabled) notify('请等引擎就绪后再重试');
     else {
       enqueue(t);
@@ -1145,7 +1217,7 @@ function jumpToLatest() {
     current = newest.line;
     loadEditor();
   }
-  scope = 1;
+  scope = newest.scriptLine ? 2 : 1;
   filters();
   $('jump').hidden = true;
 }
@@ -1157,79 +1229,106 @@ function counts() {
       button(n === 1 ? '单条' : n + ' 条', count === n ? 'active' : '', () => {
         count = n;
         counts();
+        paintService();
+        $('stream').textContent = n > 1 ? '边生成边听首条' : '边生成边听';
       }),
     ),
   );
 }
-$('generate').onclick = () => {
-  if (!plain(script.value)) return notify('请填写台词');
-  if (!$('seed').reportValidity()) return;
+function submit(items, copies, source = null) {
+  if ($('generate').disabled) throw Error('请等引擎就绪后再生成');
+  if (!source && !$('seed').reportValidity()) throw Error('请检查种子');
   const stay = playing || managing || hasFilter() || $('results').scrollTop > 0;
-  update();
-  let d;
-  try {
-    d = prepare();
-  } catch (e) {
-    return notify(e.message);
-  }
-  addActor(d.actor);
-  const p = plain(d.text);
-  let target = lines.find((x) => plain(x.takes[0]?.text || x.lastText || '') === p);
-  if (!target && !line().takes.length && !line().lastText) target = line();
-  if (!target) {
-    target = { id: lines.length + 1, draft: d, takes: [] };
-    lines.push(target);
-  }
-  current = target.id;
-  target.draft = d;
-  target.lastText = p;
-  const l = line(),
-    round = Math.max(l.maxRound || 0, l.takes[0]?.round || 0) + 1,
-    time = Date.now();
-  const batch = Array.from({ length: count }, (_, i) => {
-    const t = {
-      ...snapshot(draft()),
-      seed: (draft().seed + i) >>> 0,
-      line: current,
-      round,
-      n: i + 1,
-      uid: crypto.randomUUID(),
-      time,
-      transcripts: d.transcripts,
-    };
-    Object.defineProperty(t, 'key', { value: key(t), configurable: true });
-    return t;
+  const scriptMode = !source && !!items[0].scriptLine;
+  const base = source || draft();
+  const time = Date.now();
+  const batch = [];
+  const groups = new Map(lines.map((l) => [plain(l.takes[0]?.text || l.lastText || ''), l]));
+  const prepared = items.map((item) => {
+    if (!plain(item.text)) throw Error('请填写第 ' + (item.scriptLine || 1) + ' 句台词');
+    const d = prepare({ ...base, ...item });
+    if (item.role) d.actor = item.role;
+    if (source?.model && source.model !== serviceState.placement?.expert_format)
+      throw Error('请先切回 ' + source.model + ' 模型，或填回编辑器使用当前模型');
+    if (source && source.transcripts?.some((s, i) => s !== d.transcripts[i]))
+      throw Error('参考原话已修改，请填回编辑器后重新生成');
+    return d;
   });
-  l.maxRound = round;
-  l.takes.unshift(...batch);
+  let seed = source ? crypto.getRandomValues(new Uint32Array(1))[0] : base.seed;
+  let maxRound = 0;
+  for (const [index, d] of prepared.entries()) {
+    addActor(d.actor);
+    const p = plain(d.text);
+    let target = groups.get(p);
+    if (!target) {
+      if (!line().takes.length && !line().lastText && !scriptMode) target = line();
+      else {
+        target = { id: lines.length + 1, draft: d, takes: [] };
+        lines.push(target);
+      }
+      groups.set(p, target);
+    }
+    target.lastText = p;
+    const round = Math.max(target.maxRound || 0, target.takes[0]?.round || 0) + 1;
+    target.maxRound = round;
+    maxRound = Math.max(maxRound, round);
+    const takes = Array.from({ length: copies }, (_, i) => {
+      const t = {
+        ...snapshot(d),
+        seed: seed++ >>> 0,
+        line: target.id,
+        round,
+        n: i + 1,
+        scriptLine: items[index].scriptLine,
+        uid: crypto.randomUUID(),
+        time,
+        transcripts: d.transcripts,
+        model: serviceState.placement?.expert_format,
+      };
+      Object.defineProperty(t, 'key', { value: key(t), configurable: true });
+      enqueue(t);
+      return t;
+    });
+    target.takes.unshift(...takes);
+    batch.push(...takes);
+    if (!source && (!scriptMode || target.id !== current)) target.draft = { ...d, seed: seed >>> 0 };
+    if (target.ready == null) indexLine(target);
+  }
+  if (!source && !scriptMode) current = batch[0].line;
+  if (!source) {
+    draft().seed = seed >>> 0;
+    $('seed').value = draft().seed;
+  }
   if (stay && matched === all) matched = all.slice();
   all.unshift(...batch);
-  draft().seed = (draft().seed + count) >>> 0;
-  $('seed').value = draft().seed;
+  if (!stay && scope === 2 && !scriptMode && !source) {
+    scope = 1;
+    Array.from($('scope').children).forEach((e, i) => e.classList.toggle('active', i === scope));
+  }
   newest = batch[0];
-  for (const t of batch) enqueue(t);
-  if (l.ready == null) indexLine(l);
   const rounds = $('round');
-  if (+rounds.options[1]?.value < round || rounds.options.length === 1)
-    rounds.add(new Option('第 ' + round + ' 轮', round), 1);
-  if (stay) {
-    $('jump').hidden = false;
-    // Keep already visible rows stationary. Actions must only target records already shown.
-  } else {
+  for (let r = +(rounds.options[1]?.value || 0) + 1; r <= maxRound; r++)
+    rounds.add(new Option('第 ' + r + ' 轮', r), 1);
+  if (stay) $('jump').hidden = false;
+  else {
     $('jump').hidden = true;
+    if (scriptMode || source) {
+      scope = scriptMode ? 2 : 1;
+      Array.from($('scope').children).forEach((e, i) => e.classList.toggle('active', i === scope));
+    }
     expanded.clear();
-    expanded.add(current);
+    expanded.add(newest.line);
     showTakes(false);
   }
   showBook();
   persist(batch);
   if (
     !pendingStream &&
-    count === 1 &&
     $('stream').ariaPressed === 'true' &&
     !playing &&
     !stream.playing &&
     !active.size &&
+    pending.values().next().value === batch[0] &&
     $('quick-play').paused
   ) {
     pendingStream = true;
@@ -1246,7 +1345,31 @@ $('generate').onclick = () => {
       });
   } else pump();
   $('version').textContent = '已提交 ' + batch.length + ' 条';
+}
+
+$('generate').onclick = () => {
+  update();
+  try {
+    submit([draft()], count);
+  } catch (e) {
+    notify(e.message);
+  }
 };
+
+production({
+  state: () => serviceState,
+  draft,
+  count: () => count,
+  refDB,
+  notify,
+  submit,
+  busy: () => pending.size || active.size || voiceWarming || autoVoice.pending || resizing,
+  async reset() {
+    await status();
+    autoVoice.select(null);
+    selectVoiceWarmup();
+  },
+});
 function insert(tag) {
   const a = script.selectionStart,
     b = script.selectionEnd;
@@ -1339,7 +1462,7 @@ function closeMenu(focus = false) {
   if (focus) menuAnchor.focus({ preventScroll: true });
   menuAnchor = null;
 }
-function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem) {
+function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem, take) {
   const same = menuAnchor === anchor;
   closeMenu();
   if (same) return;
@@ -1354,6 +1477,16 @@ function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem) {
   $('fill').onclick = () => {
     closeMenu(true);
     restoreItem();
+  };
+  $('again').hidden = !take;
+  $('again').onclick = () => {
+    closeMenu();
+    if (library) page(false);
+    try {
+      submit([{ ...take, role: take.actor }], 3, take);
+    } catch (e) {
+      notify(e.message);
+    }
   };
   $('trash').onclick = () => {
     closeMenu(true);
@@ -1387,8 +1520,15 @@ function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem) {
       e.stopPropagation();
       e.preventDefault();
       if (e.key === 'Escape') return closeMenu(true);
-      const first = e.key === 'Home' || (e.key !== 'End' && document.activeElement !== $('fill'));
-      $(first ? 'fill' : 'trash').focus({ preventScroll: true });
+      const buttons = [...d.querySelectorAll('button:not([hidden])')];
+      const offset = buttons.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+      const index =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? buttons.length - 1
+            : (offset + buttons.length) % buttons.length;
+      buttons[index].focus({ preventScroll: true });
     },
     opts,
   );
@@ -1415,7 +1555,11 @@ function lineMenu(id, anchor) {
 function more(t, anchor) {
   showMenu(
     anchor,
-    '种子 ' + t.seed,
+    '种子 ' +
+      t.seed +
+      (t.sampling
+        ? ' · 温度 ' + t.sampling.temperature + ' · P ' + t.sampling.top_p + ' · K ' + t.sampling.top_k
+        : ' · 默认采样'),
     '填回编辑器',
     () => {
       if (library) page(false);
@@ -1423,6 +1567,7 @@ function more(t, anchor) {
     },
     '删除这条录音',
     () => confirmRemoval([t], false),
+    t,
   );
 }
 let removed = [];
@@ -1450,7 +1595,9 @@ function confirmRemoval(items, clean, whole = false) {
     dialog.close();
     const gone = new Set(items);
     if (gone.has(playing)) halt();
+    for (const t of items) unfinished.delete(t);
     if (whole) dropTasks(items);
+    queueLabel();
     if (gone.has(newest)) {
       $('jump').hidden = true;
       newest = null;
@@ -1483,7 +1630,9 @@ $('remove').onclick = () => confirmRemoval([...selected], false);
 $('undo').onclick = () => {
   for (const t of removed) {
     lines[t.line - 1].takes.push(t);
+    if (t.job) unfinished.add(t);
   }
+  queueLabel();
   persist(removed);
   removed = [];
   indexAll();
@@ -1531,7 +1680,15 @@ async function archive(items) {
   }
   for (let i = 0; i < items.length; i++) {
     const t = items[i],
-      file = pad(t.line) + '-' + t.round + variant(t) + '-' + t.seed + '.wav';
+      file =
+        (t.scriptLine ? pad(t.scriptLine) + '-' : '') +
+        pad(t.line) +
+        '-' +
+        t.round +
+        variant(t) +
+        '-' +
+        t.seed +
+        '.wav';
     add(file, payload(new Uint8Array(await t.audio.arrayBuffer())));
     if (items.length >= 65535 || offset > 4200000000) throw Error('请分批导出');
     manifest.push({
@@ -1542,6 +1699,9 @@ async function archive(items) {
       round: t.round,
       variant: variant(t),
       references: t.refs.map(refName),
+      sampling: t.sampling,
+      model: t.model,
+      scriptLine: t.scriptLine,
     });
     if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
   }
@@ -1560,7 +1720,9 @@ $('pack').onclick = async () => {
   if (b.classList.contains('busy')) return;
   b.classList.add('busy');
   try {
-    const payload = await archive([...selected]),
+    const records = [...selected];
+    if (records.every((t) => t.scriptLine)) records.sort(scriptOrder);
+    const payload = await archive(records),
       a = el('a');
     a.href = URL.createObjectURL(payload);
     a.download = 'fd3-takes.zip';
@@ -1593,7 +1755,11 @@ async function init() {
     console.error(e);
     $('saveState').textContent = '仅本页保留';
   }
-  for (const t of all) addActor(t.actor);
+  for (const t of all) {
+    addActor(t.actor);
+    if (t.job) unfinished.add(t);
+  }
+  queueLabel();
   counts();
   showBook();
   loadEditor();

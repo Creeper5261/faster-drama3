@@ -57,7 +57,7 @@
       ><select id="residency" aria-label="显存管理" hidden
         ><option value="resident">显存常驻</option
         ><option value="idle">空闲 60 秒释放</option></select
-      ><button class="ghost" id="theme" title="明暗切换"></button
+      ><button id="engineSettings" hidden>推理设置</button><button class="ghost" id="theme" title="明暗切换"></button
     ></header>
     <main
       ><aside class="stack" id="side">
@@ -98,7 +98,7 @@
         <section class="panel" id="editor">
           <div class="head"
             ><h2 id="heading"></h2><small class="grow trunc" id="version"></small
-            ><button id="warmup" disabled>预热</button><button id="saveMix" hidden>保存组合</button
+            ><button id="openScript">批量配音</button><button id="warmup" disabled>预热</button><button id="saveMix" hidden>保存组合</button
             ><button id="addLine">清空台词</button></div
           >
           <div class="row"
@@ -113,8 +113,8 @@
           ></textarea>
           <div class="act"
             ><div class="switch" id="counts"></div
-            ><button id="stream" aria-pressed="false" title="单条生成时边生成边听">边生成边听</button
-            ><div class="grow"></div><small id="seedlabel">种子</small
+            ><button id="stream" aria-pressed="false" title="批量时只播放第一条，其他条目继续生成">边生成边听</button
+            ><button id="sampling">表现变化</button><div class="grow"></div><small id="seedlabel">种子</small
             ><input type="number" id="seed" required min="0" max="4294967295" aria-label="种子" /><button
               class="ghost"
               id="random"
@@ -127,10 +127,10 @@
           <div class="head"
             ><div class="row queueHead"
               ><h2 id="recordsTitle">生成记录</h2><small id="takeCount"></small
-              ><small id="jobs" role="status"></small><button id="jump" hidden>查看新任务</button></div
+              ><button id="resume" hidden>继续未完成</button><small id="jobs" role="status"></small><button id="jump" hidden>查看新任务</button></div
             ><div class="row"
               ><div class="switch" id="scope"
-                ><button class="active">只看本句</button><button>按台词分组</button></div
+                ><button class="active">只看本句</button><button>按台词分组</button><button id="scriptOrder" hidden>按剧本顺序</button></div
               ></div
             ></div
           >
@@ -165,7 +165,7 @@
       ></dialog
     ><div id="options" hidden role="menu" aria-label="更多操作"
       ><small id="which"></small><button role="menuitem" id="fill"></button
-      ><button role="menuitem" id="trash" class="danger"></button></div
+      ><button role="menuitem" id="again">沿用原参数再抽 3 条</button><button role="menuitem" id="trash" class="danger"></button></div
     ><dialog id="unstar"
       ><h2>取消整句收藏？</h2><p id="unstarText"></p
       ><form method="dialog" class="row"
@@ -179,6 +179,41 @@
         ><button id="commitDelete" class="danger">确认删除</button></div
       ></dialog
     >
+    <dialog class="prefs" id="settings">
+      <form id="engineForm">
+        <div class="head"><h2>推理设置</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>模型<select id="modelFile"></select></label>
+        <small id="modelHint"></small>
+        <label>运行设备<select id="device"><option value="cuda">NVIDIA 显卡</option><option value="cpu">仅 CPU</option></select></label>
+        <label>显存预算<select id="budget"><option value="0">自动</option><option value="4096">4 GiB</option><option value="6144">6 GiB</option><option value="-1">自定义</option></select></label>
+        <label hidden id="manualBudget">上限（MiB）<input id="cap" type="number" min="1" max="131072" required /></label>
+        <label>并行生成<select id="lanes"><option value="0">自动 · 按需开启</option><option value="1">仅单路</option><option value="2">固定 2 路</option><option value="4">固定 4 路</option><option value="8">固定 8 路</option></select></label>
+        <small id="planHint"></small>
+        <label>上下文长度<input id="positions" type="number" min="1" max="12288" required /></label>
+        <small>较长台词和多条参考需要更长的上下文，会增加显存占用。</small>
+        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">应用设置</button></div>
+      </form>
+    </dialog>
+    <dialog class="prefs" id="variation">
+      <form id="samplingForm">
+        <div class="head"><h2>表现变化</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>采样预设<select id="style"><option>较小</option><option>默认</option><option>较大</option><option>自定义</option></select></label>
+        <label>温度<input id="temperature" type="number" min="0" max="2" step="any" required /></label>
+        <label>Top P<input id="top_p" type="number" min="0.000001" max="1" step="any" required /></label>
+        <label>Top K<input id="top_k" type="number" min="1" max="4096" required /></label>
+        <small>较大的值会增加采样随机性，情绪仍由参考录音和台词标签引导。</small>
+        <div class="row"><span class="grow"></span><button class="primary">确定</button></div>
+      </form>
+    </dialog>
+    <dialog class="prefs" id="scriptDialog">
+      <form id="scriptForm">
+        <div class="head"><h2>批量配音</h2><button type="button" data-dismiss>关闭</button></div>
+        <textarea id="scriptBox" rows="6" aria-label="每行一句台词" placeholder="每行一句，可在行首写角色名。&#10;小雨：你到哪儿了？&#10;林晓：[小声说] 我就在门口。"></textarea>
+        <div id="roles"></div>
+        <label>每句生成<input type="number" id="copies" value="1" min="1" max="20" required /></label>
+        <div class="row"><small class="grow" id="scriptSummary" role="status"></small><button class="primary">加入队列</button></div>
+      </form>
+    </dialog>
     <div id="toast" hidden></div>
     <dialog id="inspect"
       ><button id="deleteRef" class="danger">删除参考</button><button id="close-ref">关闭</button>
