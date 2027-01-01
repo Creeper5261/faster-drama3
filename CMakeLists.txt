@@ -45,7 +45,7 @@ option(FD3_NUMERIC_TRACE "Capture raw CUDA layer and codebook values in diagnost
 if(FD3_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
-    add_library(fd3_gpu OBJECT src/cuda_backbone.cu src/cuda_speech.cu src/cuda_dac.cu
+    add_library(fd3_gpu OBJECT src/cuda_backbone.cu src/cuda_speech.cu src/cuda_dac.cu src/cuda_reference.cu
                                src/experts.cpp src/expert_team.cpp src/experts.cu)
     option(FD3_SSD_LAB "Experimental single-session packed CPU expert cache" OFF)
     if(FD3_SSD_LAB)

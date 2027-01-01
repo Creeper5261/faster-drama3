@@ -13,6 +13,9 @@
 #include "cuda_backbone.hpp"
 #include "cuda_speech.hpp"
 #include "cuda_dac.hpp"
+#include "cuda_reference.hpp"
+#include <cstdlib>
+#include <string_view>
 #include "experts.hpp"
 #include "placement.hpp"
 #include <cuda_runtime_api.h>
@@ -404,6 +407,15 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->cost=cost;
+    // Keep full expert residency ahead of the experimental WAV encoder.
+    // Count its reservation once across forks, even before the first WAV.
+    const char* ref=std::getenv("FD3_CUDA_REFERENCE");
+    if (ref && std::string_view(ref)=="1" && pool->slots==256 &&
+        CudaReference::reservation<=limit-pool->total) {
+        engine->reference_bytes=CudaReference::reservation;
+        engine->cost.fixed+=engine->reference_bytes;
+        pool->total+=engine->reference_bytes;
+    }
     engine->cost.requires_bank=requires_bank;
     engine->fixed_context=n;
     engine->session_limit=plan.sessions;
@@ -417,7 +429,8 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
 
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
     : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
-      session_limit(source.session_limit), compact(source.compact), flags(source.flags), cost(source.cost) {
+      session_limit(source.session_limit), reference_bytes(source.reference_bytes),
+      compact(source.compact), flags(source.flags), cost(source.cost) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
     auto& src=*source.state;
@@ -488,7 +501,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
-        state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank);
+        state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank+reference_bytes);
         state->backbone.rank_experts(expert_profile);
         if (trace) {
             size_t after;

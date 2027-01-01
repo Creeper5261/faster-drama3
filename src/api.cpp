@@ -5,6 +5,8 @@
 #include "reference_wav.hpp"
 #ifdef FD3_CUDA
 #include "hybrid.hpp"
+#include "cuda_reference.hpp"
+#include <mutex>
 #endif
 #include "session.hpp"
 #include "tokenizer.hpp"
@@ -20,6 +22,10 @@ struct fd3_model {
     struct Resources {
         fd3::Model weights;
         fd3::Tokenizer tokenizer;
+#ifdef FD3_CUDA
+        mutable std::mutex reference_mutex;
+        mutable std::unique_ptr<fd3::CudaReference> encoder;
+#endif
         std::shared_ptr<fd3::PrefixCache> prefixes=std::make_shared<fd3::PrefixCache>();
         Resources(const char* path, bool preload)
             : weights(std::filesystem::path(reinterpret_cast<const char8_t*>(path)),preload),
@@ -74,7 +80,17 @@ uint32_t encode_wav(const fd3_model* model, const Input& input, int32_t* codes, 
     Operation use(*model);
     Threads threads;
     auto samples=fd3::read_reference_wav(input,std::min<uint32_t>(capacity,FD3_MAX_REFERENCE_FRAMES));
-    auto frames=fd3::Dac::encode(model->resources->weights,samples);
+    auto& res=*model->resources;
+    std::vector<fd3::Codes> frames;
+#ifdef FD3_CUDA
+    if (model->hybrid && model->hybrid->reference_bytes &&
+        samples.size()<=fd3::CudaReference::max_frames*2048u) {
+        std::lock_guard lock(res.reference_mutex);
+        if (!res.encoder) res.encoder=std::make_unique<fd3::CudaReference>(res.weights);
+        frames=res.encoder->encode(samples);
+    } else
+#endif
+        frames=fd3::Dac::encode(res.weights,samples);
     if (frames.empty() || frames.size()>capacity) throw std::runtime_error("invalid WAV frame count");
     for (const auto& row : frames) codes=std::copy(row.begin(),row.end(),codes);
     error_text[0]=0;
