@@ -489,7 +489,7 @@ with Server(Engine()) as server:
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
                              for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
-                                          "preview", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
+                                          "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))
             self.assertTrue(data)

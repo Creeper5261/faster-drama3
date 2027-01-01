@@ -73,7 +73,7 @@ Replace the transcript with the words spoken in your WAV. This measures from an 
 
 ### Service startup
 
-The Windows bundle starts one stream by default. Run `启动配音.cmd --sessions 2` to share the model between two streams. You can edit text during startup. The Generate button becomes available when the service is ready. The separate Warm up button still runs a short sample for the selected voice.
+The Windows bundle starts one stream by default. Run `启动配音.cmd --sessions 2` to share the model between two streams. You can edit text during startup. The Generate button becomes available when the service is ready. Switching voices automatically runs a silent one-frame request with a fixed prompt to cache the new reference. It leaves the draft, seed and generated takes alone. The Warm up button is still available for a manual retry.
 
 After calibration, `fd3-server` prepares the shared ICL instruction once across all CUDA sessions. The default `--icl-warmup auto` can also touch mapped Q4_K expert and encoder weights when the host has enough spare RAM. The pages are reclaimable. Use `--icl-warmup prefix` to skip the page walk or `--icl-warmup off` to keep only normal calibration. CPU, release-after-use, and caches smaller than 132 MiB skip this step. Preparation needs no reference or target text. The service defaults to streamed CUDA reference encoding on supported plans. Set `FD3_CUDA_REFERENCE=0` to use CPU encoding.
 

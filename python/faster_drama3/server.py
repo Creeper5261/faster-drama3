@@ -30,7 +30,7 @@ _PAGES = {
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
        for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
-                    "preview", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
+                    "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"

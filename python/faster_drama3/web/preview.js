@@ -6,6 +6,7 @@ import { save } from './wav.js';
 import { Waveform } from './waveform.js';
 import { samples } from './pcm.js';
 import { audition, cueEditor, directions, library } from './studio.js';
+import { VoiceWarmup } from './voice-warmup.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('speak-form');
@@ -97,9 +98,51 @@ function translate() {
   if (result) showStats();
 }
 
+async function savedReferences(signal) {
+  const references = [saved];
+  for (const id of selected) {
+    const {audio, transcript} = await library({action: 'read', id}, t, signal);
+    if (!transcript) throw new Error(t('Waiting for transcript: ', '录音还在转写：') + clipName(id));
+    references.push({audio, transcript});
+  }
+  if (JSON.stringify(references).length > 31 * 1024 * 1024) {
+    throw new Error(t('Shorten the references.', '参考组合过长，请减少录音或缩短片段。'));
+  }
+  return references;
+}
+
+const autoVoice = new VoiceWarmup({
+  ready: () => health?.ready && !job,
+  changed: renderEngine,
+  failed: error => showError(new Error(t('Voice warmup failed. ', '音色预热失败。') + error.message)),
+  async resolve(signal) {
+    if (health.residency?.idle_s === 0) return null;
+    if (saved) return {references: await savedReferences(signal)};
+    if (voice.value) return {voice: voice.value};
+    const audio = await readWav(clip);
+    signal.throwIfAborted();
+    if (!transcript.value.trim() && asr) {
+      try {
+        await transcribe(audio, signal);
+      } finally {
+        if (!signal.aborted) status.textContent = '';
+      }
+    }
+    return {references: [{audio, transcript: transcript.value}]};
+  },
+});
+
+function selectVoiceWarmup(delay) {
+  const words = transcript.value.trim();
+  const custom = clip && (words || asr) ? JSON.stringify([recording, words]) : null;
+  const key = saved ? JSON.stringify([voice.value, saved.transcript, selected]) : voice.value || custom;
+  autoVoice.select(key, delay);
+}
+
 function renderEngine() {
+  autoVoice.resume();
   const phase = health?.residency?.phase;
-  const warming = health?.warmup?.phase === 'warming';
+  const warming = autoVoice.pending || health?.warmup?.phase === 'warming';
   const idle = health?.residency?.idle_s;
   const cuda = health?.placement?.device === 'cuda';
   const fixed = $('fixed-policy');
@@ -112,13 +155,14 @@ function renderEngine() {
     : t('Release after ' + idle + ' s idle', '空闲 ' + idle + ' 秒释放');
   const offline = health === null || health?.ready === false;
   const missing = !voice.value && !clip;
-  $('warmup').disabled = !health?.ready || idle === 0 || !!job || missing;
-  $('speak-start').disabled = !!job || !health?.ready || missing;
+  $('warmup').disabled = !health?.ready || warming || idle === 0 || !!job || missing;
+  $('transcribe').disabled = !clip || autoVoice.pending;
+  $('speak-start').disabled = !!job || warming || !health?.ready || missing;
   $('speak-start').setAttribute('aria-busy', String(warming));
   countLabel();
   $('import').disabled = $('count').disabled = !!job;
   for (const id of ['use-clip', 'append-clip', 'insert-cue', 'update-clip']) $(id).disabled = !!job;
-  $('next-batch').disabled = $('reroll').disabled = !!job || !health?.ready || missing;
+  $('next-batch').disabled = $('reroll').disabled = !!job || warming || !health?.ready || missing;
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
   else if (warming) label = t('Warming up…', '预热中');
@@ -284,7 +328,10 @@ async function transcribe(audio, signal) {
   status.textContent = health?.asr?.loaded ? t('Transcribing locally…', '正在本机转写…')
     : t('Loading local transcription…', '正在加载转写模型…');
   const value = await recognize(audio, signal);
-  if (!signal.aborted) transcript.value = value;
+  if (!signal.aborted) {
+    transcript.value = value;
+    if (job === 'transcribe') selectVoiceWarmup();
+  }
 }
 
 async function recognize(audio, signal) {
@@ -316,7 +363,7 @@ function reuse(prompt, seed) {
 
 function countLabel() {
   $('count').ariaLabel = t('Takes', '生成数量');
-  $('speak-start').textContent = health?.warmup?.phase === 'warming' ? t('Warming up…', '预热中')
+  $('speak-start').textContent = autoVoice.pending || health?.warmup?.phase === 'warming' ? t('Warming up…', '预热中')
     : $('count').value === '1' ? t('Generate & play', '生成并播放') : t('Generate takes', '批量生成');
 }
 $('count').onchange = countLabel;
@@ -341,7 +388,7 @@ async function requestAudio(body, signal) {
 }
 
 async function preview(action) {
-  if (job || (action !== 'transcribe' && !health?.ready)) return;
+  if (job || (action !== 'transcribe' && (autoVoice.pending || !health?.ready))) return;
   clearTimeout(noticeTimer);
   const speak = action === 'speak';
   const count = Number($('count').value);
@@ -393,15 +440,7 @@ async function preview(action) {
     }
     if (saved) {
       body.voice = 'default';
-      body.references = [saved];
-      for (const id of selected) {
-        const {audio, transcript} = await library({action: 'read', id}, t, signal);
-        if (!transcript) throw new Error(t('Waiting for transcript: ', '录音还在转写：') + clipName(id));
-        body.references.push({audio, transcript});
-      }
-      if (JSON.stringify(body).length > 31 * 1024 * 1024) {
-        throw new Error(t('Shorten the references.', '参考组合过长，请减少录音或缩短片段。'));
-      }
+      body.references = await savedReferences(signal);
     } else if (!voice.value) {
       const audio = await readWav(clip);
       if (signal.aborted) return;
@@ -523,6 +562,7 @@ function renderMix() {
     button.onclick = () => {
       selected = selected.filter(i => i !== id);
       renderMix();
+      selectVoiceWarmup();
     };
     const line = document.createElement('div');
     line.className = 'line';
@@ -551,6 +591,7 @@ function renderMix() {
 $('extra').onchange = () => {
   if ($('extra').value) selected = [...selected, $('extra').value];
   renderMix();
+  selectVoiceWarmup();
 };
 $('combine').onclick = async () => {
   if (job) return;
@@ -617,6 +658,7 @@ async function changeVoice(remove = false) {
   $('speak-error').hidden = true;
   if (!saved) draft = transcript.value;
   job = 'library';
+  autoVoice.select(null);
   voice.disabled = $('reference').disabled = true;
   renderEngine();
   try {
@@ -654,6 +696,7 @@ async function changeVoice(remove = false) {
     job = null;
     voice.disabled = false;
     showVoice();
+    selectVoiceWarmup();
     renderEngine();
   }
 }
@@ -666,10 +709,13 @@ $('warmup').onclick = () => {
   if ($('seed').reportValidity() && wav.reportValidity() && transcript.reportValidity()) preview('warmup');
 };
 $('transcribe').onclick = () => preview('transcribe');
-let clip;
+let clip, recording = 0;
+transcript.addEventListener('input', () => selectVoiceWarmup(500));
 const trim = trimmer($, t, blob => {
   clip = blob;
+  recording++;
   transcript.value = draft = '';
+  selectVoiceWarmup();
   audition(original, clip);
   showVoice();
   renderEngine();
@@ -696,6 +742,7 @@ document.addEventListener('drop', e => {
 wav.onchange = async () => {
   if (job || !wav.files.length) return;
   job = 'decode';
+  autoVoice.select(null);
   renderEngine();
   voice.disabled = $('reference').disabled = true;
   status.textContent = t('Reading audio…', '正在读取音轨…');
@@ -779,7 +826,13 @@ const shelf = recordings($, t, {
   read: readWav, asr: () => asr, busy: () => !!job,
   add: addFavorite, finish: renderMix, describe,
   edited(value, words) {
-    if (saved && voice.value === value) saved.transcript = transcript.value = words;
+    if (saved && voice.value === value) {
+      saved.transcript = transcript.value = words;
+      selectVoiceWarmup();
+    } else if (saved && selected.includes(value.slice(1))) {
+      autoVoice.select(null);
+      selectVoiceWarmup();
+    }
   },
   async choose(value, action, tag) {
     if (job) throw new Error(t('Try again when idle.', '请等当前任务结束后再试。'));
@@ -794,6 +847,7 @@ const shelf = recordings($, t, {
         if (selected.length >= 15) throw new Error(t('Up to 16 clips.', '最多选取 16 段。'));
         selected = [...selected, id];
         renderMix();
+        selectVoiceWarmup();
       }
     }
     if (action === 'insert') {
