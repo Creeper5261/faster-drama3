@@ -2,7 +2,7 @@
 
 [Run the test](benchmark.md#run-a-local-check) · [一键测速](benchmark.zh-CN.md#本地测速) · [Read the metrics](benchmark.md#reading-the-report) · [指标说明](benchmark.zh-CN.md#指标说明)
 
-[4060 Laptop](#rtx-4060-laptop) · [5070](#rtx-5070) · [4090](#rtx-4090)
+[4060 Laptop](#rtx-4060-laptop) · [4060 Ti](#rtx-4060-ti) · [5070](#rtx-5070) · [4090](#rtx-4090)
 
 **Hot** · `bilingual-v1` · seed 17 · compact Tower · 512 positions · default voice
 
@@ -31,6 +31,16 @@ Core i7-13650HX · 48 GB DDR5-4800 · 8 GB VRAM · [`6eee1e8`](https://github.co
 | 4 GiB | Q8_0 | 1.30× | 1.45× | 215 ms | 1.56× | 372 ms | 12/12 |
 | 6 GiB | Q4_K | 1.79× | 1.97× | 166 ms | 2.23× | 254 ms | 0/12 |
 | 6 GiB | Q8_0 | 1.45× | 1.62× | 199 ms | 1.77× | 351 ms | 8/12 |
+
+## RTX 4060 Ti
+
+Core i5-12490F · 15,911 MiB RAM (WSL) · 16 GB VRAM · v0.1.1 · 12 Hot requests per run · [@BlacknoSheep · Issue #5](https://github.com/Creeper5261/faster-drama3/issues/5)
+
+| VRAM<br>预算 | Experts<br>专家 | 1 · Whole<br>单路整句 | 1 · Steady<br>单路稳态 | 1 · PCM<br>单路首包 | 2 · Total<br>双路吞吐 | 2 · PCM<br>双路首包 | 2 · Stalls<br>双路卡顿 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 4 GiB | Q4_K | 1.35× | 1.48× | 196 ms | 2.14× | 276 ms | 0/12 |
+| 8 GiB | Q4_K | 1.97× | 2.18× | 145 ms | 2.42× | 235 ms | 0/12 |
+| 12 GiB | Q4_K | 2.22× | 2.40× | 111 ms | 3.21× | 141 ms | 0/12 |
 
 ## RTX 5070
 
