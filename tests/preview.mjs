@@ -10,6 +10,9 @@ test('directions preserve words, change the last mood and keep delivery cues', (
     const {start, end, token} = directionEdit(text, from, to, cue);
     return text.slice(0, start) + token + text.slice(end);
   }
+  assert.equal(edit('今天吃什么？', 6, 6, '俏皮'), '[俏皮]今天吃什么？');
+  assert.equal(edit('你好', 2, 2, '叹气'), '你好[叹气]');
+  assert.equal(edit('[生气]你好', 6, 6, '俏皮'), '[俏皮]你好');
   assert.equal(edit('你好', 0, 0, '开心'), '[开心]你好');
   assert.equal(edit('你好，朋友', 3, 5, '小声'), '你好，[小声]朋友');
   assert.equal(edit('[开心]你好', 4, 4, '俏皮'), '[俏皮]你好');

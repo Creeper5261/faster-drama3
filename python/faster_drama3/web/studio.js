@@ -9,10 +9,17 @@ const groups = [
 
 export function directionEdit(value, start, end, tag) {
   const token = '[' + tag + ']';
+  const delivery = groups.slice(0, 2).find(g => g.slice(1).flat().includes(tag));
+  if (delivery && start === end && start === value.length && start && !value.endsWith(']')) {
+    // Typing a complete line and then choosing a mood is the common case.
+    start = end = value.lastIndexOf('\n') + 1;
+    const existing = value.slice(start).match(/^\[([^\]]+)\]/);
+    if (existing && delivery.slice(1).flat().includes(existing[1])) end += existing[0].length;
+  }
   // Clicking another mood immediately after a shortcut changes that mood.
   // Preserve free-form directions, other kinds of cues and the selected words.
   const previous = value.slice(0, start).match(/\[([^\[\]\n]+)\]$/);
-  const group = groups.slice(0, 2).find(g => g.slice(1).flat().includes(tag));
+  const group = delivery;
   if (start === end && previous && group?.slice(1).flat().includes(previous[1])) {
     return {start: previous.index, end, token};
   }
@@ -186,7 +193,7 @@ export function cueEditor(text, menu, guide, t) {
     [t('Line style', '整句语气'), t('[quietly, a little nervous]', '[轻声，有点紧张]'), t('Before a line. Describe it freely.', '放在句首，可以自己写。')],
     [t('Event', '动作'), '[sighs]', t('Sigh here. Try [laughs] for laughter.', '在这里叹气。笑声可用 [laughs]。')],
     [t('Whisper', '局部耳语'), whisper, t('Select words first to wrap them.', '先选中台词，再点击包住这几个字。')],
-    [t('Speaker', '说话人'), speaker(0), t('Start a turn (0–15). One reference in this panel.', '换人时放在句首，编号 0–15。此页仅支持一条参考录音。')],
+    [t('Speaker', '说话人'), speaker(0), t('Start a turn (0–15). This panel combines clips of one voice.', '换人时放在句首，编号 0–15。追加参考用于同一音色。')],
   ];
   guide.replaceChildren();
   for (const [label, tag, note] of rows) {

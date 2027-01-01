@@ -330,6 +330,7 @@ with Server(Engine()) as server:
                 def combine(ids):
                     return call(action="combine", id=rec["id"], clips=ids)[0]
                 self.assertEqual(combine([extra]), 200)
+                self.assertEqual(call(action="list")[2]["items"][-1], dict(rec, extra=1))
                 self.assertEqual(combine([extra, extra]), 400)
                 self.assertEqual(combine([rec["id"]]), 400)
                 self.assertEqual(combine(["0" * 32]), 404)

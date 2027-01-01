@@ -119,6 +119,7 @@
       <section id="batch" hidden>
         <div class="line"><strong id="batch-label"></strong><span class="meta" id="batch-progress"></span></div>
         <div id="variants"></div>
+        <button type="button" id="next-batch" data-label="nextBatch" hidden>New seeds</button>
       </section>
       <div class="result speech-result" id="speech-result" hidden>
         <div class="player">
@@ -138,6 +139,13 @@
           <button type="button" id="speech-save" data-label="save">Download WAV</button>
         </div>
       </div>
+    </section>
+    <section id="pinned" hidden>
+      <div class="line">
+        <strong data-label="pinned">Kept on this page</strong>
+        <span class="hint" data-label="keepHint">Download before refreshing</span>
+      </div>
+      <div id="kept"></div>
     </section>
     <section id="recent" hidden>
       <div class="line">

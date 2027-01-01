@@ -25,11 +25,11 @@ export function releaseRows(list) {
   list.replaceChildren();
 }
 
-export async function batch(body, count, lanes, signal, request, t, reuse) {
+export async function batch(body, count, lanes, signal, request, t, reuse, label, keep) {
   const list = document.getElementById('variants');
   releaseRows(list);
   document.getElementById('batch').hidden = false;
-  document.getElementById('batch-label').textContent = body.input;
+  document.getElementById('batch-label').textContent = label + ' · ' + body.input;
   const progress = document.getElementById('batch-progress');
   let done = 0;
   const paint = () => {
@@ -45,6 +45,7 @@ export async function batch(body, count, lanes, signal, request, t, reuse) {
     const seed = (body.seed + i) >>> 0;
     name.textContent = String.fromCharCode(65 + i) + '  ·  Seed ' + seed;
     name.title = t('Reuse text and seed', '复用文本和种子');
+    name.textContent += t(' · Reuse', ' · 复用');
     name.onclick = () => reuse(body.input, seed);
     const state = document.createElement('span');
     state.textContent = t('Queued', '等待中');
@@ -74,7 +75,20 @@ export async function batch(body, count, lanes, signal, request, t, reuse) {
     download.textContent = t('Download WAV', '下载 WAV');
     download.onclick = () => save(value, 'drama-3-' + seed + '.wav');
     state.replaceWith(audio);
-    row.append(download);
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'quiet';
+    pin.textContent = t('Keep', '保留这条');
+    pin.onclick = () => {
+      if (keep({prompt: body.input, label, seed, audio: value})) {
+        pin.textContent = t('Kept', '已保留');
+        setTimeout(() => { pin.textContent = t('Keep', '保留这条'); }, 1800);
+      }
+    };
+    const actions = document.createElement('div');
+    actions.className = 'line';
+    actions.append(pin, download);
+    row.append(actions);
     done++;
     paint();
   });

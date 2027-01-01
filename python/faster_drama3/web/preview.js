@@ -29,11 +29,13 @@ let asr = false;
 let canSave = false;
 let saved = null;
 let draft = '';
-const takes = [];
+const takes = [], pinned = [];
+let nextBatch;
 
 const labels = {
   import: '+ 导入参考', from: '起点（秒）', to: '终点（秒）',
   moreRefs: '追加参考', combine: '记住组合',
+  pinned: '已保留', keepHint: '仅本页有效，刷新前请下载', nextBatch: '换种子再抽一批',
   one: '单条', three: '抽 3 条', five: '抽 5 条',
   text: '试听文本', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
   seed: '随机种子', random: '随机', wav: '拖入音频或视频 · 建议选取 3–5 秒人声', transcribe: '本地转写',
@@ -73,6 +75,7 @@ function translate() {
   renderMix();
   cueEditor(text, $('completions'), $('tag-table'), t);
   directions(text, $('directions'), $('more-directions'), t);
+  for (const opt of $('favorites').children) describe(opt, Number(opt.dataset.extra));
   $('favorites').label = t('Saved voices', '常用音色');
   $('registered').label = t('Server voices', '服务音色');
   voiceName.ariaLabel = t('Voice name', '音色名称');
@@ -102,10 +105,11 @@ function renderEngine() {
     : idle === 0 ? t('Release after use', '用完即释放')
     : t('Release after ' + idle + ' s idle', '空闲 ' + idle + ' 秒释放');
   const offline = health === null || health?.ready === false;
-  $('warmup').disabled = !health?.ready || idle === 0 || !!job;
-  $('speak-start').disabled = !!job || offline;
+  const missing = !voice.value && !clip;
+  $('warmup').disabled = !health?.ready || idle === 0 || !!job || missing;
+  $('speak-start').disabled = !!job || offline || missing;
   $('import').disabled = $('count').disabled = !!job;
-  $('reroll').disabled = !!job || offline;
+  $('next-batch').disabled = $('reroll').disabled = !!job || offline || missing;
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
   else if (offline) {
@@ -185,8 +189,8 @@ function animate() {
 }
 
 function showStats() {
-  const { first, elapsed, seed } = result;
-  $('speech-meta').textContent = [
+  const { first, elapsed, seed, label } = result;
+  $('speech-meta').textContent = [label,
     t('First audio', '首包') + ' ' + Math.round(first) + ' ms',
     t('Generated in', '生成耗时') + ' ' + (elapsed / 1000).toFixed(2) + ' s',
     (player.duration * 1000 / elapsed).toFixed(2) + '×',
@@ -200,10 +204,15 @@ function stopOtherAudio(except) {
 
 // Only this tab's completed takes are kept. The library never receives them.
 function renderTakes() {
-  const list = $('takes');
-  releaseRows(list);
+  renderRows($('kept'), pinned);
+  $('pinned').hidden = !pinned.length;
+  renderRows($('takes'), takes);
   $('recent').hidden = !takes.length;
-  for (const take of takes) {
+}
+
+function renderRows(list, items) {
+  releaseRows(list);
+  for (const take of items) {
     const row = document.createElement('div');
     row.className = 'take';
     const copy = document.createElement('button');
@@ -226,6 +235,19 @@ function renderTakes() {
     download.textContent = t('Download WAV', '下载 WAV');
     download.onclick = () => save(take.audio, 'drama-3-' + take.seed + '.wav');
     row.append(copy, audio, download);
+    if (items === pinned) {
+      const remove = document.createElement('button');
+      remove.className = 'quiet';
+      remove.textContent = t('Unpin', '取消保留');
+      remove.onclick = () => {
+        pinned.splice(pinned.indexOf(take), 1);
+        renderTakes();
+      };
+      const actions = document.createElement('div');
+      actions.className = 'line';
+      actions.append(download, remove);
+      row.append(actions);
+    }
     list.append(row);
   }
 }
@@ -269,6 +291,8 @@ async function transcribe(audio, signal) {
 }
 
 function reuse(prompt, seed) {
+  $('count').value = '1';
+  countLabel();
   loadPrompt(prompt);
   $('seed').value = seed;
   text.focus();
@@ -286,6 +310,9 @@ async function requestAudio(body, signal) {
   });
   if (!response.ok) {
     const problem = (await response.json()).error;
+    if (problem.code === 'context_length_exceeded') {
+      throw new Error(t('Shorten the script or use fewer references.', '上下文不够，请缩短台词或减少参考录音。'));
+    }
     if (problem.code === 'invalid_request' && !problem.param) {
       throw new Error(t('Try a shorter text or reference and check the WAV format.',
         '请缩短文本或参考录音，并确认上传的是有效 WAV。'));
@@ -303,7 +330,8 @@ async function preview(action) {
   const count = Number($('count').value);
   const multiple = speak && count > 1;
   const warmup = action === 'warmup';
-  const label = voice.value ? voice.selectedOptions[0].textContent : wav.files[0]?.name;
+  const label = saved ? [voice.selectedOptions[0].dataset.name, ...selected.map(clipName)].join(' + ')
+    : voice.value ? voice.selectedOptions[0].textContent : wav.files[0]?.name;
   const body = {
     input: warmup ? t('This is a short warm-up.', '你好，欢迎来试听。') : text.value,
     model: 'drama-3', voice: voice.value || 'default', seed: $('seed').valueAsNumber,
@@ -321,6 +349,12 @@ async function preview(action) {
   $('speak-stop').hidden = false;
   voice.disabled = $('reference').disabled = true;
   status.textContent = t('Preparing…', '准备中…');
+  const began = performance.now();
+  const tick = setInterval(() => {
+    if (speak && !multiple && $('speech-result').hidden && !status.textContent.includes(t('transcri', '转写'))) {
+      status.textContent = t('Preparing audio · ', '准备语音 · ') + Math.floor((performance.now() - began) / 1000) + ' s';
+    }
+  }, 1000);
   try {
     if (speak) {
       stopOtherAudio();
@@ -376,7 +410,15 @@ async function preview(action) {
     if (multiple) {
       const lanes = Math.max(1, Math.min(count, (health?.placement?.sessions || 1) - (health?.retired || 0)));
       status.textContent = t('Generating takes…', '正在抽卡…');
-      await batch(body, count, lanes, signal, requestAudio, t, reuse);
+      $('next-batch').hidden = true;
+      await batch(body, count, lanes, signal, requestAudio, t, reuse, label, take => {
+        if (pinned.some(item => item.audio === take.audio)) return true;
+        pinned.unshift(take);
+        renderTakes();
+        return true;
+      });
+      nextBatch = {count, seed: (body.seed + count) >>> 0};
+      $('next-batch').hidden = false;
       return;
     }
     const response = await requestAudio(body, signal);
@@ -418,6 +460,7 @@ async function preview(action) {
       player.pause();
       $('speech-result').hidden = true;
     }
+    clearInterval(tick);
     controller = null;
     job = null;
     voice.disabled = false;
@@ -431,6 +474,15 @@ async function preview(action) {
 
 let selected = [], remembered = [];
 
+function clipName(id) {
+  return [...$('favorites').children].find(o => o.value === '#' + id)?.dataset.name || t('Missing', '已失效');
+}
+
+function describe(option, n) {
+  option.dataset.extra = n;
+  option.textContent = option.dataset.name + (n ? t(' (' + (n + 1) + ' clips)', '（组合 ' + (n + 1) + ' 段）') : '');
+}
+
 function renderMix() {
   const options = [...$('favorites').children].filter(opt => opt.value !== voice.value);
   $('mix').hidden = !saved || (!options.length && !selected.length);
@@ -439,21 +491,39 @@ function renderMix() {
   extra.replaceChildren(new Option(t('Choose another recording…', '选择同一角色的其他录音…'), ''));
   for (const opt of options) {
     const id = opt.value.slice(1);
-    if (!selected.includes(id)) extra.append(new Option(opt.textContent, id));
+    if (!selected.includes(id)) extra.append(new Option(opt.dataset.name, id));
   }
   extra.disabled = selected.length >= 15 || extra.options.length === 1;
-  $('chosen').replaceChildren();
+  releaseRows($('chosen'));
   selected.forEach((id, index) => {
     const button = document.createElement('button');
     button.type = 'button';
-    const opt = options.find(o => o.value === '#' + id);
-    button.textContent = (index + 2) + ' · ' + (opt?.textContent || t('Missing', '已失效')) + ' ×';
+    button.textContent = (index + 2) + ' · ' + clipName(id) + ' ×';
     button.title = t('Remove from selection', '从本次组合移出');
     button.onclick = () => {
       selected = selected.filter(i => i !== id);
       renderMix();
     };
-    $('chosen').append(button);
+    const line = document.createElement('div');
+    line.className = 'line';
+    const listen = document.createElement('button');
+    listen.type = 'button';
+    listen.className = 'quiet';
+    listen.textContent = t('Listen', '试听');
+    listen.onclick = async () => {
+      listen.disabled = true;
+      try {
+        const {audio} = await library({action: 'read', id}, t);
+        if (!line.isConnected) return;
+        const player = document.createElement('audio');
+        player.controls = true;
+        audition(player, new Blob([Uint8Array.from(atob(audio), c => c.charCodeAt(0))], {type:'audio/wav'}));
+        listen.replaceWith(player);
+        await player.play().catch(() => {});
+      } catch (err) { showError(err); listen.disabled = false; }
+    };
+    line.append(button, listen);
+    $('chosen').append(line);
   });
   $('combine').disabled = selected.join() === remembered.join();
 }
@@ -470,7 +540,9 @@ $('combine').onclick = async () => {
   try {
     await library({action: 'combine', id: voice.value.slice(1), clips: selected}, t);
     remembered = selected;
-    status.textContent = t('Selection saved', '已记住组合');
+    describe(voice.selectedOptions[0], selected.length);
+    status.textContent = selected.length ? t('Saved. Choose this voice to reuse the selection.', '已保存，下次选此音色会自动带上追加录音。')
+      : t('Selection cleared', '已取消组合');
   } catch (err) { showError(err); }
   finally {
     job = null;
@@ -487,7 +559,6 @@ function labelTranscript() {
 
 function showVoice() {
   const custom = !voice.value;
-  $('import').disabled = !!job;
   $('from').disabled = $('to').disabled = !custom || $('trim').hidden;
   $('reference').disabled = $('reference').hidden = !custom && !saved;
   $('upload').hidden = wav.disabled = !custom;
@@ -505,6 +576,8 @@ function showVoice() {
 
 function addFavorite(item, select = false) {
   const option = new Option(item.name, '#' + item.id);
+  option.dataset.name = item.name;
+  describe(option, item.extra || 0);
   $('favorites').hidden = false;
   if (select) $('favorites').prepend(option);
   else $('favorites').append(option);
@@ -533,6 +606,7 @@ async function changeVoice(remove = false) {
       const {clips = [], ...ref} = data;
       saved = ref;
       selected = remembered = clips;
+      describe(voice.selectedOptions[0], clips.length);
       audition(original, new Blob([bytes], {type: 'audio/wav'}));
     } else audition(original, clip);
     transcript.value = saved ? saved.transcript : draft;
@@ -565,6 +639,7 @@ const trim = trimmer($, t, blob => {
   transcript.value = draft = '';
   audition(original, clip);
   showVoice();
+  renderEngine();
 });
 $('import').onclick = () => {
   if (job) return;
@@ -631,6 +706,13 @@ $('clear-takes').onclick = () => { takes.length = 0; renderTakes(); };
 $('speech-save').onclick = () => save(player.wav(), 'drama-3.wav');
 player.onchange = animate;
 $('random').onclick = () => { $('seed').value = crypto.getRandomValues(new Uint32Array(1))[0]; };
+$('next-batch').onclick = () => {
+  if (job || !nextBatch) return;
+  $('count').value = nextBatch.count;
+  countLabel();
+  $('seed').value = nextBatch.seed;
+  form.requestSubmit();
+};
 $('reroll').onclick = () => {
   if (job || !form.reportValidity()) return;
   $('random').click();

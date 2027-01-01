@@ -48,8 +48,9 @@ def _query(db, action, item):
         db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item)
         return {"id": item[0], "name": item[1]}
     if action == "list":
-        return {"items": [dict(id=i, name=n) for i, n in
-                          db.execute("SELECT id, name FROM recordings ORDER BY rowid DESC")]}
+        counts = dict(db.execute("SELECT owner, COUNT(*) FROM companions GROUP BY owner"))
+        return {"items": [dict(id=i, name=n, **({"extra": counts[i]} if i in counts else {}))
+                          for i, n in db.execute("SELECT id, name FROM recordings ORDER BY rowid DESC")]}
     if action == "read":
         row = db.execute("SELECT wav, transcript FROM recordings WHERE id = ?", (item,)).fetchone()
         if row:

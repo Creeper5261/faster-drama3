@@ -487,3 +487,14 @@ button.primary, button.stop { padding: 10px 22px; }
 #mix .line, #chosen { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 #extra { min-width: 120px; flex: 1; }
 #chosen button { margin-top: 8px; font-size: .85rem; }
+
+#chosen .line { width: 100%; }
+#chosen .line button { white-space: nowrap; }
+#chosen audio { min-width: 110px; }
+#next-batch { margin-top: 10px; }
+.take .line { flex-wrap: wrap; }
+.take .line button { white-space: nowrap; }
+@media (max-width: 670px) {
+  .take { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .take audio { grid-column: 1 / -1; grid-row: 2; }
+}

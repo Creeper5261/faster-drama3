@@ -102,6 +102,10 @@ Type `[` or `<` to pair brackets. Use ↑ ↓ to select, Enter or Tab to complet
 
 The Windows WebUI bundle enables saved voices by default. Preview a reference, check the transcript, give it a name and click **Save voice** to reuse it after restarting. For a standalone server, add `--preview-library ./voices`. Only explicitly saved recordings and transcripts go into the library. Keep your private `voices/` directory when upgrading and exclude it when sharing the bundle.
 
+- **Trim a reference.** Drop audio or video onto the page, click the waveform or edit the start and end times, then audition the selection. Your browser decodes the file locally and sends only the selected audio to the server. Use up to 128 MiB and 10 minutes of source material and select at most 30 seconds. Try WAV if your browser cannot decode the track.
+- **Combine recordings.** Save individual clips of the same character as voices. Select the primary voice, add other recordings in order and click **Save selection**. Selecting the primary voice restores that combination. Up to 16 recordings fit subject to request and context limits.
+- **Compare takes.** Choose 3 or 5 consecutive seeds starting with the current one. The bundle tries two sessions and retries with one if startup fails. For standalone use, pass `--sessions 2`. Click **Keep** before trying new seeds. Download kept takes before refreshing.
+
 **Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.
 
 For a recording without a transcript, run `python -m pip install -U "faster-drama3[server,asr]"` and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
