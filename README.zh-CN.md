@@ -17,7 +17,7 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows 0.1.0](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows 0.1.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.1) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ pip install faster-drama3
 
 需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
-使用 [**Windows 0.1.0 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0/faster-drama3-0.1.0-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
+使用 [**Windows 0.1.1 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.1/faster-drama3-0.1.1-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
 
 任选一种方式将模型注册为 `drama-3`。
 
@@ -92,13 +92,13 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 ### 本地试听
 
-可用 Windows 试听整合包或[从源码构建](#源码构建)体验 WebUI。
+Windows 和 Linux 的 Python 包以及 Windows 免安装版均内置试听页，启动上面的服务即可使用。
 
 打开[本地试听页](http://127.0.0.1:8000/)，输入文字就能边生成边听，也可以下载 WAV。支持切换已注册音色，或临时使用一段 WAV 和对应的转写。
 
 点击**预热**会用当前音色静默合成一小段语音，保留上次试听。页面顶部显示引擎状态。CUDA 会话默认常驻显存，可切换为空闲 60 秒后释放。启动时显式指定 `--idle-seconds` 会锁定服务的显存策略。
 
-如果只有录音，在源码根目录执行 `pip install ".[server,asr]"`，启动服务时加上 `--asr`。选择一段 30 秒以内的 WAV，原文留空就会自动转写。也可以先点「本地转写」，核对后再生成。有原稿时直接填写即可，服务会跳过识别。
+如果只有录音，使用 Python 版时执行 `python -m pip install -U "faster-drama3[server,asr]"`，启动服务时加上 `--asr`。选择一段 30 秒以内的 WAV，原文留空就会自动转写。也可以先点「本地转写」，核对后再生成。有原稿时直接填写即可，服务会跳过识别。
 
 转写由 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 在 CPU 上完成。启用 `--asr` 后，首次转写时才加载识别模型。服务会把 [sherpa-onnx 的 INT8 版模型和词表](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 下载到 `FD3_HOME` 下。离线使用可传 `--asr 目录`，目录中放上述版本的 `model.int8.onnx`、`tokens.txt`。音频只在本机处理。
 
@@ -293,11 +293,11 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 目前语速使用 1.0。服务默认仅监听本机回环地址，没有身份认证，请勿暴露到公网。容器内的回环地址指向容器自身。
 
-**长台词（源码版）。** 通过 HTTP 请求 WAV、MP3 或使用 `pool.save()`、`fd3 batch` 时，FD3 会扣除提示和参考录音占用的空间，预估剩下的上下文能读多长。长文会提前分段，相邻短句尽量一起读。触及上限时只拆短当前段重试。没有指定声音时，直接复用首段生成的音频码作参考。
+**长台词。** 通过 HTTP 请求 WAV、MP3 或使用 `pool.save()`、`fd3 batch` 时，FD3 会扣除提示和参考录音占用的空间，预估剩下的上下文能读多长。长文会提前分段，相邻短句尽量一起读。触及上限时只拆短当前段重试。没有指定声音时，直接复用首段生成的音频码作参考。
 
 拆开的台词会保留说话人标签和 `[pause]` 等提示，`<whisper>别出声</whisper>` 这样的片段不会被拆开。多人对白建议为每位角色提供参考录音，并在每份参考文本开头标明对应的 `<|speaker:N|>`。每个文件上限为 4096 帧（约 190 秒）。遇到 HTTP 422 时，请缩短台词或调大 `--positions`。
 
-实时 PCM 和显式设置 `max_frames` 的试听保留原有限制。可查看 `X-Finish` 判断是自然结束（`eos`）还是达到上限（`limit`），PCM 的标记在响应尾部。使用 0.1.0 时，请先调大 `--positions` 或自行分句。
+实时 PCM 和显式设置 `max_frames` 的试听保留原有限制。可查看 `X-Finish` 判断是自然结束（`eos`）还是达到上限（`limit`），PCM 的标记在响应尾部。
 
 ## 硬件与测速
 
@@ -307,7 +307,7 @@ CPU 需支持 x86-64、AVX2、FMA 和 F16C。
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。Q4_K 建议配备 32 GB 系统内存，Q8_0 的笔记本测试使用了 48 GB 内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 
-Windows 0.1.0 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
+Windows 0.1.1 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
 
 ## 源码构建
 

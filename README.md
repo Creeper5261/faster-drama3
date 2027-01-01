@@ -17,7 +17,7 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows 0.1.0](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.0) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows 0.1.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.1) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -29,7 +29,7 @@ We recommend Python 3.12 in a virtual environment. Use an NVIDIA driver compatib
 
 For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
-For the [**Windows 0.1.0 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.0/faster-drama3-0.1.0-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
+For the [**Windows 0.1.1 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.1/faster-drama3-0.1.1-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
 
 Choose **one** way to register the model as `drama-3`:
 
@@ -92,13 +92,13 @@ fd3-server -m drama-3 --positions 512 --compact-tower --vram 4G
 
 ### Local WebUI
 
-The WebUI is available in the Windows WebUI bundle and [source builds](#build-from-source).
+The service above includes the WebUI in both Python wheels and the Windows ZIP.
 
 Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
 
 **Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.
 
-For a recording without a transcript, run `pip install ".[server,asr]"` in the source checkout and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
+For a recording without a transcript, run `python -m pip install -U "faster-drama3[server,asr]"` and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
 
 The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. With `--asr`, only the first transcription loads the recognizer. It downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
 
@@ -293,11 +293,11 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 Use speed 1.0. The server listens on loopback without authentication. Keep it off the public internet. Inside a container, loopback points to the container itself.
 
-**Long lines (source build).** For HTTP WAV and MP3, `pool.save()` and `fd3 batch`, FD3 estimates how much speech fits after the prompt and any voice reference. It groups short sentences and retries only the piece that hits the limit. Without a supplied voice, it reuses the first piece's generated codes as a reference.
+**Long lines.** For HTTP WAV and MP3, `pool.save()` and `fd3 batch`, FD3 estimates how much speech fits after the prompt and any voice reference. It groups short sentences and retries only the piece that hits the limit. Without a supplied voice, it reuses the first piece's generated codes as a reference.
 
 Split turns keep their speaker tag. FD3 keeps cues like `[pause]` with the line and spans like `<whisper>stay here</whisper>` intact. For dialogue, give each speaker a reference and start its transcript with the matching `<|speaker:N|>` tag. Each file is limited to 4,096 frames (about 190 seconds). If a passage cannot fit, HTTP returns 422. Shorten it or increase `--positions`.
 
-Live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM). For longer lines on 0.1.0, raise `--positions` or split the script before sending it.
+Live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM).
 
 ## Hardware and performance
 
@@ -307,7 +307,7 @@ Use an x86-64 CPU with AVX2, FMA and F16C.
 
 A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for Q4_K. Q8_0 was tested with 48 GB on the laptop. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
-For a quick check with the Windows 0.1.0 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
+For a quick check with the Windows 0.1.1 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
 
 ## Build from source
 
