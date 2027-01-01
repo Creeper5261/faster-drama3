@@ -9,7 +9,7 @@ namespace fd3 {
 struct Hybrid {
     struct State;
     std::unique_ptr<State> state;
-    void warmup_icl(const Model&,std::span<const int> header);
+    void warmup_icl(const Model&,std::span<const int> header,bool prefault);
     void rank_experts(std::span<const uint32_t> counts);
     std::shared_ptr<PrefixCache> prefixes = std::make_shared<PrefixCache>();
     int cpu, slots;

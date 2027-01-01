@@ -536,7 +536,7 @@ void Hybrid::rank_experts(std::span<const uint32_t> counts) {
 }
 Hybrid::~Hybrid()=default;
 
-void Hybrid::warmup_icl(const Model& model,std::span<const int> header) {
+void Hybrid::warmup_icl(const Model& model,std::span<const int> header,bool prefault) {
     if (invalid || !state) throw std::logic_error("run a CUDA warmup before preparing ICL");
     if (!(flags & FD3_CACHE_PREFIX) || !(flags & FD3_BATCH_PREFILL))
         throw std::logic_error("ICL warmup requires prefix caching and batch prefill");
@@ -545,6 +545,10 @@ void Hybrid::warmup_icl(const Model& model,std::span<const int> header) {
     if (!n || n>=s.capacity) throw std::length_error("reference header exceeds context");
     int device{};
     if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
+    if (prefault) {
+        if (s.backbone.uses_ssd()) throw std::logic_error("ICL prefault is incompatible with SSD mode");
+        model.prefault_icl();
+    }
     PrefixFormat format{device,cpu,compact,true};
     format.instruction=true;
     PrefixKey key{format,header,{}};

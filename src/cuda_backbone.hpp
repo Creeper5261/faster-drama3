@@ -11,6 +11,7 @@ public:
     CudaBackbone(CudaBackbone& source, ShareWeights);
     ~CudaBackbone();
     std::span<float> idle_history();
+    bool uses_ssd() const;
     void rank_experts(std::span<const uint32_t> counts);
     class Activity {
         std::atomic<unsigned>& active;

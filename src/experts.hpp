@@ -35,6 +35,7 @@ public:
     Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
+    bool uses_ssd() const;
     void rank_experts(std::span<const uint32_t> counts);
     static size_t budget(const Model&, int cpu_layers, int slots);
     // Wall time visible to the dispatch thread. Device work can overlap

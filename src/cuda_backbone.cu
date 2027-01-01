@@ -822,6 +822,7 @@ std::span<float> CudaBackbone::idle_history() {
     check(cudaStreamSynchronize(b.io.stream));
     return {b.history_storage.get(),b.history_size};
 }
+bool CudaBackbone::uses_ssd() const { return impl_->experts.uses_ssd(); }
 void CudaBackbone::rank_experts(std::span<const uint32_t> counts) {
     impl_->experts.rank_experts(counts);
 }

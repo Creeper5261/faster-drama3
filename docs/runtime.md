@@ -85,6 +85,8 @@ with Session("drama3.gguf") as session:
     # Now accept new WAVs on this same session.
 ```
 
+If the host has room for all routed weights, use `session.warmup_icl(prefault=True)` to touch their existing mapping and the reference encoder before accepting traffic. This can add seconds to startup and substantially increase the process working set. Pages remain reclaimable. Leave it off on memory-constrained hosts or containers. SSD mode rejects this option. The native equivalent is `fd3_warmup_icl(model, FD3_ICL_PREFAULT)`. Use `0` for the checkpoint alone.
+
 The trace reports `icl_header reused=N` separately from reuse of the complete voice prefix. Time startup separately from the first WAV request.
 
 Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets.

@@ -547,6 +547,14 @@ void Experts::rank_experts(std::span<const uint32_t> counts) {
     impl_->profile.assign(counts.begin(),counts.end());
 }
 
+bool Experts::uses_ssd() const {
+#ifdef FD3_SSD_LAB
+    return bool(impl_->disk);
+#else
+    return false;
+#endif
+}
+
 bool Experts::frozen() const { return impl_->frozen; }
 bool Experts::mixed_prefix() const {
     const auto& h=*impl_;

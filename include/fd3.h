@@ -110,7 +110,9 @@ typedef struct fd3_cache_stats {
 } fd3_cache_stats;
 /* After ordinary CUDA warmup, prepare the text before the first reference
    speaker in the shared prefix LRU. No reference or target is required.
-   Pass 0 for flags. */
+   Pass 0 for just the checkpoint. FD3_ICL_PREFAULT also reads host expert
+   and reference encoder pages. Use on ample-RAM hosts without SSD mode. */
+enum { FD3_ICL_PREFAULT=1 };
 FD3_API int fd3_warmup_icl(fd3_model*, uint32_t flags);
 FD3_API int fd3_prefix_cache_reset(fd3_model*, uint32_t budget_mib);
 FD3_API int fd3_prefix_cache_stats(const fd3_model*, fd3_cache_stats*);

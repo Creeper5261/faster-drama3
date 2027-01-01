@@ -17,6 +17,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/sysinfo.h>
+#endif
 #endif
 
 namespace fd3 {
@@ -342,6 +345,49 @@ std::array<size_t, 2> Model::expert_counts() const {
         }
     }
     return {q4, q8};
+}
+
+void Model::prefault_icl() const {
+    // Touch the existing mapping in file order. No second copy, page locks
+    // or worker threads. Decoder-only and unused causal masks stay untouched.
+    std::vector<const Tensor*> ranges;
+    size_t total=0;
+    for (const auto& [name,t] : tensors_) {
+        if (name.ends_with("causal_mask")) continue;
+        if (name.find(".mlp.experts.")==name.npos &&
+            !name.starts_with("codec_weights/encoder.") &&
+            !name.starts_with("codec_weights/quantizer.downsample.") &&
+            !name.starts_with("codec_weights/quantizer.pre_module.") &&
+            !name.starts_with("codec_weights/quantizer.quantizer.") &&
+            !name.starts_with("codec_weights/quantizer.semantic_quantizer.")) continue;
+        ranges.push_back(&t);
+        total+=t.bytes;
+    }
+    // Some pages may already be in our working set. Bound both the
+    // requested working set and the memory pressure during the walk.
+    size_t physical=0;
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength=sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) physical=status.ullTotalPhys;
+#elif defined(__linux__)
+    struct sysinfo status{};
+    if (sysinfo(&status)==0) physical=status.totalram*size_t(status.mem_unit);
+    // In a namespaced cgroup, sysinfo can still describe the host.
+    size_t limit=0;
+    if (std::ifstream("/sys/fs/cgroup/memory.max")>>limit)
+        physical=std::min(physical,limit);
+#endif
+    if (!total || total>=physical || physical-total<(size_t(2)<<30))
+        throw std::runtime_error("insufficient physical memory for ICL prefault");
+    std::sort(ranges.begin(),ranges.end(),[](auto a,auto b){return a->data<b->data;});
+    for (auto t : ranges) {
+        if (!t->bytes) continue;
+        require_host_memory(t->bytes,"ICL prefault");
+        const volatile Byte* p=t->data;
+        for (size_t i=0;i<t->bytes;i+=4096) (void)p[i];
+        (void)p[t->bytes-1];
+    }
 }
 
 void Model::inspect(std::ostream& out) const {
