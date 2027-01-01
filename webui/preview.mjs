@@ -1,0 +1,37 @@
+import {createServer,request} from 'node:http'
+import {readFileSync} from 'node:fs'
+
+const port = Number(process.env.PORT || 64395)
+const backend = Number(process.env.FD3_PORT || 64294)
+const host = '127.0.0.1'
+let origin
+const types = {html:'text/html',css:'text/css',js:'text/javascript'}
+const files = new Map(['index.html','workspace.js','desk.js','book-parser.js','desk.css'].map(name =>
+  ['/'+name,readFileSync(new URL('dist/'+name,import.meta.url))]))
+const paths = new Set(['/health','/preview/books','/preview/references','/preview/transcribe',
+  '/preview/engine','/preview/residency','/v1/audio/speech','/v1/audio/voices','/v1/models','/v1/audio/models'])
+const server=createServer((req,res)=>{
+  const path=req.url==='/'?'/index.html':req.url
+  if(req.headers.host!==host+':'+server.address().port || (req.headers.origin && req.headers.origin!==origin)
+    || (req.method==='POST' && req.headers.origin!==origin)
+    || !['GET','POST'].includes(req.method) || req.headers['sec-fetch-site']==='cross-site')
+    return res.writeHead(403).end()
+  if(req.method==='GET' && files.has(path))
+    return res.writeHead(200,{'content-type':types[path.split('.').pop()]+'; charset=utf-8','cache-control':'no-store'}).end(files.get(path))
+  if(!paths.has(path)) return res.writeHead(404).end()
+  const headers={}
+  for(const name of ['content-type','content-length','accept']) if(req.headers[name]) headers[name]=req.headers[name]
+  if(req.method==='POST') headers.origin='http://'+host+':'+backend
+  const upstream=request({host,port:backend,path,method:req.method,headers},stream=>{
+    res.writeHead(stream.statusCode,stream.headers)
+    stream.pipe(res)
+    stream.on('error',()=>res.destroy())
+  })
+  res.on('close',()=>upstream.destroy())
+  upstream.on('error',()=>res.headersSent?res.destroy():res.writeHead(502).end())
+  req.pipe(upstream)
+})
+server.listen(port,host,()=>{
+  origin='http://'+host+':'+server.address().port
+  console.log(origin)
+})

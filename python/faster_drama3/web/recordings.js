@@ -307,11 +307,14 @@ export function recordings($, t, hooks) {
   function schedule() {
     if (!frame) frame = requestAnimationFrame(draw);
   }
-  list.addEventListener('scroll', schedule, { passive: true });
-  new ResizeObserver(() => {
-    start = -1;
-    schedule();
-  }).observe(list);
+  const nativeList = hooks.db && list.mountRows?.(space, {info, listen, favorite, hooks});
+  if (!nativeList) {
+    list.addEventListener('scroll', schedule, { passive: true });
+    new ResizeObserver(() => {
+      start = -1;
+      schedule();
+    }).observe(list);
+  }
   let tagFilter = '';
   function byTag(opt) {
     if (!tagFilter) return true;
@@ -384,6 +387,7 @@ export function recordings($, t, hooks) {
       : all.length
         ? t('No matches', '未找到录音')
         : t('Import a folder to listen.', '上传后点击 ▶ 试听，点击名称选用。');
+    if (nativeList) return nativeList.update(visible, active);
     space.style.height = visible.length * height + 'px';
     if (!hooks.db) space.replaceChildren();
     start = -1;
@@ -434,7 +438,8 @@ export function recordings($, t, hooks) {
     reset();
     active = opt;
     hooks.listening?.(opt.value.slice(1));
-    for (const entry of space.children)
+    if (nativeList) nativeList.playing(opt);
+    else for (const entry of space.children)
       entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
     tags.value = opt.dataset.tags;
     hooks.inspect?.();
