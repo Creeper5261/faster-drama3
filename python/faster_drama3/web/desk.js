@@ -629,27 +629,50 @@ function stopLive() {
     stream.pause();
   }
 }
-async function status() {
-  try {
-    const s = await engine.health();
-    asr = !!s.asr;
-    $('residency').hidden = !s.idle_control;
-    if (!$('residency').disabled) $('residency').value = s.residency?.idle_s == null ? 'resident' : 'idle';
-    $('mode').textContent = s.active
-      ? '生成中'
-      : s.residency?.phase === 'suspended'
-        ? '显存已释放'
-        : '引擎就绪 · ' + engine.lanes + ' 路';
-  } catch {
-    $('mode').textContent = '引擎未连接';
-  }
+let workspaceLoaded = false;
+let voiceWarming = false;
+let serviceState, statusTimer, currentProbe;
+function paintService() {
+  const s = serviceState;
+  const starting = s?.warmup?.phase === 'warming';
+  const warming = starting || voiceWarming;
+  const disabled = !workspaceLoaded || !s?.ready || warming;
+  const generate = $('generate');
+  generate.disabled = disabled;
+  generate.textContent = warming ? '预热中' : '生成';
+  generate.setAttribute('aria-busy', String(warming));
+  $('warmup').disabled = disabled || s?.residency?.idle_s === 0;
+  $('warmup').textContent = voiceWarming ? '预热中' : '预热';
+  const policy = $('residency');
+  policy.hidden = starting || !s?.idle_control;
+  if (!policy.disabled) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
+  const mode = $('mode');
+  const phase = s?.residency?.phase;
+  if (warming) mode.textContent = '预热中';
+  else if (!s?.ready) mode.textContent = '引擎未连接';
+  else if (phase === 'restoring') mode.textContent = '正在恢复显存';
+  else if (phase === 'releasing') mode.textContent = '正在释放显存';
+  else if (phase === 'suspended') mode.textContent = '显存已释放';
+  else mode.textContent = s.active ? '生成中' : '引擎就绪 · ' + s.lanes + ' 路';
 }
+async function status() {
+  clearTimeout(statusTimer);
+  const probe = (currentProbe = engine.health());
+  const state = await probe.catch(() => null);
+  if (probe !== currentProbe) return;
+  serviceState = state;
+  if (state) asr = !!state.asr;
+  paintService();
+  if (!document.hidden) statusTimer = setTimeout(status, state?.warmup?.phase === 'warming' ? 250 : 6000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(statusTimer);
+  else status();
+});
 $('warmup').onclick = async () => {
-  const b = $('warmup');
   if (pending.size || active.size) return notify('请在队列空闲时预热');
-  b.disabled = true;
-  b.textContent = '预热中';
-  $('generate').disabled = true;
+  voiceWarming = true;
+  paintService();
   try {
     const task = prepare();
     await engine.run({ ...task, text: '你好，欢迎来试听。' }, AbortSignal.timeout(120000), null, true);
@@ -657,9 +680,8 @@ $('warmup').onclick = async () => {
   } catch (e) {
     notify(e.message);
   } finally {
-    b.disabled = false;
-    b.textContent = '预热';
-    $('generate').disabled = false;
+    voiceWarming = false;
+    paintService();
     status();
   }
 };
@@ -1047,7 +1069,7 @@ function complete(t, state) {
 }
 function pump() {
   if (pendingStream) return;
-  while (active.size < engine.lanes && pending.size) {
+  while (active.size < (serviceState?.lanes ?? 1) && pending.size) {
     const t = pending.values().next().value;
     pending.delete(t);
     t.job = 'running';
@@ -1078,6 +1100,7 @@ function jobRow(t, info) {
   const msg = { waiting: '等待中', running: '生成中', cancelled: '已取消', failed: '未完成' };
   const act = button(busy ? '取消' : '重试', busy ? 'cancel' : 'retry', () => {
     if (busy) complete(t, 'cancelled');
+    else if ($('generate').disabled) notify('请等引擎就绪后再重试');
     else {
       enqueue(t);
       refreshTask(t);
@@ -1531,7 +1554,6 @@ $('pack').onclick = async () => {
 };
 
 async function init() {
-  $('generate').disabled = $('warmup').disabled = true;
   await status();
   try {
     const { items } = await referenceAPI({ action: 'catalog' }, lang);
@@ -1556,9 +1578,7 @@ async function init() {
   showBook();
   loadEditor();
   filters();
-  $('generate').disabled = $('warmup').disabled = false;
-  setInterval(() => {
-    if (!document.hidden) status();
-  }, 6000);
+  workspaceLoaded = true;
+  paintService();
 }
 init();

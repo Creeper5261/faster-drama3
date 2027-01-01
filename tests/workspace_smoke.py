@@ -13,11 +13,23 @@ def exercise(port):
         page = browser.new_page(viewport={"width": 1366, "height": 768})
         errors = []
         page.on("pageerror", errors.append)
+        # Hold the initial health response in the startup phase even when the
+        # test attaches to a running workspace. All synthesis uses the live server.
+        page.route("**/health", lambda route: route.fulfill(
+            status=503, json={"ready": False, "warmup": {"phase": "warming", "mode": "calibration"}}))
         page.goto(f"http://127.0.0.1:{int(port)}/")
         generate = page.locator("#generate")
         editor = page.locator("#text")
-        expect(generate).to_be_enabled()
+        expect(generate).to_have_text("预热中")
+        expect(generate).to_be_disabled()
+        expect(page.locator("#warmup")).to_be_disabled()
+        expect(page.locator("#heading")).to_have_text("配音台词")
         editor.fill("今天是个好日子。")
+        editor.press("Control+Enter")
+        page.unroute("**/health")
+        expect(generate).to_be_enabled(timeout=60000)
+        expect(generate).to_have_text("生成")
+        expect(editor).to_have_value("今天是个好日子。")
         editor.evaluate("el => el.setSelectionRange(0,2)")
         page.get_by_text("强调：", exact=False).first.click()
         expect(editor).to_have_value("<emphasis>今天</emphasis>是个好日子。")

@@ -38,7 +38,7 @@
             <rect fill="#000" x="424.7" y="185.2" width="16" height="60.2" rx="8"></rect>
             <rect fill="#000" x="456.7" y="204.1" width="16" height="38" rx="8"></rect></svg></a
         ><div><h1>Drama 3</h1><small>Powered by faster-drama3</small></div></div
-      ><span id="mode">连接中</span
+      ><span id="mode" role="status">连接中</span
       ><nav class="switch" id="nav"
         ><button id="studio" class="active">配音</button><button id="savedTab">收藏</button></nav
       ><small id="stats"></small><div class="grow"></div
@@ -98,7 +98,7 @@
         <section class="panel" id="editor">
           <div class="head"
             ><h2 id="heading"></h2><small class="grow trunc" id="version"></small
-            ><button id="warmup">预热</button><button id="saveMix" hidden>保存组合</button
+            ><button id="warmup" disabled>预热</button><button id="saveMix" hidden>保存组合</button
             ><button id="addLine">清空台词</button></div
           >
           <div class="row"
@@ -120,7 +120,7 @@
               id="random"
               title="随机种子"
               ><i data-icon="refresh"></i></button
-            ><button class="primary" id="generate">生成</button></div
+            ><button class="primary" id="generate" disabled>生成</button></div
           >
         </section>
         <section class="panel" id="timeline">

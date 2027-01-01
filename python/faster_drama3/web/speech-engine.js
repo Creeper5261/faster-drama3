@@ -32,13 +32,12 @@ async function requestAudio(body, signal) {
 }
 
 export class SpeechEngine {
-  lanes = 1;
   refs = new Map();
   async health() {
     const r = await fetch('/health', { signal: AbortSignal.timeout(4000) });
-    if (!r.ok) throw Error('引擎未就绪');
     const state = await r.json();
-    this.lanes = Math.max(1, (state.placement?.sessions || 1) - (state.retired || 0));
+    if (!r.ok && !(r.status === 503 && state.warmup?.phase === 'warming')) throw Error('引擎未就绪');
+    state.lanes = Math.max(1, (state.placement?.sessions || 1) - (state.retired || 0));
     return state;
   }
   // A batch shares the same in-flight fetch. Cancelling one take must not abort the others.

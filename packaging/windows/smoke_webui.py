@@ -50,6 +50,8 @@ def exercise(port):
         assert request(port, url)
     initial = request(port, "/health")
     assert initial["ready"] and initial["placement"]["device"] == "cuda"
+    assert initial["placement"]["sessions"] == 1
+    assert initial["warmup"]["mode"] in ("prefix", "prefault")
     assert not initial["asr"]["loaded"]
     speak(port, "你好，欢迎来试听。", max_frames=8)
     wav = speak(port, "周末一起去看电影吧！")

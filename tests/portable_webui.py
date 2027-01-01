@@ -217,6 +217,12 @@ class Portable(unittest.TestCase):
             self.network.assert_called_once()
             self.assertFalse((self.folder / self.q4.file).exists())
 
+    def test_session_count_is_opt_in(self):
+        for args, sessions in (([], 1), (["--sessions", "2"], 2)):
+            with patch.object(sys, "argv", ["launch.py", *args]), patch.object(launch, "launch") as run:
+                launch.main()
+                self.assertEqual(run.call_args.args[0].sessions, sessions)
+
     def test_editor_opens_once_and_publishes_only_after_warmup(self):
         address = self.root / "port"
         options = SimpleNamespace(exit_on_stdin_eof=False, browser=True)
