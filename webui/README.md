@@ -26,7 +26,9 @@ Buttons have fixed roles. Generation is the primary workspace action, imports an
 project tools are secondary, and navigation uses text controls. A foreground action
 in a dialog stays primary for that dialog. Enabled state is independent of role.
 
-On Windows, Settings → 生成与播放 → 兼容模式 opens a separate Edge profile with
-software rendering. The regular window and the inference engine stay open.
-Use 打开普通窗口 to return to regular Edge. Browser-local drafts and history
-stay with each profile. Reference audio and batch projects are shared.
+On Windows, npm run dev and the portable launcher open a dedicated Edge profile.
+Settings → 生成与播放 → 界面 GPU 加速 defaults to off. Save, close all workspace
+Edge windows and relaunch to apply. Both modes share this profile. The switch
+controls browser rendering only. Manually opened tabs follow their browser settings.
+Run node preview.mjs to serve the preview without opening a window.
+Use npm run open to reopen an already running preview in the dedicated profile.

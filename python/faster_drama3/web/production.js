@@ -77,6 +77,14 @@ export function production({ importDialogue, preferences, save, pause, state, re
     $('exampleName').textContent = '预览　' + $('naming').value.replace(/\{(\w+)\}/g,
       (raw, k) => Object.hasOwn(example,k) ? example[k] : raw) + '.wav';
   };
+  let opening = 0;
+  async function gpuSetting(enabled) {
+    const response = await fetch('/window', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled})
+    });
+    if (!response.ok) throw new Error('无法读写界面加速设置');
+    return (await response.json()).enabled;
+  }
   $('savePrefs').onclick = async () => {
     const values = {};
     for (const [key, id] of Object.entries(fields)) {
@@ -96,6 +104,9 @@ export function production({ importDialogue, preferences, save, pause, state, re
     $('savePrefs').disabled = true;
     try {
       await save(values);
+      const gpu = $('uiGpu');
+      if (!$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked)
+        gpu.defaultChecked = await gpuSetting(gpu.checked);
       draft().sampling = sampling;
       $('settings').close();
       notify('偏好已保存');
@@ -123,6 +134,13 @@ export function production({ importDialogue, preferences, save, pause, state, re
     } catch (e) { $('modelHint').textContent = e.message; }
   };
   $('engineSettings').onclick = () => {
+    const ticket = ++opening;
+    $('gpuLabel').hidden = $('gpuHelp').hidden = true;
+    gpuSetting().then(enabled => {
+      if (ticket !== opening) return;
+      $('uiGpu').checked = $('uiGpu').defaultChecked = enabled;
+      $('gpuLabel').hidden = $('gpuHelp').hidden = false;
+    }).catch(() => {}); // Older servers and non-Windows hosts lack a dedicated Edge launcher.
     for (const [key, id] of Object.entries(fields)) {
       const el = $(id);
       if (el.type === 'checkbox') el.checked = preferences[key];

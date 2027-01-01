@@ -108,6 +108,19 @@ def show(port, browser):
     print(f"本机配音页面  {url}", flush=True)
     if browser:
         try:
+            root = server.interface_root()
+            for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+                if not root or not os.environ.get(key):
+                    continue
+                edge = Path(os.environ[key]) / "Microsoft/Edge/Application/msedge.exe"
+                if edge.is_file():
+                    args = [str(edge), f"--user-data-dir={root / 'Edge-Compatibility'}",
+                            "--no-first-run", "--no-default-browser-check", "--disable-background-mode"]
+                    if not server.interface_gpu(root):
+                        args.append("--disable-gpu")
+                    subprocess.Popen([*args, "--new-window", url], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
             os.startfile(url)
         except OSError:
             print("未能打开浏览器，请复制上面的地址手动打开。")

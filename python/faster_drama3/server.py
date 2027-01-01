@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
 import os
+from pathlib import Path
 import re
 import select
 import socket
@@ -39,6 +40,25 @@ _ENGINE = "/preview/engine"
 _RESIDENCY = "/preview/residency"
 _REFERENCES = "/preview/references"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
+
+
+def interface_root():
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "Faster-Drama3"
+
+
+def interface_gpu(root, enabled=None):
+    path = root / "ui-gpu"
+    if enabled is not None:
+        root.mkdir(parents=True, exist_ok=True)
+        temp = root / ("ui-gpu-" + uuid4().hex)
+        temp.write_bytes(b"1" if enabled else b"0")
+        temp.replace(path)
+        return enabled
+    try:
+        return path.read_bytes() == b"1"
+    except FileNotFoundError:
+        return False
 
 
 class Deadline(TimeoutError):
@@ -351,6 +371,14 @@ class Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
+        if self.path == "/window" and self.server.preview_library and interface_root():
+            if origins != ["http://" + hosts[0].lower()] or self.command != "POST":
+                raise Problem("Local preview only", status=403, code="forbidden")
+            body = self._body()
+            if body and (set(body) != {"enabled"} or type(body["enabled"]) is not bool):
+                raise Problem("Expected a boolean setting")
+            enabled = interface_gpu(interface_root(), body.get("enabled"))
+            return self._json(200, {"enabled": enabled})
         if (self.command == "POST" and self.path == "/preview/timing" and self.server.preview_library
                 and monotonic() < self.server.trace_until):
             if origins != ["http://" + hosts[0].lower()]:
@@ -425,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self):
         try:
             workspace = self.server.workspace
-            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE, "/preview/books", "/preview/timing")
+            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE, "/preview/books", "/preview/timing", "/window")
             with workspace.use() if guarded else nullcontext():
                 self._dispatch()
         except Problem as exc:

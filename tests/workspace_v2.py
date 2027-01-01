@@ -15,16 +15,19 @@ def check_mode(port):
         page = browser.new_page()
         url = f"http://127.0.0.1:{port}"
         assert page.request.post(url + "/window").status == 403
-        # Verify both controls without launching an interactive browser on the test host.
-        page.route("**/window", lambda route: route.fulfill(status=202))
-        for fragment, name, mode in [("", "打开兼容窗口", "software"), ("#compat", "打开普通窗口", "normal")]:
-            page.goto(url + "/" + fragment)
-            page.reload()
+        for enabled in (False, True, False):
+            page.goto(url + "/")
             page.locator("#engineSettings").click()
-            with page.expect_request("**/window") as sent:
-                page.get_by_role("button", name=name).click()
-            assert sent.value.headers["x-workspace-mode"] == mode
-            expect(page.locator("#general [role=status]")).to_contain_text("已请求")
+            toggle = page.locator("#uiGpu")
+            expect(toggle).to_be_visible()
+            expect(toggle).to_be_checked(checked=enabled)
+            toggle.click()
+            page.locator("#savePrefs").click()
+            expect(page.locator("#settings")).not_to_be_visible()
+        page.locator("#engineSettings").click()
+        page.locator("#uiGpu").uncheck()
+        page.locator("#savePrefs").click()
+        expect(page.locator("#settings")).not_to_be_visible()
         browser.close()
 
 
@@ -33,7 +36,7 @@ if __name__ == "__main__":
         with TemporaryDirectory() as folder, serving(Engine(), preview_library=folder) as backend:
             with subprocess.Popen(
                 ["node", "preview.mjs"], cwd=Path(__file__).resolve().parents[1] / "webui",
-                env=dict(os.environ, PORT="0", FD3_PORT=str(backend)),
+                env=dict(os.environ, PORT="0", LOCALAPPDATA=folder, FD3_PORT=str(backend)),
                 stdout=subprocess.PIPE, text=True,
             ) as proc:
                 try:

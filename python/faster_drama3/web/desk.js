@@ -24,6 +24,8 @@ const icons = {
   search: 'M20 20L15 15M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10',
   refresh: 'M3 11a9 9 0 0 1 15.36-5.36L21 8M21 3v5h-5M21 13a9 9 0 0 1-15.36 5.36L3 16M3 21v-5h5',
   star: 'M12 2L15 9 22 10 17 15 18 22 12 18 6 22 7 15 2 10 9 9Z',
+  gear: 'M10 2h4l.6 2.6 2.2 1.3 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.3L14 22h-4l-.6-2.6-2.2-1.3-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5',
   moon: 'M20 15A9 9 0 0 1 9 3A9.2 9.2 0 1 0 20 15Z',
   down: 'M12 3V16M6 10L12 16 18 10M4 18V21H20V18',
 };
@@ -37,8 +39,16 @@ const icon = (k) =>
   '"/></svg>';
 document.querySelectorAll('[data-icon]').forEach((e) => (e.innerHTML = icon(e.dataset.icon)));
 
-$('theme').innerHTML = icon('moon');
-$('theme').onclick = () => document.body.classList.toggle('dark');
+function themeIcon() {
+  const dark = document.body.classList.contains('dark');
+  $('theme').innerHTML = icon(dark ? 'sun' : 'moon');
+  $('theme').title = dark ? '切换到浅色外观' : '切换到深色外观';
+}
+themeIcon();
+$('theme').onclick = () => {
+  document.body.classList.toggle('dark');
+  themeIcon();
+};
 const script = $('text');
 const button = (label, cls, fn) => {
   let b = document.createElement('button');
@@ -1474,7 +1484,7 @@ function stamp(t) {
 function counts(custom = ![1,3,5].includes(count)) {
   $('countUnit').hidden = $('customCount').hidden = !custom;
   $('counts').replaceChildren(
-    '一次生成', ...[1, 3, 5].map((n) =>
+    ...[1, 3, 5].map((n) =>
       button(n + ' 条', !custom && count === n ? 'active' : '', () => {
         count = n;
         counts();

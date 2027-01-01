@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run build && node preview.mjs",
+    "dev": "npm run build && node preview.mjs --open",
+    "open": "node window.mjs --open",
     "build": "vite build",
     "check": "svelte-check"
   },

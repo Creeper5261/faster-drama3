@@ -104,6 +104,24 @@ class Portable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tokens"):
             launch.prepare(self.folder, source)
 
+    def test_edge_rendering_preference(self):
+        edge = self.root / "Microsoft/Edge/Application/msedge.exe"
+        edge.parent.mkdir(parents=True)
+        edge.touch()
+        with patch.dict(launch.os.environ, {"ProgramFiles(x86)": str(self.root)}), \
+                patch.object(launch.server, "interface_root", return_value=self.root), \
+                patch.object(launch.subprocess, "Popen") as spawn:
+            launch.show(50201, True)
+            default = spawn.call_args.args[0]
+            self.assertIn("--disable-gpu", default)
+            self.assertIn(f"--user-data-dir={self.root / 'Edge-Compatibility'}", default)
+            launch.server.interface_gpu(self.root, True)
+            launch.show(50201, True)
+            self.assertEqual(spawn.call_args.args[0], [a for a in default if a != "--disable-gpu"])
+            launch.server.interface_gpu(self.root, False)
+            launch.show(50201, True)
+            self.assertEqual(spawn.call_args.args[0], default)
+
     def test_reuse_browser_origin_only_if_free(self):
         path = self.root / "last-port"
         self.assertEqual(launch.preferred_port(self.root), "0")

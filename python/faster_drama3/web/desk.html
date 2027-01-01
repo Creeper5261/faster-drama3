@@ -54,7 +54,9 @@
         ><button id="record" title="记录页面操作类型和耗时">性能记录</button
         ><button id="saveTrace" hidden>导出记录</button></div
       ><small id="saveState"></small
-      ><button id="engineSettings" hidden>设置</button><button class="ghost" id="theme" title="明暗切换"></button
+      ><div id="headerTools" role="group" aria-label="工作台设置与外观">
+        <button id="engineSettings" data-icon="gear" aria-label="设置" title="设置" hidden></button>
+        <button id="theme" aria-label="明暗切换"></button></div
     ></header>
     <input type="file" hidden id="bFile" accept=".txt,.md,.csv,.cvs,.tsv,.json,.jsonl,.srt,.vtt,.ass">
     <dialog class="prefs" id="bImport">
@@ -154,7 +156,7 @@
           ></textarea>
           <button id="detectRoles" hidden></button>
           <div class="act"
-            ><div class="switch" id="counts"></div><input hidden id="customCount" type="number" min="1" max="20" value="2" aria-label="自定义生成条数" required /><small id="countUnit" hidden>条</small><div class="grow"></div><small id="seedlabel">种子</small
+            ><small>一次生成</small><div class="switch" id="counts"></div><input hidden id="customCount" type="number" min="1" max="20" value="2" aria-label="自定义生成条数" required /><small id="countUnit" hidden>条</small><div class="grow"></div><small id="seedlabel">种子</small
             ><input type="number" id="seed" required min="0" max="4294967295" aria-label="种子" /><button
               class="ghost"
               id="random"
@@ -258,6 +260,8 @@
         <small>批量生成时只播放第一条。</small>
         <label>默认生成数量<select id="defaultCopies"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
         <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">保持不变</option></select></label>
+        <label hidden id="gpuLabel">界面 GPU 加速<input type="checkbox" id="uiGpu" aria-describedby="gpuHelp" /></label>
+        <small hidden id="gpuHelp">使用显卡渲染工作台界面。<br>开启后可能降低 CPU 占用，部分设备可能出现卡顿。<br><br>更改将在下次启动工作台时生效。</small>
         <strong>当前台词的采样参数</strong>
         <label>采样预设<select id="style"><option>较小</option><option>默认</option><option>较大</option><option>自定义</option></select></label>
         <label>温度<input id="temperature" type="number" min="0" max="2" step="any" required /></label>
