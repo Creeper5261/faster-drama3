@@ -31,7 +31,8 @@ struct HostWeights {
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
 public:
-    static constexpr size_t max_prompt_pairs = 32*8;
+    static constexpr int prompt_limit = 48;
+    static constexpr size_t max_prompt_pairs = prompt_limit*8;
     Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
@@ -49,7 +50,8 @@ public:
     // Append the resident branch to a single-row Backbone graph.
     void capture(int layer, const float* logits, const float* input, const Dispatch*, CUstream_st* stream,
                  const unsigned char* next, int bytes);
-    void resize_team(unsigned active);
+    void resize_team(unsigned active, bool prefill);
+    bool wide_prefill() const;
     void plan(int position, std::ostream* trace, Dispatch&);
     void dac_active(bool active);
     int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);

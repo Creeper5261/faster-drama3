@@ -73,7 +73,9 @@ Replace the transcript with the words spoken in your WAV. This measures from an 
 
 ### Warm up before a voice arrives
 
-On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
+A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. Prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.
+
+To use GPU reference encoding on supported plans, set `FD3_CUDA_REFERENCE=1` before starting Python. On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
 
 ```python
 from faster_drama3 import Session
@@ -82,7 +84,11 @@ with Session("drama3.gguf") as session:
     session.cuda(positions=512, vram_mib=4096, compact_tower=True)
     session.speak("Warm up the engine.", lambda _: None, max_frames=48)
     session.warmup_icl()
-    # Now accept new WAVs on this same session.
+    # The voice and the target can arrive after warmup.
+    codes = session.encode_wav("reference.wav")
+    session.set_references([("This is my reference line.", codes)])
+    packets = []
+    session.speak("A new line.", packets.append, seed=901, max_frames=160)
 ```
 
 If the host has room for all routed weights, use `session.warmup_icl(prefault=True)` to touch their existing mapping and the reference encoder before accepting traffic. This can add seconds to startup and substantially increase the process working set. Pages remain reclaimable. Leave it off on memory-constrained hosts or containers. SSD mode rejects this option. The native equivalent is `fd3_warmup_icl(model, FD3_ICL_PREFAULT)`. Use `0` for the checkpoint alone.

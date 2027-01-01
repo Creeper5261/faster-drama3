@@ -23,7 +23,7 @@ namespace fd3 {
 namespace {
 using namespace gpu;
 constexpr int width = 2048;
-constexpr int chunk = 32;
+constexpr int chunk = Experts::prompt_limit;
 constexpr char root[] = "model_weights/model.language_model.";
 __device__ float sum(float x) {
     for (int i = 16; i; i /= 2) x += __shfl_xor_sync(0xffffffff, x, i);
@@ -573,11 +573,13 @@ struct CudaBackbone::Impl {
     Experts experts;
     std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
     unsigned participants=0;
-    void rebalance() {
+    bool wide=false;
+    void rebalance(bool prefill=false) {
         unsigned now=active->load(std::memory_order_relaxed);
-        if (now==participants) return;
-        experts.resize_team(now);
+        if (now==participants && wide==prefill) return;
+        experts.resize_team(now,prefill);
         participants=now;
+        wide=prefill;
     }
     History history[40];
     struct Segment { Graph graph; int end=0; };
@@ -904,7 +906,10 @@ void CudaBackbone::save_prefix(std::span<float> dest) { impl_->transfer(impl_->p
 void CudaBackbone::restore_prefix(size_t n, std::span<const float> src) { impl_->transfer(n,src); }
 std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
-    b.rebalance();
+    // Avoid changing the worker count again for the short target that
+    // immediately follows a fresh reference. Decode calls rebalance().
+    b.rebalance((inputs.size()>=32 || b.wide) && b.experts.wide_prefill());
+    const int panel=b.wide ? chunk : 32;
     // The envelope has no target frames to calibrate on. Once frozen,
     // run it through the same rank-ordered CPU/GPU tiles as text prefill.
     use_hot=use_hot || b.experts.mixed_prefix();
@@ -922,7 +927,7 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         // A resident bank has no host dispatch to overlap. Fill one tile
         // before starting another so more prompt rows can share experts.
         bool split=!resident && use_hot && b.io.ready && inputs.size()>=16;
-        int n=int(std::min<size_t>(split ? 2*chunk : chunk,inputs.size()));
+        int n=int(std::min<size_t>(split ? 2*panel : panel,inputs.size()));
         int second=split ? n/2 : 0;
         int first=n-second;
         auto fill=[&](int slot,int offset,int rows) {

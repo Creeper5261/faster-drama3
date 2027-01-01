@@ -363,7 +363,13 @@ size_t fixed_bytes(const Model& model,size_t n,bool compact) {
 size_t session_bytes(size_t n) {
     // 30 recurrent matrices, DAC history and workspace, graph headroom,
     // 10 Backbone and 13 Tower attention caches with 1024 floats per row.
-    return 160*unit+n*23*1024*sizeof(float);
+    // Each extra prompt row needs the dense projection and attention
+    // scratch, two device exchanges, and workspace for eight ranks. The
+    // original lane allowance covers 32 rows. Round the excess up.
+    constexpr size_t extra=Experts::prompt_limit-32;
+    constexpr size_t words=16448+2*(2048*2+256+1)+8*Experts::group_words;
+    size_t prompt=extra*(words+std::max<size_t>(512,n*16))*sizeof(float);
+    return 160*unit+n*23*1024*sizeof(float)+((prompt+unit-1)/unit)*unit;
 }
 size_t headroom(size_t& available) {
     size_t total;

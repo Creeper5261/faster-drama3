@@ -568,6 +568,12 @@ bool Experts::mixed_prefix() const {
     return true;
 }
 
+bool Experts::wide_prefill() const {
+    const auto& h=*impl_;
+    return h.frozen && h.hot && h.capacity<256 && !h.q8 && !h.feedback &&
+           h.cache.use_count()==1 && !uses_ssd();
+}
+
 bool Experts::resident(int layer) const {
     auto& h=*impl_;
     return h.hot && h.frozen && !h.feedback && h.slots_in(layer)==256;
@@ -766,9 +772,11 @@ void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
 }
 
 
-void Experts::resize_team(unsigned active) {
-    // Only the owner resizes its idle team, at prefill or a frame boundary.
-    static const unsigned total=std::min(12u,std::thread::hardware_concurrency());
+void Experts::resize_team(unsigned active, bool prefill) {
+    // Large prompt groups share unpacked weights across rows. Only the
+    // unshared lane can use the wider team. The first Backbone decode
+    // step restores the decode cap, when work is bandwidth bound again.
+    const unsigned total=std::min(prefill ? 18u : 12u,std::thread::hardware_concurrency());
     impl_->team.resize(impl_->cpu ? total / std::max(1u,active) : 1);
 }
 
