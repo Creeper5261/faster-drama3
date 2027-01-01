@@ -93,10 +93,13 @@ def exercise(port):
         q("#bPaste").fill("甲：你好。\n乙：你好。\n甲：你好。")
         q("#bParse").click()
         q("#bCreate").click()
+        expect(q("#bCastMsg")).to_contain_text("同一个声音")
+        assert q("#bCopies option").evaluate_all("xs=>xs.map(x=>+x.value)") == list(range(1,21))
         q("#bCast button").first.click()
         q("#bOptions summary").filter(has_text="小雨").click()
         expect(q("#bOptions details[open] button")).to_have_count(2)
         q("#bOptions details[open] button").first.click()
+        expect(q("#bCastMsg")).to_be_empty()
         voice = q("#bCast button span").first
         expect(voice).to_contain_text("小雨 · 测试原话")
         assert voice.evaluate("""el => {

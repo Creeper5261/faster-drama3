@@ -1,3 +1,4 @@
+import { Player } from './player.js';
 import { save } from './wav.js';
 
 const $ = (id) => document.getElementById('b' + id);
@@ -177,7 +178,6 @@ export function books(h) {
   for (const id of ['Fmt', 'Split', 'Single']) $(id).onchange = parse;
   $('Fields').oninput = invalidate;
   click('Parse', parse);
-  for (let i=1;i<=20;i++) if(![1,3,5].includes(i)) $('Copies').add(new Option(i+' 条',i),i-1);
   const voiceName = (v) => v?.refs?.length && !v.preset && v.label !== '配音页当前参考'
     ? h.referenceLabels(v).join(' + ') : v?.label || '默认音色';
   function choices() {
@@ -265,13 +265,25 @@ export function books(h) {
         : '手动换声的句子沿用各自的声音，其余句子按角色分配。';
     };
     overwrite.onchange();
-    $('CastMsg').textContent = '';
+    function warnShared() {
+      const seen = new Map();
+      for (const [name, voice] of cast) {
+        const key = JSON.stringify(voice.refs);
+        if (seen.has(key)) {
+          $('CastMsg').textContent = '「'+seen.get(key)+'」和「'+name+'」使用同一个声音，可分别选择录音。';
+          return;
+        }
+        seen.set(key, name);
+      }
+      $('CastMsg').textContent = '';
+    }
+    warnShared();
     $('Cast').replaceChildren(
       ...roles.map((name) => {
         const label = node('label', name);
         const sel = node('button','');
         sel.className = 'trunc';
-        selector(sel, cast.get(name), (v) => cast.set(name, v));
+        selector(sel, cast.get(name), (v) => { cast.set(name, v); warnShared(); });
         label.append(sel);
         return label;
       }),
@@ -582,7 +594,42 @@ export function books(h) {
   function audio(n, take) {
     return api('audio', { book, n, take }, true);
   }
+  const live = new Player();
+  // The first candidate of each line plays in script order. When synthesis
+  // gets ahead, queue IDs from the project instead of keeping more PCM in RAM.
+  function startMonitor() {
+    const id = playId;
+    const ready = live.begin(44100);
+    const queue = [];
+    let finished = false, fetching = false;
+    const active = () => id === playId;
+    const drain = async () => {
+      if (!active() || fetching || live.playing || !player.paused) return;
+      if (!queue.length) {
+        if (finished) stopAudio();
+        return;
+      }
+      fetching = true;
+      const [n,take] = queue.shift();
+      try { await play(n,take,id); }
+      catch (e) { if (active()) { stopAudio(); report(e); } }
+      finally { fetching = false; }
+    };
+    live.onchange = player.onended = drain;
+    $('Listen').textContent = '停止试听';
+    $('Listen').title = '停止连听，继续生成并保存录音';
+    return {
+      ready,
+      canStream: () => active() && !fetching && !queue.length && player.paused &&
+        live.duration - live.position < 8,
+      chunk(data) { if (active()) live.push(data,false); },
+      enqueue(n,take) { if (active()) { queue.push([n,take]); drain(); } },
+      finish() { finished = true; drain(); },
+    };
+  }
   function stopAudio() {
+    live.onchange = () => {};
+    live.pause();
     playId++;
     player.onended = null;
     player.pause();
@@ -801,26 +848,37 @@ export function books(h) {
     message('正在生成');
     let lanes = 1;
     const generated = new Map();
+    let monitor = h.streamEnabled() && ($('Auto').checked || job.end != null) ? startMonitor() : null;
     try {
+      if (monitor) {
+        try { await monitor.ready; }
+        catch { stopAudio(); monitor = null; }
+      }
       await persist();
       if (job.total - job.pos > 1) lanes = await h.resize(Math.min(8, job.total - job.pos));
       while (job.pos < job.total && !stop) {
         const size = Math.min(lanes, job.total - job.pos);
         const tasks = Array.from({ length: size }, (_, i) => job.pos + i);
+        // Only the first lane can be heard immediately. Later lanes finish
+        // in arbitrary order and join playback after their take is stored.
+        const streamIndex = monitor?.canStream() && job.pos % job.copies === 0 ? job.pos : -1;
         const results = await Promise.allSettled(
           tasks.map(async (index) => {
             const n = job.ids[Math.floor(index / job.copies)],
               task = taskFor(n, job.end);
             const seed = (job.seed + index) >>> 0;
-            const result = await h.generate({ ...task, seed });
-            return { n, audio: await h.encode(result.audio), info: { ...task, ...result.metadata, seed } };
+            const result = await h.generate({ ...task, seed }, index === streamIndex ? monitor.chunk : null, job.total);
+            return { n, audio: await h.encode(result.audio), info: { ...task, seed, ...result.metadata } };
           }),
         );
         for (const result of results) {
           if (result.status === 'rejected') throw result.reason;
           const { n, info, audio } = result.value;
           const { id } = await api('store', { book, n, info, audio, token: job.token, pos: job.pos + 1 });
-          if (!generated.has(n)) generated.set(n, id);
+          if (!generated.has(n)) {
+            generated.set(n, id);
+            if (monitor && job.pos !== streamIndex) monitor.enqueue(n,id);
+          }
           if (!info.continuous && !rows[n].pick) {
             rows[n].pick = id;
             done++;
@@ -845,11 +903,13 @@ export function books(h) {
             ' 条' +
             (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
         );
-        if (autoplay) await listen(job.ids, generated).catch(report);
+        if (autoplay && !monitor) await listen(job.ids, generated).catch(report);
       } else message('已暂停，进度已保存');
     } catch (e) {
+      if (monitor) stopAudio();
       message('第 ' + (job.ids[Math.floor(job.pos / job.copies)] + 1) + ' 句已暂停 · ' + e.message);
     } finally {
+      monitor?.finish();
       try {
         await persist();
       } finally {
@@ -864,6 +924,7 @@ export function books(h) {
       }
     }
   }
+  $('Auto').addEventListener('change', () => { if (!$('Auto').checked) stopAudio(); });
   click('One', () => run(true));
   click('Run', () => run(false));
   click('Pause', () => {

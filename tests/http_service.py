@@ -613,6 +613,26 @@ with Server(Engine()) as server:
             self.assertFalse(result["elastic"])
             self.assertFalse(server.idle_control)
 
+    def test_silent_preview_has_one_bounded_retry(self):
+        from faster_drama3._audio import SilentStart
+        seeds = []
+        def speak(text, sink, **options):
+            seeds.append(options["seed"])
+            if options.get("_guard") and (text == "silent" or len(seeds) == 1):
+                raise SilentStart()
+            sink(PCM)
+            return Finish.EOS
+        self.engine.speak = speak
+        with TemporaryDirectory() as folder, serving(self.engine, preview_library=folder) as port:
+            flags = {"X-FD3-Guard":"1", "X-FD3-Seed-Step":"3", "X-FD3-Complete":"1",
+                     "X-FD3-Progressive":"1", "Origin":f"http://127.0.0.1:{port}"}
+            status, headers, data = request(port, body=dict(RAW,seed=17), **flags)
+            self.assertEqual((status, data, headers["X-FD3-Retry-Seed"]), (200, PCM, "20"))
+            self.assertEqual(seeds, [17,20])
+            status, _, data = request(port, body=dict(RAW,input="silent",seed=4294967295), **flags)
+            self.assertEqual((status, data["error"]["code"]), (422, "silent_start"))
+            self.assertEqual(seeds[2:], [4294967295,2])
+
     def test_preview_assets(self):
         for path, mime in (("/", "text/html"), ("/desk.css", "text/css"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),

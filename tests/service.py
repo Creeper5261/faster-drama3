@@ -84,6 +84,38 @@ def wait_count(pool, n):
 
 
 class FileOutput(unittest.TestCase):
+    def test_preview_silent_prefix_is_bounded_before_publishing(self):
+        from faster_drama3._audio import SilentStart
+        noise = b"\x2a\x00" + bytes(4094)
+        voice = b"\xff\x30" * 2048
+        calls, parts = [], []
+
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                for i in range(60):
+                    calls.append(i)
+                    if sink(noise if i < self.delay else voice) is False:
+                        return Finish.CANCELLED
+                    if i == self.delay:
+                        self_test.assertEqual(b"".join(parts), noise*i+voice)
+                        return Finish.EOS
+                return Finish.LIMIT
+
+        self_test = self
+        reader = Reader()
+        pool = Pool([reader], 0)
+        self.addCleanup(pool.close)
+        reader.delay = 50
+        with self.assertRaises(SilentStart):
+            pool.speak("你好。", parts.append, progressive=True, _guard=True)
+        self.assertEqual(len(calls), 32)
+        self.assertFalse(parts)
+        pool.speak("[pause]你好。", parts.append, progressive=True, _guard=True)
+        for reader.delay in (0, 10):
+            parts.clear()
+            pool.speak("你好。", parts.append, progressive=True, _guard=True)
+            self.assertEqual(b"".join(parts), noise*reader.delay+voice)
+
     def test_progressive_commits_segments_and_matches_file(self):
         line = "清晨六点，车站外面下起了小雨。" * 5
         seen, parts, file = [], [], []

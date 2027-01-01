@@ -215,7 +215,7 @@
             每句生成 <select id="bCopies" aria-label="每句生成条数"><option value="1">1 条</option><option value="2">2 条</option><option value="3">3 条</option><option value="4">4 条</option><option value="5">5 条</option><option value="6">6 条</option><option value="7">7 条</option><option value="8">8 条</option><option value="9">9 条</option><option value="10">10 条</option><option value="11">11 条</option><option value="12">12 条</option><option value="13">13 条</option><option value="14">14 条</option><option value="15">15 条</option><option value="16">16 条</option><option value="17">17 条</option><option value="18">18 条</option><option value="19">19 条</option><option value="20">20 条</option></select>
             <button id="bOne">生成本句</button></div>
           <div class="row" id="bBatch"><select id="bScope" aria-label="生成范围"><option value="missing">未生成的台词</option><option value="all">全部台词</option><option value="filtered">筛选结果</option><option value="role">当前角色</option><option value="continuous">多角色连续生成</option></select>
-            <label id="bToLabel" hidden>从本句到第 <input type="number" id="bTo" min="1"> 句</label><label><input type="checkbox" id="bAuto">生成后连听</label><button id="bRun" class="primary">批量生成</button><button id="bPause" hidden>暂停</button><button id="bCancel" hidden>结束任务</button><small id="bProgress"></small></div>
+            <label id="bToLabel" hidden>从本句到第 <input type="number" id="bTo" min="1"> 句</label><label><input type="checkbox" id="bAuto">自动连听</label><button id="bRun" class="primary">批量生成</button><button id="bPause" hidden>暂停</button><button id="bCancel" hidden>结束任务</button><small id="bProgress"></small></div>
           <small id="bHint"></small>
           <div class="head"><h2>本句版本</h2><small>★ 用于连续试听和合并导出</small></div>
           <audio id="bPlayer" controls preload="none"></audio>
@@ -260,7 +260,7 @@
           <option value="off">仅生成</option>
         </select></label>
         <small>一次生成多条时，自动试听第一条。</small>
-        <label>批量配音完成后连听<input type="checkbox" id="batchListen" /></label>
+        <label>批量配音自动连听<input type="checkbox" id="batchListen" /></label>
         <small>按台词顺序播放本次生成的录音，每句听第一条。</small>
         <label>默认生成数量<select id="defaultCopies"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
         <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">保持不变</option></select></label>

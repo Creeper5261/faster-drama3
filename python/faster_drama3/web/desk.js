@@ -98,7 +98,7 @@ function actorName(t) {
   return [...new Set(names.map(name => name.includes('/') ? folderName({name}) : name))].join(' + ');
 }
 function key(t) {
-  return [actorName(t), t.text, t.seed, ...(t.transcripts || []), ...(t.refNames || t.refs.map(refName))].join(' ').toLowerCase();
+  return [actorName(t), t.text, t.seed, t.requestedSeed ?? '', ...(t.transcripts || []), ...(t.refNames || t.refs.map(refName))].join(' ').toLowerCase();
 }
 function snapshot(t) {
   return {
@@ -1116,6 +1116,7 @@ function takeInfo(t, context = '') {
   info.append(refs);
   const bottom = el('div','takeFacts');
   bottom.append(el('small','seed','种子 '+t.seed));
+  if (t.requestedSeed != null) bottom.append(el('small','','原种子 '+t.requestedSeed+' 静音，已换种重试'));
   if (context) bottom.append(el('small','',context));
   info.append(bottom);
   return info;
@@ -1554,6 +1555,13 @@ function pump() {
         if (active.get(t) !== controller) return;
         autoVoice.remember(voiceKey(t));
         Object.assign(t, result);
+        if (result.requestedSeed != null) {
+          Object.defineProperty(t,'key',{value:key(t), configurable:true});
+          if (preferences.seed === 'increment' && t.line === current && draft().seed === t.seed) {
+            draft().seed = (t.seed + 1) >>> 0;
+            $('seed').value = draft().seed;
+          }
+        }
         complete(t, null);
       })
       .catch((error) => {
@@ -1683,6 +1691,7 @@ function submit(items, copies, source = null) {
       const t = {
         ...snapshot(d),
         seed: seed++ >>> 0,
+        seedStep: copies,
         line: target.id,
         round,
         n: i + 1,
@@ -1927,12 +1936,15 @@ const project = books({
       return 1;
     }
   },
-  async generate(data){
+  streamEnabled:()=>preferences.stream,
+  async generate(data,onChunk,step){
     const task=prepare({...draft(),...data});
     task.speakers=data.speakers;
-    const result=await engine.run(task, new AbortController().signal);
+    task.live = !!onChunk;
+    task.seedStep = step;
+    const result=await engine.run(task, new AbortController().signal,onChunk);
     if (!task.speakers) autoVoice.remember(voiceKey(task));
-    return {...result, metadata:{sampling:task.sampling,transcripts:task.transcripts,
+    return {...result, metadata:{...(result.requestedSeed != null && {requestedSeed:result.requestedSeed, seed:result.seed}),sampling:task.sampling,transcripts:task.transcripts,
       refNames:task.refs.map(refName),model:serviceState.placement?.expert_format,time:Date.now()}};
   },
   end(){bookBusy=false;paintService();status();},

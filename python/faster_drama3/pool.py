@@ -324,7 +324,7 @@ class Pool:
             return finish
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
-              cancelled=None, client_id=None, complete=False, progressive=False, _context=None, **settings):
+              cancelled=None, client_id=None, complete=False, progressive=False, _context=None, _guard=False, **settings):
         """Use one lane. With complete=True, plan long takes and buffer until EOS.
 
         With progressive=True, stream immediately and hold later segments
@@ -357,7 +357,7 @@ class Pool:
             if complete:
                 return render_file(lane, text, receive, settings, cancelled=cancelled,
                                    use_first=voice == "default" and not references, context=_context,
-                                   progressive=progressive)
+                                   progressive=progressive, guard=_guard)
             spare = available_frames(lane, text, _context)
             if cancelled and cancelled():
                 return Finish.CANCELLED

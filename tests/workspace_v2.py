@@ -99,6 +99,30 @@ def check_stream(port, engine):
         finally:
             engine.pause.set()
         expect(q(".take .wave:not(.growing)")).to_have_count(1)
+        q("#booksTab").click()
+        q("#bNew").click()
+        q("#bPaste").fill("旁白：测试批量流式播放。")
+        q("#bParse").click()
+        q("#bCreate").click()
+        q("#bAuto").check()
+        page.evaluate("""() => {
+          const start = AudioBufferSourceNode.prototype.start;
+          window.played = 0;
+          AudioBufferSourceNode.prototype.start = function(...args) {
+            window.played++;
+            return start.apply(this,args);
+          };
+        }""")
+        engine.pause.clear()
+        try:
+            q("#bOne").click()
+            page.wait_for_function("window.played > 0", timeout=1800)
+            expect(q("#bListen")).to_have_text("停止试听")
+            q("#bListen").click()
+            expect(q("#bListen")).to_have_text("连续试听")
+        finally:
+            engine.pause.set()
+        expect(q("#bTakes .row")).to_have_count(1)
         assert not errors, errors
         browser.close()
 

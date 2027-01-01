@@ -320,7 +320,11 @@ Use speed 1.0. The server listens on loopback without authentication. Keep it of
 
 Split turns keep their speaker tag. FD3 keeps cues like `[pause]` with the line and spans like `<whisper>stay here</whisper>` intact. For dialogue, give each speaker a reference and start its transcript with the matching `<|speaker:N|>` tag. Each file is limited to 4,096 frames (about 190 seconds). If a passage cannot fit, HTTP returns 422. Shorten it or increase `--positions`.
 
-The WebUI live player uses the file planner. The first segment streams immediately. Later segments use the observed speaking rate and can retry before publication while the listener has audio in reserve. At half a second of playback remaining, streaming resumes packet by packet. If a published segment reaches its limit, retry the interrupted take in buffered mode. To opt in, request PCM with both `X-FD3-Complete: 1` and `X-FD3-Progressive: 1` and omit `max_frames`. Check the response for `X-FD3-Complete: 1` and discard the entire take if the transfer ends abnormally.
+The WebUI live player uses the file planner. Batch auto-listening plays the first candidate per line in script order. When generation runs ahead, playback reads saved takes on demand. Stopping playback leaves generation running.
+
+For short previews of up to 32 characters, the WebUI holds near-silent opening packets until sound arrives. Explicit pauses can bypass this check. After approximately 1.49 seconds of near silence or a silent end of speech, it retries once before playback, even with a fixed seed. The take shows both seeds. This check cannot detect missing or incorrect words. Ordinary CLI and API requests retain their original behavior.
+
+For long text, the first segment streams immediately. Later segments use the observed speaking rate and can retry before publication while the listener has audio in reserve. At half a second of playback remaining, streaming resumes packet by packet. If a published segment reaches its limit, retry the interrupted take in buffered mode. To opt in, request PCM with both `X-FD3-Complete: 1` and `X-FD3-Progressive: 1` and omit `max_frames`. Check the response for `X-FD3-Complete: 1` and discard the entire take if the transfer ends abnormally.
 
 Ordinary live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM).
 

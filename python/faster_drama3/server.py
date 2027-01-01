@@ -18,7 +18,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from . import Error, Finish
-from ._audio import Audio, CodecUnavailable, EmptyAudio
+from ._audio import Audio, CodecUnavailable, EmptyAudio, SilentStart
 from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, decode_wav, legacy_speech,
                         parse_json, registration, speech, voice_name)
 from .pool import Busy, _LIMIT_HINT, cpu_pool, cuda_pool
@@ -248,8 +248,25 @@ class Handler(BaseHTTPRequestHandler):
                     server.foreground += 1
                     server.generation += 1
         try:
-            finish = server.pool.speak(req.text, output.write, wait_s=wait,
-                                      cancelled=cancelled, **req.settings)
+            guard = (server.preview_library and req.settings.get("complete") and
+                     "seed" in req.settings and self.headers.get("X-FD3-Guard") == "1")
+            if guard:
+                req.settings["_guard"] = True
+            for attempt in range(2):
+                try:
+                    finish = server.pool.speak(req.text, output.write, wait_s=wait,
+                                               cancelled=cancelled, **req.settings)
+                    break
+                except SilentStart:
+                    if not guard or attempt or output.received or cancelled():
+                        raise Problem("开头持续静音，请换种子或参考重试", status=422, code="silent_start")
+                    # Step past adjacent candidates in this submission.
+                    stride = self.headers.get("X-FD3-Seed-Step", "1")
+                    step = int(stride) if re.fullmatch(r"[1-9][0-9]{0,7}", stride) else 1
+                    seed = (req.settings["seed"] + step) & 0xffffffff
+                    req.settings["seed"] = seed
+                    headers["X-FD3-Retry-Seed"] = str(seed)
+                    wait = min(wait, self._remaining())
         finally:
             if server.preview_library:
                 with server.priority_lock:

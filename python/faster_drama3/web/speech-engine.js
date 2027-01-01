@@ -64,7 +64,7 @@ export class SpeechEngine {
       ...ref, transcript: '<|speaker:' + task.speakers[i] + '|>' + ref.transcript.replace(/^\s*<\|speaker:\d+\|>\s*/, ''),
     }));
     signal.throwIfAborted();
-    const r = await requestAudio(body, signal, t, task.live);
+    const r = await requestAudio(body, signal, t, task.live, task.seedStep);
     let count = 0;
     const chunks = [];
     try {
@@ -88,6 +88,7 @@ export class SpeechEngine {
       hint.textContent = '上次生成的首段共 ' + total + ' 个位置，提示和参考占 ' + used +
         '，剩余 ' + (total - used) + '。按帧数上限约可生成 ' + (frames * 2048 / rate).toFixed(1) + ' 秒。';
     }
+    const retry = r.headers.get('X-FD3-Retry-Seed');
     const peaks = new Uint16Array(200);
     let i = 0;
     for (const chunk of chunks)
@@ -100,6 +101,7 @@ export class SpeechEngine {
         peaks[j] = Math.max(peaks[j], Math.abs(chunk[k]));
       }
     return {
+      ...(retry !== null && {requestedSeed:task.seed,seed:Number(retry)}),
       audio: new Blob([wavHeader(count, rate), ...chunks], { type: 'audio/wav' }),
       duration: count / rate,
       peaks,

@@ -24,6 +24,10 @@ class CodecUnavailable(RuntimeError):
     """The optional server audio dependencies are missing or incomplete."""
 
 
+class SilentStart(RuntimeError):
+    """A short preview started with sustained decoder noise only."""
+
+
 class EmptyAudio(RuntimeError):
     """The decoder finished a piece without emitting any samples."""
 
@@ -165,7 +169,7 @@ def _split_body(text, visible, target):
     return [text[:mid.start()], text[mid.end():]]
 
 
-def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None, progressive=False):
+def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None, progressive=False, guard=False):
     """Buffer files atomically. Stream the first segment and retry unpublished continuations."""
     published = 0
     capture = False
@@ -182,10 +186,30 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
     positions = lane.placement.positions
     chunk = positions // 3
 
+    # Only gate near-zero PCM before the first audible packet of a short
+    # preview. Preserve intentional pauses, long narration and raw API output.
+    checking = guard and len(text) <= 32 and not re.search(r'pause|停顿|沉默|静默|等待|无声|silence|…|\.\.\.', text, re.I)
+    prefix = bytearray()
+    silent_limit = 32 * _FRAME_SAMPLES * 2
+
     def collect(data):
-        nonlocal published, playback_start, buffering
+        nonlocal published, playback_start, buffering, checking
         if cancelled and cancelled():
             return False
+        if checking:
+            # Reject isolated noise spikes. A clearly audible sample exits
+            # immediately, otherwise check each frame against -66 dBFS RMS.
+            samples = memoryview(data).cast("h")
+            if not any(abs(x) > 128 for x in samples) and not any(
+                    sum(x*x for x in frame) > len(frame)*16**2
+                    for frame in (samples[i:i+_FRAME_SAMPLES]
+                                  for i in range(0, len(samples), _FRAME_SAMPLES))):
+                prefix.extend(data)
+                return len(prefix) < silent_limit
+            checking = False
+            if prefix:
+                data = bytes(prefix) + data
+                prefix.clear()
         if not progressive:
             pcm.extend(data)
             return
@@ -237,6 +261,9 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
         buffering = progressive and start > 0
         capture = first and bool(pending) and not anchor
         finish = (anchor or lane.speak)(part, collect, max_frames=frames, **settings)
+        if checking and prefix and (len(prefix) >= silent_limit or finish == Finish.EOS):
+            if not (cancelled and cancelled()):
+                raise SilentStart()
         if finish == Finish.CANCELLED or (cancelled and cancelled()):
             return Finish.CANCELLED
         if finish == Finish.LIMIT:
@@ -244,6 +271,7 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
             # replay onto it. The checked transport rejects the partial take.
             if published > start:
                 return Finish.LIMIT
+            prefix.clear()
             wasted += frames
             if progressive:
                 pcm.clear()

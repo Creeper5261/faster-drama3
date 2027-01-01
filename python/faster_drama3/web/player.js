@@ -39,9 +39,9 @@ export class Player {
     this.#live = true;
   }
 
-  push(samples) {
+  push(samples, retain = true) {
     const before = this.duration;
-    this.#chunks.push(samples);
+    if (retain) this.#chunks.push(samples);
     this.#samples += samples.length;
     this.#whole = null;
     if (!this.#live) return;
