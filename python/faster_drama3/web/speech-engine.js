@@ -12,6 +12,8 @@ async function requestAudio(body, signal, complete) {
   });
   if (!response.ok) {
     const problem = (await response.json()).error;
+    if (problem.code === 'busy') throw Error('引擎排队超时，请稍后重试');
+    if (problem.code === 'cancelled') throw Error('生成已中断，请重试');
     if (problem.code === 'context_length_exceeded') {
       throw new Error(
         t('Shorten the script or use fewer references.', '上下文不够，请缩短台词或减少参考录音。'),
@@ -65,6 +67,7 @@ export class SpeechEngine {
   async run(task, signal, onChunk, warm = false) {
     const body = {
       input: task.text,
+      wait_ms: 60000,
       model: 'drama-3',
       voice: 'default',
       seed: task.seed,

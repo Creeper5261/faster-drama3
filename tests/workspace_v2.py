@@ -1,11 +1,14 @@
 """Run the production Edge workflows against the compiled WebUI and a temporary test engine."""
+import base64
+import io
 import os
+import wave
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
-from http_service import Engine, serving
+from http_service import BASE, Engine, request, serving
 import workspace_books
 import workspace_production
 
@@ -14,6 +17,14 @@ def check_mode(port):
         browser = driver.chromium.launch(channel="msedge")
         page = browser.new_page()
         url = f"http://127.0.0.1:{port}"
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(bytes(2 * (192 * 2048 + 1)))
+        ref = dict(audio=base64.b64encode(audio.getvalue()).decode(), transcript="test")
+        body = dict(BASE, response_format="pcm", sample_rate=44100, references=[ref], max_frames=1)
+        assert request(port, body=body, Origin=url, **{"X-FD3-Warmup": "1"})[0] == 204
+        assert request(port, body=body, Origin=url)[0] == 200
         assert page.request.post(url + "/window").status == 403
         for enabled in (False, True, False):
             page.goto(url + "/")

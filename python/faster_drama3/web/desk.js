@@ -899,12 +899,14 @@ function paintService() {
   const disabled = bookBusy || !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
-  generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
+  generate.textContent = warming ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
+  generate.title = warming ? '正在准备引擎' : autoVoice.running ? '立即提交，优先生成当前台词' : '生成当前台词';
   generate.setAttribute('aria-busy', String(warming));
   const auto = preferences.warm !== 'off' && s?.placement?.device !== 'cpu' && s?.residency?.idle_s !== 0;
   $('warmup').disabled = auto || disabled || s?.residency?.idle_s === 0;
   $('warmup').title = auto ? '已开启自动预热，空闲时准备所选参考。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
-  $('warmup').textContent = voiceWarming ? '预热中' : auto ? '自动预热' : '预热';
+  $('warmup').textContent = voiceWarming ? '预热中' : autoVoice.current ? '正在预热当前参考'
+    : autoVoice.running ? '后台预热其他参考' : auto ? '自动预热' : '预热';
   const policy = $('residency');
   policy.hidden = starting || !s?.idle_control;
   $('idleLabel').hidden = policy.hidden;
@@ -1424,11 +1426,17 @@ function pump() {
     const t = pending.values().next().value;
     pending.delete(t);
     t.job = 'running';
+    let firstChunk = true;
     const controller = new AbortController();
     active.set(t, controller);
     refreshTask(t);
     engine
       .run(t, controller.signal, (chunk) => {
+        if (firstChunk && active.get(t) === controller) {
+          firstChunk = false;
+          const label = results.get(t)?.querySelector('.status.running');
+          if (label) label.textContent = '正在生成音频';
+        }
         if (live === t) stream.push(chunk);
       })
       .then((result) => {
@@ -1450,7 +1458,7 @@ function pump() {
 function jobRow(t, info) {
   const row = el('div', 'take');
   const busy = ['waiting', 'running'].includes(t.job);
-  const msg = { waiting: '等待中', running: '生成中', cancelled: '已取消', failed: '未完成' };
+  const msg = { waiting: '等待中', running: '等待首段音频', cancelled: '已取消', failed: t.error || '未完成' };
   const act = button(busy ? '取消' : '重试', busy ? 'cancel' : 'retry', () => {
     if (busy) complete(t, 'cancelled');
     else if (t.model && t.model !== serviceState?.placement?.expert_format)
