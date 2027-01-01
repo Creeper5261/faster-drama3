@@ -563,7 +563,7 @@ namespace {
 // rank so that both quantization and the eight ordered FMAs stay unchanged.
 __global__ void pair_rows(const int* slots,Pair* pairs,unsigned* stats) {
     int i=threadIdx.x;
-    __shared__ int ids[64];
+    __shared__ int ids[Experts::max_prompt_pairs];
     ids[i]=slots[i];
     __syncthreads();
     int before=0, next=-1;
@@ -647,8 +647,10 @@ void Experts::resident_prompt(int layer,int count,const float* logits,const floa
                               float* residual,cudaStream_t stream,SharedOutput shared) {
     static_assert(prompt_work>=max_pairs*(4+512+2048+3*packed_words));
     auto& h=*impl_;
+    // Consecutive prompt positions can hit the same expert. Share its
+    // packed weights but keep separate dot products and original ranks.
     capture_group({h.cache->get(),h.q8},h.routes.get()+layer*256,count,logits,input,
-                  residual,h.work.get(),stream,false,nullptr,shared);
+                  residual,h.work.get(),stream,!h.q8 && count>=16,nullptr,shared);
 }
 
 // The shared expert has no routing dependency. Run its down projection
