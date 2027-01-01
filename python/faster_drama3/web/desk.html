@@ -299,6 +299,9 @@
       </form>
       </section>
       <section id="imports" hidden>
+        <label>参考时长上限（秒）<input type="number" id="refSeconds" min="1" max="8.9" step="0.1" required /></label>
+        <small id="refSecondsHint"></small>
+        <small>默认 8 秒，最多 8.9 秒。多条参考均分一半上下文，剩余位置留给文字和生成。超长参考优先在停顿处截取，自动转写截取段，保留库内原录音。导入超过 30 秒的 16 位 PCM WAV 时仅保存开头片段。</small>
         <label>后台自动转写<input id="autoAsr" type="checkbox" /></label>
         <small>关闭后可手动转写单条录音。目录导入优先使用同名文本或 JSONL 标注。</small>
         <small>没有 JSONL 标注时，下面三项保持默认即可。例如 {"audio":"小雨/01.wav","text":"早上好"} 中的 audio 和 text 就是字段名。</small>

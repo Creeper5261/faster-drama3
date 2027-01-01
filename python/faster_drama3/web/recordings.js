@@ -1,6 +1,35 @@
 import { library, audition } from './studio.js';
 import { decodeMono } from './workbench.js';
-import { wavFile } from './wav.js';
+import { wavFile, pcmLayout, floats } from './wav.js';
+
+// Never hand an hour-long recording to decodeAudioData. Read a bounded
+// PCM prefix, or check compressed media duration before decoding.
+export async function importSource(file, seconds) {
+  const layout = await pcmLayout(file);
+  if (layout && layout.count > 30 * layout.rate) {
+    const {offset,channels,rate} = layout;
+    if (rate > 192000 || channels > 8) throw Error('请先转换为普通单声道或立体声 WAV');
+    const end = offset + Math.floor(rate * seconds) * channels * 2;
+    const samples = floats(await file.slice(offset,end).arrayBuffer(),channels);
+    return wavFile(samples,rate);
+  }
+  if (!layout) {
+    const a = new Audio();
+    const url = URL.createObjectURL(file);
+    try {
+      await new Promise((resolve,reject) => {
+        const timer = setTimeout(() => reject(Error('读取音频时长超时')), 5000);
+        a.onloadedmetadata = () => {clearTimeout(timer); resolve();};
+        a.onerror = () => {clearTimeout(timer); reject(Error('无法读取音频时长，请转换为 WAV'));};
+        a.preload = 'metadata';
+        a.src = url;
+      });
+      if (!Number.isFinite(a.duration) || a.duration > 30)
+        throw Error('超过 30 秒请先转为 16 位 PCM WAV，可自动截取开头');
+    } finally { URL.revokeObjectURL(url); }
+  }
+  return file;
+}
 
 export function folderEntries(files) {
   const audio = [],
@@ -568,7 +597,7 @@ export function recordings($, t, hooks) {
     stop.hidden = false;
     skipped.hidden = true;
     skipped.querySelector('ul').replaceChildren();
-    let done = 0,
+    let done = 0, clipped = 0,
       failed = 0;
     const names = new Set(options().map((o) => o.dataset.name));
     const matched = matchNotes(notes, entries, hooks.preferences?.().match);
@@ -581,17 +610,18 @@ export function recordings($, t, hooks) {
       const duplicate = names.has(name);
       try {
         if (duplicate) throw new Error(t('Name already saved', '已存在同名参考'));
-        if (name.length > 64 || !file.size || file.size > 128 * 1024 * 1024) {
+        const source = await importSource(file,hooks.preferences?.().refSeconds || 8);
+        if (name.length > 64 || !source.size || source.size > 128 * 1024 * 1024) {
           throw new Error(
             t('Check filename or size', '请检查名称长度（最多 64 字）或文件大小（最多 128 MiB）'),
           );
         }
         if (note?.size > 32768) throw new Error(t('Transcript too long', '原文过长'));
-        const transcript = (await note?.text())?.trim() || matched.get(name);
+        const transcript = source === file ? (await note?.text())?.trim() || matched.get(name) : null;
         if (transcript?.includes('\uFFFD')) throw new Error(t('Use UTF-8 text', '请使用 UTF-8 文本'));
         if (!transcript && !hooks.asr())
           throw new Error(t('Add a matching .txt file', '请添加同名 .txt 或启用转写'));
-        const samples = await decodeMono(file, 30, t);
+        const samples = await decodeMono(source, 30, t);
         const audio = await hooks.read(wavFile(samples, 44100));
         const item = await library(
           {
@@ -605,6 +635,7 @@ export function recordings($, t, hooks) {
         hooks.add({ ...item, transcript: transcript || '' });
         names.add(name);
         done++;
+        if (source !== file) clipped++;
         if (done <= 5 || done % 25 === 0) render();
       } catch (err) {
         failed++;
@@ -629,7 +660,7 @@ export function recordings($, t, hooks) {
       t('Saved ', '已保存 ') +
       done +
       t(' · Skipped ', ' · 跳过 ') +
-      failed;
+      failed + (clipped ? ' · 截取开头 ' + clipped + ' 条' : '');
   }
   folder.onchange = upload;
   if (hooks.files) hooks.files.onchange = upload;

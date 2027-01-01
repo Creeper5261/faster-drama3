@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseLines } from '../python/faster_drama3/web/production.js';
 import { samples } from '../python/faster_drama3/web/pcm.js';
-import { wavFile } from '../python/faster_drama3/web/wav.js';
+import { wavFile, referenceFrames, wavHeader } from '../python/faster_drama3/web/wav.js';
 import { cueEdit, directionEdit, suggestions } from '../python/faster_drama3/web/studio.js';
 
 test('script lines preserve cues, timestamps and speaker tokens', () => {
@@ -165,4 +165,51 @@ test('user-defined fields and unambiguous filename matching', () => {
   assert.equal(matchNotes(notes, [...entries,{name:'c/1'}], 'stem').size, 0);
   notes.set('c/1','other');
   assert.equal(matchNotes(notes, entries, 'stem').size, 0);
+});
+
+test('reference budget follows seconds, context and the number of clips', () => {
+  assert.equal(referenceFrames(8,512,1),172);
+  assert.equal(referenceFrames(8,512,2),128);
+  assert.equal(referenceFrames(8,256,2),64);
+  assert.equal(referenceFrames(30,4096,1),192);
+});
+
+test('long references are cropped and transcribed once for warmup and generation', async t => {
+  const {SpeechEngine} = await import('../python/faster_drama3/web/speech-engine.js');
+  const engine = new SpeechEngine();
+  const id = 'long';
+  const audio = Buffer.from(await wavFile(new Int16Array(44100*23),44100).arrayBuffer()).toString('base64');
+  let transcribed = 0;
+  t.mock.method(globalThis,'fetch',async (path,options) => {
+    if (path==='/preview/references') return Response.json({audio,transcript:'full'});
+    assert.equal(path,'/preview/transcribe');
+    transcribed++;
+    return Response.json({text:'short'});
+  });
+  const task = {refs:[id], transcripts:['full']};
+  const [first,second] = await Promise.all([engine.references(task),engine.references(task)]);
+  assert.deepEqual(first,second);
+  assert.equal(first[0].transcript,'short');
+  assert.equal(Buffer.from(first[0].audio,'base64').length,44+172*2048*2);
+  assert.equal(transcribed,1);
+  engine.seconds=4;
+  await engine.references(task);
+  assert.equal(transcribed,2);
+});
+
+test('hour-long PCM import reads only the header and selected prefix', async () => {
+  const {importSource} = await import('../python/faster_drama3/web/recordings.js');
+  const frames = 3600 * 44100;
+  const reads = [];
+  const file = {
+    size: 44 + frames*2,
+    slice(start,end) {
+      reads.push([start,end]);
+      assert.ok(end <= 44 + 8*44100*2);
+      return new Blob(start ? [new Uint8Array(end-start)] : [wavHeader(frames,44100)]);
+    },
+  };
+  const clip = await importSource(file,8);
+  assert.equal(clip.size,44+8*44100*2);
+  assert.deepEqual(reads,[[0,65536],[44,44+8*44100*2]]);
 });

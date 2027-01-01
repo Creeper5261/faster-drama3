@@ -1,3 +1,4 @@
+import { referenceFrames } from './wav.js';
 const $ = (id) => document.getElementById(id);
 
 export async function configure(body) {
@@ -37,7 +38,7 @@ export function showSampling(s) {
   for (const [k,v] of Object.entries(s || presets[1])) if ($(k)) $(k).value = v;
 }
 
-export function production({ importDialogue, preferences, save, pause, state, reset, busy, draft, notify }) {
+export function production({ selectedRefs, importDialogue, preferences, save, pause, state, reset, busy, draft, notify }) {
   document.querySelectorAll('[data-dismiss]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   const device = $('device'),
     lanes = $('lanes'),
@@ -85,13 +86,27 @@ export function production({ importDialogue, preferences, save, pause, state, re
     if (!response.ok) throw new Error('无法读写界面加速设置');
     return (await response.json()).enabled;
   }
+  function refHint() {
+    const n = Math.max(1,selectedRefs()?.length || 0);
+    const positions = +$('positions').value || state()?.placement?.positions || 512;
+    const frames = referenceFrames(+$('refSeconds').value,positions,n);
+    $('refSecondsHint').textContent = '按上下文 ' + positions + ' 个位置、' + n +
+      ' 条参考计算，每条最多约 ' + (frames*2048/44100).toFixed(2) + ' 秒。';
+  }
+  $('refSeconds').oninput = $('positions').oninput = refHint;
   $('savePrefs').onclick = async () => {
+    if (!$('refSeconds').validity.valid) {
+      page('imports');
+      $('refSeconds').reportValidity();
+      return;
+    }
     const values = {};
     for (const [key, id] of Object.entries(fields)) {
       const el = $(id);
       values[key] = el.type === 'checkbox' ? el.checked : el.value.trim();
       if (values[key] === '') return void ($('prefStatus').textContent = '请填写参考与导出中的字段');
     }
+    values.refSeconds = +$('refSeconds').value;
     values.stream = $('playMode').value === 'live';
     values.autoplay = $('playMode').value !== 'off';
     values.batchListen = $('batchListen').checked;
@@ -149,6 +164,8 @@ export function production({ importDialogue, preferences, save, pause, state, re
       if (el.type === 'checkbox') el.checked = preferences[key];
       else el.value = preferences[key];
     }
+    $('refSeconds').value = preferences.refSeconds;
+    refHint();
     $('playMode').value = preferences.stream ? 'live' : preferences.autoplay ? 'after' : 'off';
     $('batchListen').checked = preferences.batchListen;
     showSampling(draft().sampling);
@@ -168,6 +185,7 @@ export function production({ importDialogue, preferences, save, pause, state, re
     cap.value = w.vram || 4096;
     lanes.value = w.parallel;
     $('positions').value = w.positions;
+    refHint();
     $('engineNote').textContent = '应用后将重新加载本地引擎';
     explain();
   };

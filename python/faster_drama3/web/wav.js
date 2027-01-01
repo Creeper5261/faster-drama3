@@ -48,6 +48,10 @@ export function floats(buffer, channels = 1) {
  */
 export async function pcmLayout(file) {
   const head = new DataView(await file.slice(0, 1 << 16).arrayBuffer());
+  return parseLayout(head,file.size);
+}
+
+export function parseLayout(head, fileSize) {
   const tag = (at) => String.fromCharCode(...new Uint8Array(head.buffer, at, 4));
   if (head.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
   let format = null;
@@ -65,7 +69,7 @@ export async function pcmLayout(file) {
     } else if (tag(at) === 'data') {
       if (!format) return null;
       // A file written to a pipe gives its data's size as 0xFFFFFFFF; the data then runs to the end of the file.
-      const bytes = Math.min(size, file.size - (at + 8));
+      const bytes = Math.min(size, fileSize - (at + 8));
       return { ...format, offset: at + 8, count: Math.floor(bytes / (2 * format.channels)) };
     }
     at += 8 + size + (size & 1);
@@ -85,4 +89,10 @@ export function save(blob, name) {
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+// Reserve half the context for text, speaker markers, transcripts and output.
+// The CUDA reference encoder accepts up to 192 frames per recording.
+export function referenceFrames(seconds, positions, clips) {
+  return Math.min(192, Math.floor(seconds * 44100 / 2048), Math.floor(positions / 2 / Math.max(1,clips)));
 }

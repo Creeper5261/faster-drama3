@@ -865,7 +865,7 @@ let workspaceLoaded = false, bookBusy = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
 const preferences = {
-  autoplay: true, batchListen: true, resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
+  refSeconds: 8, autoplay: true, batchListen: true, resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
   audioKey: 'audio', textKey: 'text', match: 'path', naming: 'Drama3-{line}-{take}-{seed}',
 };
 function voiceKey(task) {
@@ -899,13 +899,13 @@ function paintService() {
   const disabled = bookBusy || !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
-  generate.textContent = warming ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
+  generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
   generate.title = warming ? '正在准备引擎' : autoVoice.running ? '立即提交，优先生成当前台词' : '生成当前台词';
   generate.setAttribute('aria-busy', String(warming));
   const auto = preferences.warm !== 'off' && s?.placement?.device !== 'cpu' && s?.residency?.idle_s !== 0;
   $('warmup').disabled = auto || disabled || s?.residency?.idle_s === 0;
   $('warmup').title = auto ? '已开启自动预热，空闲时准备所选参考。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
-  $('warmup').textContent = voiceWarming ? '预热中' : autoVoice.current ? '正在预热当前参考'
+  $('warmup').textContent = voiceWarming ? '预热中' : autoVoice.current ? '自动预热'
     : autoVoice.running ? '后台预热其他参考' : auto ? '自动预热' : '预热';
   const policy = $('residency');
   policy.hidden = starting || !s?.idle_control;
@@ -935,10 +935,20 @@ async function status() {
     state.residency?.releases !== serviceState.residency?.releases)) autoVoice.reset();
   else if (state && state.prefix_cache?.evictions !== serviceState?.prefix_cache?.evictions)
     autoVoice.recent.clear();
+  if (state?.placement?.positions && engine.positions !== state.placement.positions) {
+    engine.positions = state.placement.positions;
+    autoVoice.recent.clear();
+  }
   serviceState = state;
   if (state) asr = !!state.asr;
   paintService();
-  if (!document.hidden) statusTimer = setTimeout(status, state?.warmup?.phase === 'warming' ? 250 : 6000);
+  const preparing = [...active.keys()].filter(t => awaitingAudio.has(t));
+  for (const t of preparing) {
+    const encoding = active.size === 1 && state?.active === 1 && state.voices?.encoding && t.refs.length;
+    markEncoding(t, !!encoding);
+  }
+  if (!document.hidden) statusTimer = setTimeout(status,
+    state?.warmup?.phase === 'warming' ? 250 : preparing.length ? 1200 : 6000);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(statusTimer);
@@ -1310,11 +1320,18 @@ let newest = null;
 function groupCount(id, n) {
   const busy = byLine.get(id) || 0;
   if (!busy) return n + ' 条';
-  let running = 0;
-  for (const t of active.keys()) if (t.line === id) running++;
-  return [running ? running + ' 生成中' : '', busy > running ? busy - running + ' 等待' : '']
-    .filter(Boolean)
-    .join(' · ');
+  return taskCounts(busy,id);
+}
+function taskCounts(total, lineId) {
+  let warm = 0, generating = 0;
+  for (const t of active.keys()) {
+    if (lineId != null && t.line !== lineId) continue;
+    if (encodingRefs.has(t)) warm++;
+    else generating++;
+  }
+  const label = (n, text) => n > 0 ? (total === 1 ? text : n + ' 条' + text) : '';
+  return [label(warm,'预热中'), label(generating,'生成中'), label(total-warm-generating,'排队中')]
+    .filter(Boolean).join(' · ');
 }
 function warnPending(e) {
   e.preventDefault();
@@ -1338,9 +1355,7 @@ function queueLabel() {
   $('resume').textContent = '继续未完成 · ' + unfinished.size;
   if (active.size || pending.size) window.addEventListener('beforeunload', warnPending);
   else window.removeEventListener('beforeunload', warnPending);
-  const a = active.size,
-    w = pending.size;
-  $('jobs').textContent = [a ? a + ' 生成中' : '', w ? w + ' 等待' : ''].filter(Boolean).join(' · ');
+  $('jobs').textContent = taskCounts(active.size + pending.size);
 }
 function refreshTask(t) {
   results.patch(t);
@@ -1414,6 +1429,18 @@ async function resize(target) {
     pump();
   }
 }
+const awaitingAudio = new WeakSet();
+const encodingRefs = new WeakSet();
+function markEncoding(t, encoding) {
+  if (encodingRefs.has(t) === encoding) return;
+  if (encoding) encodingRefs.add(t);
+  else encodingRefs.delete(t);
+  const label = results.get(t)?.querySelector('.status.running');
+  if (label) label.textContent = encoding ? '预热中' : '生成中';
+  const h = headerCache.get(t.line);
+  if (h?.isConnected) h.querySelector('.total').textContent = groupCount(t.line,h.total);
+  queueLabel();
+}
 function pump() {
   if (pendingStream || resizing) return;
   if (!active.size) {
@@ -1426,19 +1453,25 @@ function pump() {
     const t = pending.values().next().value;
     pending.delete(t);
     t.job = 'running';
-    let firstChunk = true;
     const controller = new AbortController();
+    awaitingAudio.add(t);
+    if (t.refs.length && !autoVoice.recent.has(voiceKey(t))) encodingRefs.add(t);
+    else encodingRefs.delete(t);
+    const probe = setTimeout(() => {
+      if (active.get(t) === controller && awaitingAudio.has(t) && !document.hidden) status();
+    }, 1200);
     active.set(t, controller);
     refreshTask(t);
     engine
-      .run(t, controller.signal, (chunk) => {
-        if (firstChunk && active.get(t) === controller) {
-          firstChunk = false;
-          const label = results.get(t)?.querySelector('.status.running');
-          if (label) label.textContent = '正在生成音频';
+      .run({...t, buffered: live !== t}, controller.signal, (chunk) => {
+        if (awaitingAudio.has(t) && active.get(t) === controller) {
+          clearTimeout(probe);
+          awaitingAudio.delete(t);
+          markEncoding(t, false);
         }
         if (live === t) stream.push(chunk);
       })
+      .finally(() => clearTimeout(probe))
       .then((result) => {
         if (active.get(t) !== controller) return;
         autoVoice.remember(voiceKey(t));
@@ -1458,7 +1491,7 @@ function pump() {
 function jobRow(t, info) {
   const row = el('div', 'take');
   const busy = ['waiting', 'running'].includes(t.job);
-  const msg = { waiting: '等待中', running: '等待首段音频', cancelled: '已取消', failed: t.error || '未完成' };
+  const msg = { waiting: '排队中', running: encodingRefs.has(t) ? '预热中' : '生成中', cancelled: '已取消', failed: t.error || '未完成' };
   const act = button(busy ? '取消' : '重试', busy ? 'cancel' : 'retry', () => {
     if (busy) complete(t, 'cancelled');
     else if (t.model && t.model !== serviceState?.placement?.expert_format)
@@ -1658,7 +1691,7 @@ production({
     project.importDialogue(text);
   },
   state: () => serviceState,
-  draft,
+  draft, selectedRefs,
   notify,
   preferences,
   async save(values) {
@@ -1670,12 +1703,14 @@ production({
       await status();
     }
     // Older servers accept a fixed set of engine preferences. Playback is browser-local.
-    const {autoplay, batchListen, ...shared} = values;
+    const {autoplay, batchListen, refSeconds, ...shared} = values;
     await referenceAPI({action:'preferences', values:shared}, lang);
     localStorage.setItem('fd3.autoplay', String(autoplay));
     localStorage.setItem('fd3.batchListen', String(batchListen));
     $('bAuto').checked = batchListen;
-    if (values.warm !== preferences.warm) {
+    localStorage.setItem('fd3.refSeconds', String(refSeconds));
+    engine.seconds = refSeconds;
+    if (values.warm !== preferences.warm || refSeconds !== preferences.refSeconds) {
       autoVoice.reset(values.warm);
       selectVoiceWarmup();
     }
@@ -2197,6 +2232,8 @@ async function init() {
   Object.assign(preferences,prefs.values);
   count = preferences.copies;
   autoVoice.reset(preferences.warm);
+  const seconds = Number(localStorage.getItem('fd3.refSeconds'));
+  engine.seconds = preferences.refSeconds = seconds >= 1 && seconds <= 8.9 ? seconds : 8;
   preferences.autoplay = preferences.stream || localStorage.getItem('fd3.autoplay') !== 'false';
   $('bAuto').checked = preferences.batchListen = localStorage.getItem('fd3.batchListen') !== 'false';
   $('bAuto').addEventListener('change', () => {
