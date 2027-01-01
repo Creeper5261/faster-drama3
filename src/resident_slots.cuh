@@ -44,11 +44,21 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
                 id=j*32+lane;
             }
         }
+#if __CUDA_ARCH__ >= 800
+        // Warp integer reductions replace five rounds of score/ID shuffles.
+        // Collapse both signs of zero before resolving ties by larger ID.
+        unsigned bits=peak==0.f ? 0u : __float_as_uint(peak);
+        unsigned key=(bits>>31) ? ~bits : bits^0x80000000u;
+        unsigned winner=__reduce_max_sync(full,key);
+        id=__reduce_max_sync(full,key==winner ? id : -1);
+        if constexpr (resident) peak=__shfl_sync(full,peak,id&31);
+#else
         for (int j=16;j;j/=2) {
             float other=__shfl_xor_sync(full,peak,j);
             int peer=__shfl_xor_sync(full,id,j);
             if (other>peak || (other==peak && peer>id)) { peak=other; id=peer; }
         }
+#endif
         if constexpr (resident) {
             if (lane==rank) selected=peak;
         }
