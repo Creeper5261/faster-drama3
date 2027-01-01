@@ -27,6 +27,20 @@ const server=createServer((req,res)=>{
   if(!paths.has(path) && !(path==='/preview/timing' && req.method==='POST' && Date.now()<traceUntil)) return res.writeHead(404).end()
   const headers={}
   for(const name of ['content-type','content-length','accept']) if(req.headers[name]) headers[name]=req.headers[name]
+  const trace=path==='/preview/references' && req.headers['x-fd3-import']
+  if (typeof trace==='string' && /^[a-f0-9-]{36}$/.test(trace)) {
+    headers['x-fd3-import']=trace
+    const start=performance.now()
+    let error
+    req.once('error',err=>{error=err.code})
+    res.once('close',()=>console.error(JSON.stringify({
+      at:new Date().toISOString(),kind:'import',trace,upstream:error,
+      status:res.statusCode,received:req.complete,sent:res.writableFinished,
+      ms:Math.round(performance.now()-start)
+    })))
+    res.once('pipe',stream=>stream.once('error',err=>{error=err.code}))
+    res.once('upstreamError',err=>{error=err.code})
+  }
   const speech=path==='/v1/audio/speech'
   if(speech) {
     for(const flag of ['x-fd3-warmup','x-fd3-context','x-fd3-complete','x-fd3-progressive','x-fd3-guard'])
@@ -50,7 +64,11 @@ const server=createServer((req,res)=>{
     stream.on('error',()=>res.destroy())
   })
   res.on('close',()=>upstream.destroy())
-  upstream.on('error',()=>res.headersSent?res.destroy():res.writeHead(502).end())
+  upstream.on('error',err=>{
+    res.emit('upstreamError',err)
+    if (res.headersSent) res.destroy()
+    else res.writeHead(502).end()
+  })
   req.pipe(upstream)
 })
 server.listen(port,host,()=>{

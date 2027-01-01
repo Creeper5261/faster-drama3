@@ -242,6 +242,35 @@ def check_import(port, release):
             q("#saveClip").click()
             expect(q("#upload")).not_to_be_visible()
             expect(q("#total")).to_have_text("5 条")
+        attempts = []
+
+        def fail_upload(route):
+            body = route.request.post_data_json
+            if body.get("action") != "enqueue":
+                return route.continue_()
+            name = body["name"]
+            attempts.append(name)
+            assert route.request.headers.get("x-fd3-import")
+            if name == "lost" and attempts.count(name) == 1:
+                assert route.fetch().ok  # Committed, but the browser never sees the reply.
+                return route.abort()
+            if name == "offline":
+                return route.fulfill(status=503, json={"error": {"code": "busy"}})
+            route.continue_()
+
+        page.route("**/preview/references", fail_upload)
+        names = ["lost", "offline", "normal"]
+        q("#files").set_input_files([dict(files[0], name=n+".wav") for n in names])
+        expect(q("#retry-files")).to_be_visible(timeout=15000)
+        assert attempts == names + ["lost", "offline", "offline", "offline"], attempts
+        expect(q("#total")).to_have_text("7 条")
+        expect(q("#skipped li")).to_have_count(1)
+        expect(q("#skipped li")).to_contain_text("offline")
+        page.unroute("**/preview/references", fail_upload)
+        q("#retry-files").click()
+        expect(q("#import-progress")).to_contain_text("新增 1 · 已有 0 · 失败 0")
+        expect(q("#total")).to_have_text("8 条")
+        expect(q("#retry-files")).to_be_hidden()
         q("#pause-asr").click()
         expect(q("#queue-info")).to_be_empty(timeout=10000)
         browser.close()

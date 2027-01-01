@@ -642,8 +642,14 @@ export function recordings($, t, hooks) {
     };
   pick.onclick = () => folder.click();
   const batches = [];
-  let importing = false;
+  const retry = $('retry-files'), failures = new Map();
+  let importing = false, wake;
+  retry.onclick = () => {
+    batches.push({ entries: [...failures.keys()] });
+    runImports();
+  };
   stop.onclick = () => {
+    wake?.();
     batches.length = 0;
     stopped = true;
     stop.disabled = true;
@@ -659,37 +665,71 @@ export function recordings($, t, hooks) {
     const matched = matchNotes(notes, entries, hooks.preferences?.().match);
     notes.clear();
     $('notes-status').textContent = '';
-    batches.push({entries, matched});
+    for (const entry of entries) entry.annotation = matched.get(entry.name);
+    batches.push({entries});
+    wake?.();
+    return runImports();
+  }
+  async function runImports() {
     if (importing) return;
     importing = true;
     stop.hidden = false;
-    skipped.hidden = true;
-    skipped.querySelector('ul').replaceChildren();
-    let done = 0, clipped = 0, existing = 0, failed = 0;
+    retry.hidden = true;
+    let done = 0, clipped = 0, existing = 0;
+    const deferred = [];
     try {
-      while (batches.length) {
+      // One delay per retry pass. Fresh uploads always go before failed files.
+      while (batches.length || deferred.length) {
+        if (stopped) deferred.length = 0;
+        if (!batches.length && !deferred.length) break;
         stopped = stop.disabled = false;
-        const batch = batches.shift();
-        await processBatch(batch);
+        if (!batches.length) {
+          const round = deferred.reduce((min, e) => Math.min(min, e.round), 3);
+          progress.textContent = t('Waiting to retry ', '等待重试 ') + deferred.length;
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, 400 * 2 ** (round - 1));
+            wake = () => { clearTimeout(timer); resolve(); };
+          });
+          wake = null;
+          if (stopped || batches.length) continue;
+          const entries = deferred.splice(0);
+          await processBatch({entries, retrying:true});
+        } else {
+          await processBatch(batches.shift());
+        }
         render();
         hooks.finish();
       }
     } finally {
       importing = false;
       stop.hidden = true;
+      for (const row of failures.values()) row.querySelector('small')?.remove();
+      retry.hidden = skipped.hidden = !failures.size;
+      retry.textContent = t('Retry failed', '重试失败项') + ' (' + failures.size + ')';
+      retry.title = t('Retry only the listed files', '只重新处理失败的文件，刷新页面后需重新选择文件');
       progress.textContent =
         (stopped ? t('Import stopped · ', '导入已停止 · ') : '') +
         t('Saved ', '新增 ') + done + t(' · Existing ', ' · 已有 ') + existing +
-        t(' · Skipped ', ' · 跳过 ') + failed + (clipped ? ' · 截取开头 ' + clipped + ' 条' : '');
+        t(' · Failed ', ' · 失败 ') + failures.size + (clipped ? ' · 截取开头 ' + clipped + ' 条' : '');
     }
 
-    async function processBatch({entries, matched}) {
+    async function processBatch({entries, retrying = false}) {
       const names = new Map(options().map(o => [o.dataset.name, o]));
       let count = 0;
-      for (const { file, name, note } of entries) {
+      for (const entry of entries) {
         if (stopped) break;
-        progress.textContent = t('Importing ', '导入 ') + (++count) + ' / ' + entries.length +
+        if (retrying && batches.length) {
+          for (let i=count; i<entries.length; i++) deferred.push(entries[i]);
+          break;
+        }
+        const {file, name, note} = entry;
+        if (!retrying) entry.round = 0;
+        const phase = retrying ? t('Retry ', '重试 ') + entry.round + '/3 · ' : t('Importing ', '导入 ');
+        progress.textContent = phase + (++count) + ' / ' + entries.length +
           (batches.length ? t(' · Queued batches: ', ' · 待导入批次 ') + batches.length : '') + ' · ' + name;
+        failures.get(entry)?.remove();
+        failures.delete(entry);
+        skipped.hidden = !failures.size;
         try {
           const source = await importSource(file,hooks.preferences?.().refSeconds || 8);
           if (name.length > 64 || !source.size || source.size > 128 * 1024 * 1024) {
@@ -698,7 +738,7 @@ export function recordings($, t, hooks) {
             );
           }
           if (note?.size > 32768) throw new Error(t('Transcript too long', '原文过长'));
-          const transcript = source === file ? (await note?.text())?.trim() || matched.get(name) : null;
+          const transcript = source === file ? (await note?.text())?.trim() || entry.annotation : null;
           if (transcript?.includes('\uFFFD')) throw new Error(t('Use UTF-8 text', '请使用 UTF-8 文本'));
           const digest = await sourceDigest(source);
           const previous = names.get(name.trim());
@@ -737,14 +777,24 @@ export function recordings($, t, hooks) {
           }
           if (count <= 5 || count % 25 === 0) render();
         } catch (err) {
-          failed++;
+          const later = err.retryable && entry.round < 3 && !stopped;
+          if (later) {
+            entry.round++;
+            deferred.push(entry);
+          }
           const row = document.createElement('li');
+          failures.set(entry, row);
           row.textContent =
             name +
             ' · ' +
             (err.name === 'EncodingError'
               ? t('Cannot decode audio. Try a WAV file.', '无法解码，请检查文件或转换为 WAV。')
               : err.message);
+          if (later) {
+            const hint = document.createElement('small');
+            hint.textContent = t(' · queued for retry', ' · 稍后重试');
+            row.append(hint);
+          }
           skipped.hidden = false;
           skipped.querySelector('ul').append(row);
         }

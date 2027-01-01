@@ -119,7 +119,11 @@ class Handler(BaseHTTPRequestHandler):
         # Do not log voice IDs, arbitrary URLs, or request bodies.
         if self.command == "GET" and self.path == "/health" and (code == 200 or self.server.warming):
             return
-        self.log_message("%s %s", self.command, code)
+        trace = getattr(self, "import_trace", None)
+        if trace:
+            self.log_message("import %s %s %s", trace, self.import_stage, code)
+        else:
+            self.log_message("%s %s", self.command, code)
 
     def _headers(self, status, mime, length, **headers):
         self.started = True
@@ -484,7 +488,11 @@ class Handler(BaseHTTPRequestHandler):
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
             from ._references import references
+            trace = self.headers.get("X-FD3-Import", "")
+            self.import_trace = trace if re.fullmatch(r"[a-f0-9-]{36}", trace) else None
+            self.import_stage = "receive"
             body = self._body()
+            self.import_stage = "library"
             queue = self.server.import_queue
             if body.get("action") == "transcription":
                 if not queue:
@@ -503,6 +511,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
             began = monotonic()
             result = references(self.server.preview_library, body)
+            self.import_stage = "reply"
             timing = {"Server-Timing": f"library;dur={(monotonic()-began)*1000:.2f}"}
             if body["action"] == "audio":
                 self._headers(200, "audio/wav", len(result), **timing)
@@ -595,6 +604,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._serve()
         except (ConnectionError, TimeoutError):
+            if getattr(self, "import_trace", None):
+                self.log_message("import %s disconnected %s", self.import_trace, self.import_stage)
             with self.server.stats_lock:
                 self.server.disconnects += 1
 

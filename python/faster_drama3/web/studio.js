@@ -75,11 +75,27 @@ export async function sourceDigest(source) {
 }
 
 export async function library(body, t, signal) {
-  const response = await fetch('/preview/references', {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
-  });
-  if (body.action==='audio' && response.ok) return response.blob();
-  const data = await response.json();
+  const headers = {'Content-Type': 'application/json'};
+  const trace = body.source_sha256 && crypto.randomUUID();
+  if (trace) headers['X-FD3-Import'] = trace;
+  let response, data;
+  try {
+    response = await fetch('/preview/references', {
+      method: 'POST', headers, body: JSON.stringify(body), signal,
+    });
+    if (body.action==='audio' && response.ok) return response.blob();
+    data = await response.json();
+  } catch (err) {
+    if (!trace || signal?.aborted) throw err;
+    const stage = response ? 'response' : 'fetch';
+    console.warn('Import', trace, stage, response?.status, err.name);
+    throw Object.assign(Error(t('Connection interrupted', '连接中断') + ' · ' + trace.slice(0,8)), {retryable:true});
+  }
+  if (trace && !response.ok) {
+    console.warn('Import', trace, 'http', response.status, data?.error?.code);
+    if ([408,429,500,502,503,504].includes(response.status))
+      throw Object.assign(Error('HTTP ' + response.status + ' · ' + trace.slice(0,8)), {retryable:true});
+  }
   if (response.ok) return data;
   if (data.error.code==='tag_conflict') throw Error('标签已在其他页面修改，请取消后重新打开')
   if (data.error.param==='tags') throw Error('有录音的标签超过 160 字，请缩短名称')
