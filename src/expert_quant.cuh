@@ -10,9 +10,7 @@ struct Activation {
     float sums[8], scale;
 };
 
-__global__ void pack_activation(const float* src, Activation* dst, const int* slots) {
-    int b=blockIdx.x;
-    if (slots && slots[b/2]<0) return;
+__device__ inline void pack_block(const float* src, Activation* dst, int b) {
     int t=threadIdx.x;
     auto x=reinterpret_cast<const float4*>(src)[b*64+t];
     float peak=fmaxf(fmaxf(fabsf(x.x),fabsf(x.y)),fmaxf(fabsf(x.z),fabsf(x.w)));
@@ -42,6 +40,11 @@ __global__ void pack_activation(const float* src, Activation* dst, const int* sl
     dst[b].low[t]=int(low);
     for (int j=4;j;j/=2) sum+=__shfl_xor_sync(0xffffffff,sum,j);
     if (t%8==0) dst[b].sums[t/8]=float(sum);
+}
+
+__global__ void pack_activation(const float* src, Activation* dst, const int* slots) {
+    int b=blockIdx.x;
+    if (!slots || slots[b/2]>=0) pack_block(src,dst,b);
 }
 
 // A half scale precedes every signed 32-byte group. Only two-byte

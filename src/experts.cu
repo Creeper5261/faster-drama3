@@ -7,6 +7,7 @@
 #include "hot_layout.hpp"
 #include "resident_slots.cuh"
 #include "cuda_common.cuh"
+#include "cuda_shared.cuh"
 #include "expert_quant.cuh"
 #include "expert_math.hpp"
 #include <algorithm>
@@ -102,7 +103,7 @@ void project(bool q8,const Byte* bank, Routes routes, const float* x, float* mid
              float* scratch, int tokens, int ranks, const int* slots, cudaStream_t stream) {
     auto input=reinterpret_cast<Activation*>(scratch);
     auto hidden=input+8*tokens;
-    gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
+    if (x) gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
     if (q8) gated<true><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
     else gated<false><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
     gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,slots);
@@ -649,8 +650,26 @@ void Experts::resident_prompt(int layer,int count,const float* logits,const floa
                   residual,h.work.get(),stream,false,nullptr,shared);
 }
 
+// The shared expert has no routing dependency. Run its down projection
+// in the same grid as the Top-8 and the eight independent input blocks.
+static __global__ void prepare_decode(const float* logits,const int* table,int* slots,float* probs,
+                                      const float* x,Activation* packed,const Byte* down,
+                                      const float* hidden,float* output) {
+    if (!blockIdx.x) {
+        if (threadIdx.x<32)
+            gpu::select_slots<false,true>(logits,table,slots,nullptr,nullptr,nullptr,probs);
+    } else if (blockIdx.x<=8) {
+        gpu::pack_block(x,packed,blockIdx.x-1);
+    } else {
+        int row=(blockIdx.x-9)*2+threadIdx.x/32;
+        float v=gpu::shared_row<512,2048,false>(down,hidden,row);
+        if (threadIdx.x%32==0) output[row]=v;
+    }
+}
+
 void Experts::capture_resident(int layer,const float* logits,const float* input,
-                               float* residual,float* destination,cudaStream_t stream,SharedOutput shared) {
+                               float* residual,float* destination,cudaStream_t stream,SharedOutput shared,
+                               const Byte* down,const float* activation) {
     if (!resident(layer)) throw std::logic_error("incomplete expert bank");
     auto& h=*impl_;
     int* slots=h.routes.get()+40*256;
@@ -658,9 +677,10 @@ void Experts::capture_resident(int layer,const float* logits,const float* input,
     float* out=mid+8*512;
     float* probs=out+8*2048;
     static_assert(prompt_rows>=8*(512+2048)+8);
-    gpu::resident_slots<false,true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
-                                                       nullptr,nullptr,nullptr,probs);
-    project(h.q8,h.cache->get(),slots,input,mid,out,h.work.get()+prompt_rows,1,8,slots,stream);
+    float* scratch=h.work.get()+prompt_rows;
+    prepare_decode<<<9+1024,64,0,stream>>>(logits,h.routes.get()+layer*256,slots,probs,input,
+        reinterpret_cast<Activation*>(scratch),down,activation,shared.values);
+    project(h.q8,h.cache->get(),slots,nullptr,mid,out,scratch,1,8,slots,stream);
     fold_resident<<<16,128,0,stream>>>(out,probs,residual,destination,shared);
 }
 

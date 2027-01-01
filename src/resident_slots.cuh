@@ -8,7 +8,7 @@ namespace fd3::gpu {
 // host receives. Equal scores prefer the larger ID on both processors.
 // The capture keeps the table address fixed across calibration.
 template<bool feedback=false,bool resident=false>
-static __global__ void resident_slots(const float* logits,const int* table,int* slots,
+static __device__ void select_slots(const float* logits,const int* table,int* slots,
                                       const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr,
                                       float* probs=nullptr) {
     static_assert(!resident || !feedback);
@@ -94,4 +94,10 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
     }
 }
 
+template<bool feedback=false,bool resident=false>
+static __global__ void resident_slots(const float* logits,const int* table,int* slots,
+                                      const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr,
+                                      float* probs=nullptr) {
+    select_slots<feedback,resident>(logits,table,slots,plan,wire,read,probs);
+}
 } // namespace fd3::gpu

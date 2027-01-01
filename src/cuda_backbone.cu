@@ -2,6 +2,7 @@
 #include "cuda_backbone.hpp"
 #include <utility>
 #include "cuda_common.cuh"
+#include "cuda_shared.cuh"
 #include "ready_batch.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -113,11 +114,20 @@ struct RouterBlock {
     signed char values[32];
 };
 static_assert(sizeof(RouterBlock)==34);
-template<class T>
+template<class T,bool decode=false>
 __global__ void route(const T* weights,const float* x,float* scores,float* publish,float* device,
-                      const float* shared,float* gate) {
+                      const float* shared,float* gate,
+                      const unsigned char* gate_up=nullptr,float* activation=nullptr) {
     int row=blockIdx.x*4+threadIdx.x/32;
     x+=blockIdx.y*width;
+    if constexpr (decode) {
+        if (blockIdx.x>=65) {
+            int col=row-65*4;
+            float v=gpu::shared_row<2048,1024,true>(gate_up,x,col);
+            if (threadIdx.x%32==0) activation[col]=v;
+            return;
+        }
+    }
     // The optional last block produces one shared gate per row. Keep it
     // outside the 256 routed scores and use the original warp reduction.
     if (blockIdx.x==64) {
@@ -361,7 +371,7 @@ struct Layer {
     // and CPU access is fenced by stream completion at each router.
     Experts::SharedOutput forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
                  cudaEvent_t ready=nullptr,bool resident=false,
-                 const DecodeRow* batch=nullptr,size_t offset=0) const {
+                 const DecodeRow* batch=nullptr,size_t offset=0,bool decode=false) const {
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host==d ? nullptr : host->residual,
                                   &d->header,&host->header);
@@ -382,12 +392,19 @@ struct Layer {
         output.run(y,scratch,s,count);
         norm<<<count,256,0,s>>>(x,scratch,norm2.get(),u);
         auto dispatch=[&](auto weights) {
+            if (decode) {
+                using T=std::remove_cv_t<std::remove_pointer_t<decltype(weights)>>;
+                route<T,true><<<65+128,128,0,s>>>(weights,u,d->logits,nullptr,nullptr,
+                                                   share.get(),d->gate,gate_up.bytes,scratch);
+                return;
+            }
             route<<<dim3(resident ? 65 : 64,count),128,0,s>>>(
                 weights,u,resident ? d->logits : host->logits,ready?host->input:nullptr,
                 ready?d->logits:nullptr,share.get(),d->gate);
         };
         if(q8_router) dispatch(reinterpret_cast<const RouterBlock*>(router.get()));
         else dispatch(reinterpret_cast<const half*>(router.get()));
+        if (decode) return {d->gate,y};
         if(ready) check(cudaEventRecordWithFlags(ready,s,cudaEventRecordExternal));
         gate_up.run(u,scratch,s,count);
         activate<<<dim3(4,count),128,0,s>>>(scratch,tmp);
@@ -572,9 +589,10 @@ struct CudaBackbone::Impl {
             segments[i].graph.capture(io.stream,[&] {
                 for (int j=i;j<end;++j) {
                     auto shared=bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
-                                            d,scratch.get(),cap,1,nullptr,true);
+                                            d,scratch.get(),cap,1,nullptr,true,nullptr,0,true);
                     experts.capture_resident(j,d->logits,d->input,d->residual,
-                                             j+1==end ? io.mapped->residual : d->residual,io.stream,shared);
+                                             j+1==end ? io.mapped->residual : d->residual,io.stream,shared,
+                                             bank->layers[j].down.bytes,scratch.get());
                 }
             });
             segments[i].end=end;
