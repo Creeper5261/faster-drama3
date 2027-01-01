@@ -9,6 +9,7 @@ let origin
 const types = {html:'text/html',css:'text/css',js:'text/javascript'}
 const files = new Map(['index.html','workspace.js','desk.js','book-parser.js','desk.css'].map(name =>
   ['/'+name,readFileSync(new URL('dist/'+name,import.meta.url))]))
+const traceUntil = process.env.FD3_UI_TRACE==='1' ? Date.now()+1200000 : 0
 const paths = new Set(['/health','/preview/books','/preview/references','/preview/transcribe',
   '/preview/engine','/preview/residency','/v1/audio/speech','/v1/audio/voices','/v1/models','/v1/audio/models'])
 const server=createServer((req,res)=>{
@@ -18,9 +19,12 @@ const server=createServer((req,res)=>{
     || !['GET','POST'].includes(req.method) || req.headers['sec-fetch-site']==='cross-site')
     return res.writeHead(403).end()
   if(path==='/window') return windowPreference(req,res)
+  if(path==='/index.html' && req.method==='GET' && Date.now()<traceUntil)
+    return res.writeHead(200,{'content-type':types.html+'; charset=utf-8','cache-control':'no-store'})
+      .end(files.get(path).toString().replace('<head','<head data-trace="on"'))
   if(req.method==='GET' && files.has(path))
     return res.writeHead(200,{'content-type':types[path.split('.').pop()]+'; charset=utf-8','cache-control':'no-store'}).end(files.get(path))
-  if(!paths.has(path)) return res.writeHead(404).end()
+  if(!paths.has(path) && !(path==='/preview/timing' && req.method==='POST' && Date.now()<traceUntil)) return res.writeHead(404).end()
   const headers={}
   for(const name of ['content-type','content-length','accept']) if(req.headers[name]) headers[name]=req.headers[name]
   const speech=path==='/v1/audio/speech'

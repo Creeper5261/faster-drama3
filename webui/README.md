@@ -14,7 +14,7 @@ npm run dev
 
 The preview listens on http://127.0.0.1:64395/ and forwards local API requests to
 127.0.0.1:64294. Set PORT and FD3_PORT to change those ports. Restart the preview
-after editing the sources. It serves a build snapshot with no HMR or trace recorder.
+after editing the sources. It serves a build snapshot without HMR. To record interaction timing for up to 20 minutes, start both the backend and preview with `FD3_UI_TRACE=1`. Timing events go to the backend log.
 
 The two origins have separate browser history and drafts. Both use the same local
 reference library, batch projects, and engine. Edit a project in one tab at a time.
