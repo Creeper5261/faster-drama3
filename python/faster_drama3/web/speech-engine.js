@@ -3,10 +3,10 @@ import { wavHeader } from './wav.js';
 import { library } from './studio.js';
 const rate = 44100;
 const t = (en, zh) => zh;
-async function requestAudio(body, signal) {
+async function requestAudio(body, signal, complete) {
   const response = await fetch('/v1/audio/speech', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(complete && {'X-FD3-Complete':'1'}) },
     body: JSON.stringify(body),
     signal,
   });
@@ -74,8 +74,11 @@ export class SpeechEngine {
     };
     if (warm) body.max_frames = 8;
     if (task.refs.length) body.references = await this.references(task);
+    if (task.speakers) body.references = body.references.map((ref,i) => ({
+      ...ref, transcript: '<|speaker:' + task.speakers[i] + '|>' + ref.transcript.replace(/^\s*<\|speaker:\d+\|>\s*/, ''),
+    }));
     signal.throwIfAborted();
-    const r = await requestAudio(body, signal);
+    const r = await requestAudio(body, signal, task.complete);
     let count = 0;
     const chunks = [];
     for await (const chunk of samples(r.body)) {

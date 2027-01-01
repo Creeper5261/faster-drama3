@@ -366,6 +366,7 @@ export function production({ preferences, save, pause, state, reset, busy, draft
   document.addEventListener(
     'drop',
     (e) => {
+      if (document.body.classList.contains('inBook')) return;
       const files = e.dataTransfer.files;
       if (files.length !== 1 || !files[0].name.toLowerCase().endsWith('.txt')) return;
       e.stopImmediatePropagation();

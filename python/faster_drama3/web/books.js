@@ -1,0 +1,791 @@
+import { save } from './wav.js';
+
+const $ = (id) => document.getElementById('b' + id);
+const formats = ['txt', 'md', 'csv', 'tsv', 'json', 'jsonl', 'srt', 'vtt', 'ass'];
+const pad = (n) => String(n + 1).padStart(3, '0');
+const role = (r) => r.role || '旁白';
+function node(tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+}
+async function api(action, body = {}, blob = false) {
+  const r = await fetch('/preview/books', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...body }),
+  });
+  if (!r.ok) throw Error((await r.json()).error.message);
+  return blob ? r.blob() : r.json();
+}
+export function books(h) {
+  let book = null,
+    rows = [],
+    opts = {},
+    current = 0,
+    visible = [],
+    roles = [],
+    done = 0;
+  let file,
+    worker,
+    preview,
+    renderId = 0,
+    generation = false,
+    stop = false,
+    playId = 0,
+    url,
+    loading = false;
+  const list = $('List'),
+    space = list.firstElementChild,
+    player = $('Player');
+  const message = (v) => ($('Status').textContent = v);
+  const report = (e) => message(e.message);
+  const guard =
+    (fn) =>
+    async (...args) => {
+      try {
+        await fn(...args);
+      } catch (e) {
+        report(e);
+      }
+    };
+  function click(id, fn) {
+    $(id).onclick = guard(fn);
+  }
+  function showImport() {
+    if (generation) return message('请先暂停生成');
+    $('Import').showModal();
+  }
+  function clearSource() {
+    invalidate();
+    file = null;
+    for (const id of ['Name', 'Path', 'FieldName', 'FieldRole', 'FieldMood', 'FieldText', 'Paste'])
+      $(id).value = '';
+    $('Paste').placeholder = $('Paste').defaultPlaceholder;
+    $('Fmt').value = 'txt';
+    $('Split').value = 'line';
+    $('Split').disabled = false;
+    $('Single').checked = false;
+    $('Fields').open = false;
+    $('Fields').hidden = true;
+    $('Summary').textContent = '';
+  }
+  $('Paste').defaultPlaceholder = $('Paste').placeholder;
+  clearSource();
+  function drop(f) {
+    if (!f) return;
+    const ext = f.name.split('.').pop().toLowerCase().replace(/^cvs$/, 'csv');
+    if (!formats.includes(ext)) return message('不支持此格式，请使用文本、表格或字幕');
+    if (!$('Import').open) showImport();
+    if (!$('Import').open) return;
+    clearSource();
+    file = f;
+    $('Name').value = f.name.replace(/\.[^.]+$/, '');
+    $('Paste').value = '';
+    $('Paste').placeholder = '已选择 ' + f.name + '，粘贴文本可替换文件';
+    $('Fmt').value = ext;
+    parse();
+  }
+  for (const fmt of formats) $('Fmt').add(new Option(fmt.toUpperCase(), fmt));
+  click('New', showImport);
+  click('Choose', () => $('File').click());
+  $('File').onchange = () => {
+    drop($('File').files[0]);
+    $('File').value = '';
+  };
+  document.addEventListener(
+    'drop',
+    (e) => {
+      const f = e.dataTransfer.files[0];
+      if (!f || !/\.(?:txt|md|csv|cvs|tsv|jsonl?|srt|vtt|ass)$/i.test(f.name)) return;
+      if (document.querySelector('dialog[open]') && !$('Import').open) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!document.body.classList.contains('inBook')) document.getElementById('booksTab').click();
+      drop(f);
+    },
+    true,
+  );
+  function invalidate() {
+    worker?.terminate();
+    preview = null;
+    $('Create').disabled = true;
+    $('Preview').replaceChildren();
+    $('Summary').textContent = '点击更新预览';
+  }
+  function parse() {
+    invalidate();
+    const format = $('Fmt').value;
+    const timed = ['srt', 'vtt', 'ass'].includes(format);
+    $('Split').disabled = timed;
+    $('Fields').hidden = !['json', 'jsonl', 'tsv', 'csv'].includes(format);
+    const config = {
+      split: $('Split').value,
+      single: $('Single').checked,
+      path: $('Path').value.trim(),
+      limit: Math.max(30, Math.floor((h.state()?.placement?.positions || 512) / 5)),
+    };
+    for (const k of ['Text', 'Role', 'Name', 'Mood']) config[k.toLowerCase()] = $('Field' + k).value.trim();
+    $('Summary').textContent = '正在解析…';
+    worker = new Worker('/book-parser.js', { type: 'module' });
+    worker.onerror = () => {
+      $('Summary').textContent = '无法加载解析器，请刷新页面';
+    };
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      if (data.error) {
+        $('Summary').textContent = data.error;
+        return;
+      }
+      preview = data.rows;
+      const names = new Set(preview.map(role));
+      $('Summary').textContent =
+        preview.length + ' 句 · ' + names.size + ' 个角色' + (preview.length > 20 ? ' · 预览前 20 句' : '');
+      $('Preview').replaceChildren(
+        ...preview
+          .slice(0, 20)
+          .map((r, i) => node('div', pad(i) + '　' + role(r) + '　' + r.text.slice(0, 220))),
+      );
+      $('Create').disabled = false;
+    };
+    worker.postMessage({ file, text: $('Paste').value, format, opts: config });
+  }
+  $('Import').onclose = () => {
+    worker?.terminate();
+  };
+  $('Paste').oninput = () => {
+    if (file) {
+      const text = $('Paste').value;
+      clearSource();
+      $('Paste').value = text;
+    }
+    invalidate();
+  };
+  $('Paste').onpaste = () => setTimeout(parse, 0);
+  for (const id of ['Fmt', 'Split', 'Single']) $(id).onchange = parse;
+  $('Fields').oninput = invalidate;
+  click('Parse', parse);
+  const voiceName = (v) => v?.label || '默认音色';
+  function choices() {
+    const result = [{ label: '默认音色', refs: [] }];
+    if (h.draft().refs.length)
+      result.push({ label: '配音页当前参考', refs: [...h.draft().refs], sampling: h.draft().sampling });
+    for (const p of h.bank.values())
+      result.push({ label: '预设 · ' + p.name, refs: p.refs, sampling: p.sampling });
+    for (const [id, opt] of h.refDB)
+      if (opt.dataset.transcript) result.push({ label: h.label(opt.dataset), refs: [id] });
+    return result;
+  }
+  function selector(el, v, update) {
+    el.replaceChildren(new Option(voiceName(v), '0'));
+    let values = [v];
+    function expand() {
+      if (values.length > 1) return;
+      values = [
+        v,
+        ...choices().filter((item) => item.label !== v.label || item.refs.join() !== v.refs.join()),
+      ];
+      el.replaceChildren(...values.map((item, i) => new Option(voiceName(item), i)));
+    }
+    el.onfocus = el.onpointerdown = expand;
+    if ((h.refDB.size < 50 && roles.length < 30) || (el.id === 'bVoice' && h.refDB.size < 100)) expand();
+    el.onchange = () => update(values[+el.value]);
+  }
+  function assign() {
+    const cast = new Map(opts.cast);
+    $('CastMsg').textContent = '';
+    $('Cast').replaceChildren(
+      ...roles.map((name) => {
+        const label = node('label', name);
+        const sel = document.createElement('select');
+        selector(sel, cast.get(name), (v) => cast.set(name, v));
+        label.append(sel);
+        return label;
+      }),
+    );
+    $('Assign').showModal();
+    $('SaveCast').onclick = async () => {
+      try {
+        await persist({ ...opts, cast: [...cast] });
+        $('Assign').close();
+        view();
+      } catch (e) {
+        $('CastMsg').textContent = e.message;
+      }
+    };
+  }
+  click('Voices', assign);
+  click('Create', async () => {
+    if (!preview) return;
+    if (loading) throw Error('正在加载上次台词本，请稍后再试');
+    $('Create').disabled = true;
+    try {
+      const names = [...new Set(preview.map(role))];
+      if (names.length > 500) throw Error('识别到超过 500 个角色，请检查格式或选择单人旁白');
+      const auto = new Map(
+        [...h.bank.values()].map((p) => [
+          p.name,
+          { label: '预设 · ' + p.name, refs: p.refs, sampling: p.sampling },
+        ]),
+      );
+      const named = new Map();
+      for (const [id, opt] of h.refDB)
+        if (opt.dataset.transcript) {
+          const key = opt.dataset.name;
+          named.set(key, named.has(key) ? null : { label: h.label(opt.dataset), refs: [id] });
+        }
+      const cast = names.map((name) => [
+        name,
+        auto.get(name) ||
+          named.get(name) ||
+          (names.length === 1 && h.draft().refs.length
+            ? { label: '配音页当前参考', refs: [...h.draft().refs], sampling: h.draft().sampling }
+            : { label: '默认音色', refs: [] }),
+      ]);
+      let name = $('Name').value.trim() || '台词本 ' + new Date().toLocaleString();
+      const used = new Set([...$('Project').options].map((o) => o.text));
+      const base = name;
+      for (let i = 2; used.has(name); i++) name = base + ' (' + i + ')';
+      const settings = { cast, index: 0 };
+      const { id } = await api('create', { name, settings, rows: preview });
+      $('Import').close();
+      clearSource();
+      await projects(id);
+      if (names.length > 1) assign();
+      else message('已导入 ' + rows.length + ' 句，可在下方选择声音');
+    } catch (e) {
+      $('Summary').textContent = e.message;
+    } finally {
+      $('Create').disabled = !preview;
+    }
+  });
+  async function persist(next = opts) {
+    await api('settings', { book, settings: next });
+    opts = next;
+  }
+  const drafts = new Map();
+  const draftKey = () => book + ':' + current;
+  $('Text').oninput = () => {
+    if ($('Text').value === rows[current].text) drafts.delete(draftKey());
+    else drafts.set(draftKey(), $('Text').value);
+    $('Edit').textContent = drafts.has(draftKey()) ? '保存修改 · 未保存' : '保存修改';
+    const draftMark = list.querySelector('.active small');
+    if (draftMark)
+      draftMark.textContent =
+        draftMark.textContent.replace(/　未保存$/, '') + (drafts.has(draftKey()) ? '　未保存' : '');
+  };
+  window.addEventListener('beforeunload', (e) => {
+    if (drafts.size) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
+  });
+  async function projects(id) {
+    loading = true;
+    lock();
+    try {
+      const { items } = await api('list');
+      $('Project').replaceChildren(...items.map((x) => new Option(x.name, x.id)));
+      if (items.length) await load(id || items[0].id);
+    } finally {
+      loading = false;
+      lock();
+    }
+  }
+  async function load(id) {
+    clearTimeout(searchTimer);
+    loading = true;
+    lock();
+    stopAudio();
+    try {
+      const data = await api('load', { book: id });
+      book = id;
+      rows = data.rows;
+      opts = data.settings;
+      $('Project').value = id;
+      $('Title').textContent = $('Project').selectedOptions[0].text;
+      roles = [...new Set(rows.map(role))];
+      $('Role').replaceChildren(new Option('全部角色', ''), ...roles.map((r) => new Option(r, r)));
+      $('Search').value = '';
+      $('Missing').checked = false;
+      done = rows.reduce((n, r) => n + Number(!!r.pick), 0);
+      current = opts.index || 0;
+      $('Copies').value = opts.job?.copies || 1;
+      $('Scope').value = opts.job?.scope || 'missing';
+      $('Scope').onchange();
+      $('Empty').hidden = true;
+      $('Controls').hidden = false;
+      message(opts.job ? '上次任务未完成，点击继续生成' : '');
+      filter();
+      go(current);
+    } finally {
+      loading = false;
+      lock();
+    }
+  }
+  $('Project').onchange = guard(() => load(+$('Project').value));
+  let frame,
+    first = -1,
+    searchTimer;
+  function paint(force = false) {
+    const start = Math.max(0, Math.floor(list.scrollTop / 56) - 4);
+    if (!force && first === start) return;
+    first = start;
+    const end = Math.min(visible.length, start + Math.ceil(list.clientHeight / 56) + 9);
+    const els = [];
+    for (let i = start; i < end; i++) {
+      const n = visible[i],
+        r = rows[n],
+        btn = node('button', '');
+      btn.classList.toggle('active', current === n);
+      btn.style.top = i * 56 + 'px';
+      btn.append(
+        node(
+          'small',
+          pad(n) +
+            '　' +
+            role(r) +
+            (r.chapter ? ' · ' + r.chapter : '') +
+            (r.pick ? '　★' : '') +
+            (drafts.has(book + ':' + n) ? '　未保存' : ''),
+        ),
+        node('span', r.text),
+      );
+      btn.onclick = () => go(n);
+      els.push(btn);
+    }
+    space.replaceChildren(...els);
+  }
+  list.onscroll = () => {
+    if (!frame)
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        paint();
+      });
+  };
+  new ResizeObserver(() => paint(true)).observe(list);
+  function counter() {
+    $('Count').textContent =
+      '已选 ' + done + ' / ' + rows.length + ' 句 · 当前显示 ' + visible.length + ' 句';
+  }
+  function filter() {
+    const q = $('Search').value.trim().toLowerCase(),
+      name = $('Role').value;
+    visible = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if ((name && role(r) !== name) || ($('Missing').checked && r.pick)) continue;
+      if (q && !(pad(i) + ' ' + role(r) + ' ' + (r.chapter || '') + ' ' + r.text).toLowerCase().includes(q))
+        continue;
+      visible.push(i);
+    }
+    space.style.height = visible.length * 56 + 'px';
+    list.scrollTop = 0;
+    paint(true);
+    counter();
+    const empty = visible.length === 0;
+    $('Empty').hidden = !empty || generation || !!opts.job;
+    if (empty) {
+      $('Empty').textContent = '没有匹配的台词，请调整搜索或筛选条件';
+      stopAudio();
+    }
+    $('Controls').hidden = empty && !generation && !opts.job;
+    lock();
+    if (visible.length && !visible.includes(current)) go(visible[0]);
+    else nav();
+  }
+  $('Search').oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(filter, 100);
+  };
+  $('Role').onchange = $('Missing').onchange = filter;
+  function nav() {
+    const i = visible.indexOf(current);
+    $('Prev').disabled = i <= 0;
+    $('Next').disabled = i < 0 || i === visible.length - 1;
+  }
+  function go(n, playing = false) {
+    if (!rows[n]) return;
+    if (!playing) stopAudio();
+    current = n;
+    opts.index = n;
+    const i = visible.indexOf(n);
+    if (i >= 0 && (i * 56 < list.scrollTop || (i + 1) * 56 > list.scrollTop + list.clientHeight))
+      list.scrollTop = i * 56;
+    paint(true);
+    nav();
+    view();
+  }
+  click('Prev', () => go(visible[visible.indexOf(current) - 1]));
+  click('Next', () => go(visible[visible.indexOf(current) + 1]));
+  function voice(name) {
+    return opts.cast.find(([key]) => key === name)[1];
+  }
+  function view() {
+    const r = rows[current],
+      name = role(r);
+    $('Position').textContent = pad(current) + ' / ' + rows.length + '　' + (r.chapter || '');
+    $('Actor').textContent = name;
+    selector(
+      $('Voice'),
+      voice(name),
+      guard(async (v) => {
+        const cast = new Map(opts.cast);
+        cast.set(name, v);
+        await persist({ ...opts, cast: [...cast] });
+        message('已更新「' + name + '」的声音，已有录音保留');
+      }),
+    );
+    $('Text').value = drafts.get(draftKey()) ?? r.text;
+    $('Text').oninput();
+    $('Time').textContent =
+      r.end != null ? (r.start / 1000).toFixed(2) + ' – ' + (r.end / 1000).toFixed(2) + ' 秒' : '';
+    $('To').min = current + 1;
+    $('To').max = rows.length;
+    $('To').value = Math.min(current + 3, rows.length);
+    if (opts.job?.end != null) $('To').value = opts.job.end + 1;
+    takes().catch(report);
+  }
+  click('Edit', async () => {
+    const n = current,
+      text = $('Text').value.trim();
+    if (!text) throw Error('请输入台词');
+    const r = rows[n];
+    if (text === r.text) {
+      drafts.delete(draftKey());
+      view();
+      return message('台词没有变化');
+    }
+    const row = { ...r, text };
+    delete row.pick;
+    const key = draftKey();
+    await api('edit', { book, n, row });
+    drafts.delete(key);
+    if (r.pick) done--;
+    rows[n] = row;
+    filter();
+    view();
+    message('已保存，旧版保留供试听');
+  });
+  function audio(n, take) {
+    return api('audio', { book, n, take }, true);
+  }
+  function stopAudio() {
+    playId++;
+    player.onended = null;
+    player.pause();
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    player.removeAttribute('src');
+    $('Listen').textContent = '连续试听';
+  }
+  async function play(n, take, id) {
+    const blob = await audio(n, take);
+    if (id !== playId) return;
+    if (url) URL.revokeObjectURL(url);
+    player.src = url = URL.createObjectURL(blob);
+    await player.play();
+  }
+  click('Listen', async () => {
+    const was = $('Listen').textContent === '停止试听';
+    stopAudio();
+    if (was) return;
+    const remaining = visible.slice(Math.max(0, visible.indexOf(current)));
+    const seq = remaining.filter((i) => rows[i].pick);
+    if (seq.length < remaining.length)
+      message('连续试听将跳过 ' + (remaining.length - seq.length) + ' 句未选录音的台词');
+    if (!seq.length) throw Error('从本句往后没有已选版本');
+    const id = playId;
+    $('Listen').textContent = '停止试听';
+    let cursor = 0;
+    const next = async () => {
+      if (id !== playId) return;
+      if (cursor === seq.length) return stopAudio();
+      const n = seq[cursor++];
+      go(n, true);
+      try {
+        await play(n, rows[n].pick, id);
+      } catch (e) {
+        if (id === playId) {
+          stopAudio();
+          report(e);
+        }
+      }
+    };
+    player.onended = next;
+    await next();
+  });
+  async function takes() {
+    const ticket = ++renderId,
+      n = current,
+      row = rows[n];
+    $('Takes').replaceChildren();
+    const data = await api('takes', { book, n });
+    if (ticket !== renderId) return;
+    if (!data.takes.length) $('Takes').textContent = '生成后在这里试听和选择版本。';
+    for (const t of data.takes) {
+      const bar = node('div', '');
+      bar.className = 'row';
+      const listen = node('button', '▶ 试听');
+      listen.onclick = guard(async () => {
+        stopAudio();
+        await play(n, t.id, playId);
+      });
+      const old = t.continuous
+        ? !t.lines || t.lines.some((text, i) => text !== rows[n + i]?.text)
+        : t.text !== row.text;
+      const over = row.end != null && t.seconds * 1000 > row.end - row.start && !t.continuous;
+      const label = node(
+        'small',
+        (t.continuous
+          ? (old ? '修改前 · ' : '') + '连续对话至第 ' + t.end + ' 句'
+          : old
+            ? '修改前'
+            : t.voice) +
+          '　' +
+          t.seconds.toFixed(2) +
+          ' 秒' +
+          (over ? ' · 超出字幕时长' : '') +
+          '　种子 ' +
+          t.seed,
+      );
+      label.className = 'grow trunc';
+      label.title = t.text;
+      const download = node('button', '下载');
+      download.onclick = guard(async () => save(await audio(n, t.id), pad(n) + '-' + t.seed + '.wav'));
+      bar.append(listen, label, download);
+      if (!t.continuous && !old) {
+        const pick = node('button', row.pick === t.id ? '★ 已选' : '☆ 选用');
+        pick.classList.toggle('active', row.pick === t.id);
+        pick.onclick = guard(async () => {
+          await api('pick', { book, n, take: t.id });
+          if (!row.pick) done++;
+          row.pick = t.id;
+          counter();
+          paint(true);
+          await takes();
+        });
+        bar.append(pick);
+      }
+      $('Takes').append(bar);
+    }
+  }
+  function lock() {
+    const busy = generation || loading,
+      job = opts.job;
+    $('New').disabled = generation;
+    $('Project').disabled = busy;
+    for (const id of ['Voices', 'Voice', 'Text', 'Edit', 'Copies', 'Scope', 'To', 'One'])
+      $(id).disabled = busy || !book || !!job;
+    $('Export').disabled = !book || loading;
+    $('Run').disabled = busy || !book;
+    $('Controls').hidden = !visible.length && !busy && !job;
+    if (book) $('Empty').hidden = !!visible.length || busy || !!job;
+    if (job) {
+      $('Scope').value = job.scope || 'missing';
+      $('Copies').value = job.copies;
+    }
+    $('Run').textContent = job ? '继续生成' : '批量生成';
+    $('Pause').hidden = !generation;
+    $('Cancel').hidden = generation || !job;
+    $('Progress').textContent = job ? job.pos + ' / ' + job.total + ' 条' : '';
+  }
+  $('Scope').onchange = () => {
+    const c = $('Scope').value === 'continuous';
+    $('ToLabel').hidden = !c;
+    $('Hint').textContent = c
+      ? '按原稿顺序合成一段，需给不同角色分配不同录音。成品保存在起始句，可单独下载。'
+      : '';
+  };
+  function taskFor(n, end) {
+    const r = rows[n],
+      v = voice(role(r));
+    if (end == null) return { ...v, text: r.text, voice: v.label };
+    if (end < n || end >= rows.length) throw Error('结束行号超出范围');
+    const speakers = [],
+      refs = [],
+      map = new Map(),
+      parts = [];
+    for (let i = n; i <= end; i++) {
+      if (drafts.has(book + ':' + i)) throw Error('请先保存第 ' + (i + 1) + ' 句修改');
+      const row = rows[i],
+        name = role(row),
+        sel = voice(name);
+      if (!map.has(name)) {
+        if (!sel.refs.length) throw Error('请先给「' + name + '」分配参考录音');
+        map.set(name, map.size);
+        for (const key of sel.refs) {
+          if (refs.includes(key)) throw Error('请为不同角色分配不同录音');
+          refs.push(key);
+          speakers.push(map.get(name));
+        }
+      }
+      parts.push('<|speaker:' + map.get(name) + '|>' + row.text.replace(/<\|speaker:\d+\|>/g, ''));
+    }
+    if (refs.length > 16) throw Error('参考超过 16 条，请缩短范围');
+    return {
+      refs,
+      speakers,
+      text: parts.join('\n'),
+      voice: '连续对话',
+      continuous: true,
+      end: end + 1,
+      lines: rows.slice(n, end + 1).map((r) => r.text),
+    };
+  }
+  function plan(one) {
+    const scope = one ? 'one' : $('Scope').value;
+    const copies = +$('Copies').value;
+    let ids = [],
+      end = null;
+    if (scope === 'one' || scope === 'continuous') ids = [current];
+    else if (scope === 'filtered') ids = visible.slice();
+    else
+      rows.forEach((r, i) => {
+        if (
+          scope === 'all' ||
+          (scope === 'missing' && !r.pick) ||
+          (scope === 'role' && role(r) === role(rows[current]))
+        )
+          ids.push(i);
+      });
+    if (!ids.length) throw Error('当前范围没有要生成的台词');
+    if (scope === 'continuous') {
+      if (!$('To').value || !$('To').reportValidity()) throw Error('请检查结束行号');
+      end = +$('To').value - 1;
+      taskFor(current, end);
+    }
+    return {
+      scope: scope === 'one' ? 'filtered' : scope,
+      token: crypto.randomUUID(),
+      ids,
+      end,
+      copies,
+      pos: 0,
+      total: ids.length * copies,
+      seed: crypto.getRandomValues(new Uint32Array(1))[0],
+    };
+  }
+  async function run(one) {
+    if (generation) return;
+    if (!opts.job && $('Text').value.trim() !== rows[current].text) throw Error('请先保存台词修改');
+    const job = opts.job || plan(one);
+    if (job.end != null && job.pos === 0) taskFor(job.ids[0], job.end);
+    const dirty = !opts.job && drafts.size ? job.ids.find((n) => drafts.has(book + ':' + n)) : undefined;
+    if (dirty !== undefined) {
+      $('Search').value = '';
+      $('Role').value = '';
+      $('Missing').checked = false;
+      filter();
+      go(dirty);
+      throw Error('请先保存第 ' + (dirty + 1) + ' 句的修改');
+    }
+    if (!opts.job && job.total > 20 && !confirm('将生成 ' + job.total + ' 条录音，可以中途暂停。继续吗？'))
+      return;
+    stopAudio();
+    h.begin();
+    generation = true;
+    stop = false;
+    opts.job = job;
+    lock();
+    message('正在生成');
+    let lanes = 1;
+    try {
+      await persist();
+      if (job.total - job.pos > 1) lanes = await h.resize(Math.min(8, job.total - job.pos));
+      while (job.pos < job.total && !stop) {
+        const size = Math.min(lanes, job.total - job.pos);
+        const tasks = Array.from({ length: size }, (_, i) => job.pos + i);
+        const results = await Promise.allSettled(
+          tasks.map(async (index) => {
+            const n = job.ids[Math.floor(index / job.copies)],
+              task = taskFor(n, job.end);
+            const seed = (job.seed + index) >>> 0;
+            const result = await h.generate({ ...task, seed });
+            return { n, audio: await h.encode(result.audio), info: { ...task, seed } };
+          }),
+        );
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason;
+          const { n, info, audio } = result.value;
+          const { id } = await api('store', { book, n, info, audio, token: job.token, pos: job.pos + 1 });
+          if (!info.continuous && !rows[n].pick) {
+            rows[n].pick = id;
+            done++;
+          }
+          job.pos++;
+          if (current === n) await takes();
+        }
+        $('Progress').textContent = job.pos + ' / ' + job.total + ' 条';
+        counter();
+        paint(true);
+      }
+      if (job.pos === job.total) {
+        opts.job = null;
+        message(
+          '已完成 ' +
+            job.total +
+            ' 条' +
+            (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
+        );
+      } else message('已暂停，进度已保存');
+    } catch (e) {
+      message('第 ' + (job.ids[Math.floor(job.pos / job.copies)] + 1) + ' 句已暂停 · ' + e.message);
+    } finally {
+      try {
+        await persist();
+      } finally {
+        try {
+          if (lanes > 1) await h.resize(1);
+        } finally {
+          generation = false;
+          lock();
+          if ($('Missing').checked) filter();
+          h.end();
+        }
+      }
+    }
+  }
+  click('One', () => run(true));
+  click('Run', () => run(false));
+  click('Pause', () => {
+    stop = true;
+    message('当前生成完成后暂停');
+  });
+  click('Cancel', async () => {
+    await persist({ ...opts, job: null });
+    lock();
+    message('任务已结束，保留已生成的录音');
+  });
+  click('Export', () => {
+    $('Range').textContent =
+      '已选 ' + done + ' / ' + rows.length + ' 句' + (done < rows.length ? '，跳过未生成的台词' : '');
+    $('ExportMsg').textContent = '';
+    $('Download').disabled = !done;
+    $('Output').showModal();
+  });
+  click('Download', async () => {
+    if (!$('Gap').reportValidity()) return;
+    $('Download').disabled = true;
+    $('ExportMsg').textContent = '正在打包…';
+    try {
+      const data = await api('export', { book, gap: +$('Gap').value, folders: $('Folders').checked }, true);
+      save(data, $('Title').textContent + '.zip');
+      $('Output').close();
+    } catch (e) {
+      $('ExportMsg').textContent = e.message;
+    } finally {
+      $('Download').disabled = false;
+    }
+  });
+  return {
+    open: guard(async () => {
+      if (!book && !loading) await projects();
+      paint(true);
+    }),
+    close: stopAudio,
+    get running() {
+      return generation;
+    },
+  };
+}

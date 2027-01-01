@@ -30,7 +30,7 @@ _PAGES = {
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
        for name in ("desk", "production", "cue-tags", "speech-engine", "history", "timing", "upload",
-                    "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
+                    "books", "book-parser", "preview", "voice-warmup", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"
@@ -345,6 +345,11 @@ class Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
+        if self.command == "POST" and self.path == "/preview/books" and self.server.preview_library:
+            if origins != ["http://" + hosts[0].lower()]:
+                raise Problem("Local preview only", status=403, code="forbidden")
+            from ._books import handle
+            return handle(self, self.server.preview_library, self._body())
         if self.command == "POST" and self.path == _ENGINE and self.server.workspace:
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
@@ -393,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self):
         try:
             workspace = self.server.workspace
-            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE)
+            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE, "/preview/books")
             with workspace.use() if guarded else nullcontext():
                 self._dispatch()
         except Problem as exc:

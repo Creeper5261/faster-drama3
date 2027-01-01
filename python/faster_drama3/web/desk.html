@@ -40,7 +40,7 @@
         ><div><h1>Drama 3</h1><small>Powered by faster-drama3</small></div></div
       ><span id="mode" role="status">连接中</span
       ><nav class="switch" id="nav"
-        ><button id="studio" class="active">配音</button><button id="savedTab">收藏的配音</button></nav
+        ><button id="studio" class="active">配音</button><button id="booksTab" disabled>台词本</button><button id="savedTab">收藏的配音</button></nav
       ><small id="stats"></small><div class="grow"></div
       ><a
         id="credit"
@@ -56,6 +56,60 @@
       ><small id="saveState"></small
       ><button id="engineSettings" hidden>设置</button><button class="ghost" id="theme" title="明暗切换"></button
     ></header>
+    <div id="books" hidden>
+      <aside>
+        <div class="row"><select id="bProject" class="grow" aria-label="切换台词本"></select><button id="bNew">＋ 导入台词本</button></div>
+        <input id="bSearch" type="search" placeholder="搜索台词、角色、章节或行号">
+        <div class="row"><select id="bRole" class="grow" aria-label="筛选角色"></select><label><input type="checkbox" id="bMissing"> 仅未生成</label></div>
+        <div id="bList"><div></div></div>
+        <small id="bCount"></small>
+      </aside>
+      <section id="bWork">
+        <div class="head"><h2 id="bTitle">台词本</h2><button id="bVoices">分配声音</button><button id="bExport">导出作品</button></div>
+        <small id="bStatus" role="status"></small>
+        <div id="bEmpty">拖入文稿或字幕，或点击「导入台词本」粘贴台词。<br>TXT、MD、CSV、TSV、JSON、JSONL、SRT、VTT、ASS</div>
+        <div id="bControls" hidden>
+          <div class="row"><button id="bPrev">上一句</button><button id="bNext">下一句</button><span class="grow trunc" id="bPosition"></span><button id="bListen">连续试听</button></div>
+          <div class="row"><strong id="bActor"></strong><select id="bVoice" aria-label="本角色声音"></select><small class="grow" id="bTime"></small></div>
+          <textarea id="bText" aria-label="当前台词" rows="3"></textarea>
+          <div class="row"><button id="bEdit">保存修改</button><div class="grow"></div>
+            <select id="bCopies" aria-label="每句版本数"><option value="1">1 版</option><option value="3">3 版</option><option value="5">5 版</option></select>
+            <button class="primary" id="bOne">生成本句</button></div>
+          <div class="row" id="bBatch"><select id="bScope" aria-label="生成范围"><option value="missing">未生成的台词</option><option value="all">全部台词</option><option value="filtered">筛选结果</option><option value="role">当前角色</option><option value="continuous">多角色连续生成</option></select>
+            <label id="bToLabel" hidden>从本句到第 <input type="number" id="bTo" min="1"> 句</label><button id="bRun">批量生成</button><button id="bPause" hidden>暂停</button><button id="bCancel" hidden>结束任务</button><small id="bProgress"></small></div>
+          <small id="bHint"></small>
+          <div class="head"><h2>本句版本</h2><small>★ 用于连续试听和合并导出</small></div>
+          <audio id="bPlayer" controls preload="none"></audio>
+          <div id="bTakes"></div>
+        </div>
+      </section>
+    </div>
+    <input type="file" hidden id="bFile" accept=".txt,.md,.csv,.cvs,.tsv,.json,.jsonl,.srt,.vtt,.ass">
+    <dialog class="prefs" id="bImport">
+      <div class="head"><h2>导入台词本</h2><button data-dismiss>取消</button></div>
+      <div class="row"><button id="bChoose">选择文件</button><input id="bName" placeholder="台词本名称" class="grow" maxlength="150"></div>
+      <textarea id="bPaste" rows="4" placeholder="拖入文件，或粘贴台词&#10;小雨：今天去哪儿？&#10;林晓：[开心]去海边。"></textarea>
+      <div class="row"><select id="bFmt" aria-label="文件格式"></select>
+      <select id="bSplit" aria-label="分段方式"><option value="line">保留换行</option><option value="paragraph">按自然段</option><option value="sentence">按句末标点</option><option value="smart">智能分段</option><option value="whole">不拆分</option></select>
+      <label><input type="checkbox" id="bSingle">单人旁白</label></div>
+      <details id="bFields"><summary>字段映射</summary>
+      <label>数组路径<input id="bPath" placeholder="data.dialogues"></label>
+      <label>台词<input id="bFieldText" placeholder="自动识别，例如 content.text"></label>
+      <label>角色<input id="bFieldRole" placeholder="character.name"></label>
+      <label>情绪<input id="bFieldMood" placeholder="emotion"></label>
+      <label>文件名<input id="bFieldName" placeholder="voice_id"></label></details>
+      <div class="row"><button id="bParse">更新预览</button><small id="bSummary" role="status"></small></div>
+      <div id="bPreview"></div>
+      <div class="row"><div class="grow"></div><button id="bCreate" class="primary" disabled>导入并分配声音</button></div>
+    </dialog>
+    <dialog class="prefs" id="bAssign"><div class="head"><h2>分配声音</h2><button data-dismiss>关闭</button></div>
+      <small>同名预设优先匹配。可在「配音」中上传参考或保存组合。</small>
+      <div id="bCast"></div><div class="row"><small id="bCastMsg" class="grow"></small><button class="primary" id="bSaveCast">保存分配</button></div></dialog>
+    <dialog class="prefs" id="bOutput"><div class="head"><h2>导出作品</h2><button data-dismiss>取消</button></div>
+      <div id="bRange"></div><label>句间停顿（毫秒）<input id="bGap" type="number" min="0" max="10000" value="300"></label>
+      <label><input type="checkbox" id="bFolders">按角色分目录</label>
+      <small>按原稿顺序打包已选单句、合并 WAV、对应 SRT 和原始时间信息。连续对话在本句版本中单独下载。</small>
+      <div class="row"><small class="grow" id="bExportMsg"></small><button id="bDownload" class="primary">下载 ZIP</button></div></dialog>
     <main
       ><aside class="stack" id="side">
         <section class="panel" id="refpanel">
@@ -156,9 +210,9 @@
       >
     </main>
     <dialog id="traceReport"
-      ><h2>性能记录</h2><p id="traceStats" style="white-space: pre-line"></p
+      ><h2>性能记录</h2><p id="traceStats"></p
       ><textarea id="rawTrace" hidden readonly></textarea
-      ><div class="row" style="flex-wrap: wrap"
+      ><div class="row wrapRow"
         ><button id="writeTrace">另存为</button><button id="downloadTrace">下载</button
         ><button id="copyTrace">复制记录</button><form method="dialog"><button>关闭</button></form></div
       ></dialog

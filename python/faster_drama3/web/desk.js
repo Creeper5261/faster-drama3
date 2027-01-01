@@ -1,3 +1,4 @@
+import { books } from './books.js';
 import { configure, production, showSampling, voicePicker } from './production.js';
 import { cuePalette } from './cue-tags.js';
 import { uploader } from './upload.js';
@@ -704,7 +705,7 @@ function stopLive() {
     stream.pause();
   }
 }
-let workspaceLoaded = false;
+let workspaceLoaded = false, bookBusy = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
 const preferences = {
@@ -715,7 +716,7 @@ function voiceKey(task) {
   return task.refs.length ? JSON.stringify(task.refs.map((id, i) => [id, task.transcripts[i]])) : 'default';
 }
 const autoVoice = new SmartWarmup({
-  ready: () => workspaceLoaded && serviceState?.ready && !voiceWarming && !pending.size &&
+  ready: () => workspaceLoaded && serviceState?.ready && !bookBusy && !voiceWarming && !pending.size &&
     !active.size && serviceState.placement?.device !== 'cpu' && !resizing && !batchLanes && serviceState.residency?.idle_s !== 0 &&
     (!serviceState.residency || serviceState.residency.phase === 'resident'),
   changed: paintService,
@@ -739,7 +740,7 @@ function paintService() {
   $('engineSettings').hidden = !workspaceLoaded;
   const starting = s?.warmup?.phase === 'warming';
   const warming = starting || voiceWarming;
-  const disabled = !workspaceLoaded || !s?.ready || warming;
+  const disabled = bookBusy || !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
   generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
@@ -752,7 +753,8 @@ function paintService() {
   if (!$('settings').open) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
   const mode = $('mode');
   const phase = s?.residency?.phase;
-  if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
+  if (bookBusy) mode.textContent = '台词本生成中';
+  else if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
   else if (autoVoice.running) mode.textContent = '正在准备参考音频';
   else if (warming) mode.textContent = '预热中';
   else if (!s?.ready) mode.textContent = '引擎未连接';
@@ -1468,7 +1470,7 @@ production({
     shelf.translate();
     paintService();
   },
-  busy: () => pending.size || active.size || voiceWarming || resizing,
+  busy: () => bookBusy || pending.size || active.size || voiceWarming || resizing,
   pause: () => { autoVoice.reset(); voiceWarming = true; paintService(); },
   async reset() {
     await status();
@@ -1507,6 +1509,10 @@ cueEditor(script, $('completion'), $('eg'), lang, palette);
 script.addEventListener('input', update);
 document.addEventListener('keydown', (e) => {
   if (!$('options').hidden || document.querySelector('dialog[open]')) return;
+  if (document.body.classList.contains('inBook')) {
+    if (e.key === 'Escape') project.close();
+    return;
+  }
   if (!library && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault();
     $('generate').click();
@@ -1537,7 +1543,47 @@ function manage(on) {
   $('manage').textContent = on ? '完成' : '批量管理';
   selectionStatus();
 }
+const project = books({
+  draft, refDB, bank, label:clipLabel, encode:readWav, state:()=>serviceState,
+  begin(){
+    if (!serviceState?.ready || voiceWarming || pending.size || active.size || resizing || batchLanes)
+      throw Error('请等待引擎空闲');
+    bookBusy = true;
+    autoVoice.interrupt();
+    paintService();
+  },
+  async resize(batch){
+    if (!serviceState.workspace?.elastic) return serviceState.lanes;
+    try {
+      const p=await configure({batch});
+      return Math.max(1,p.placement.sessions-p.retired);
+    } catch(e){
+      notify(e.message);
+      return 1;
+    }
+  },
+  async generate(data){
+    const task=prepare({...draft(),...data});
+    task.complete=true;
+    task.speakers=data.speakers;
+    const result=await engine.run(task, new AbortController().signal);
+    if (!task.speakers) autoVoice.remember(voiceKey(task));
+    return result;
+  },
+  end(){bookBusy=false;paintService();status();},
+});
+$('booksTab').onclick=()=>{
+  halt();stopLive();
+  document.body.classList.add('inBook');
+  $('books').hidden=false;
+  for(const name of ['studio','savedTab','booksTab'])$(name).classList.toggle('active',name==='booksTab');
+  project.open();
+};
 function page(fav) {
+  project.close();
+  document.body.classList.remove('inBook');
+  $('books').hidden=true;
+  $('booksTab').classList.remove('active');
   halt();
   library = fav;
   document.body.classList.toggle('library', fav);
@@ -1919,6 +1965,7 @@ async function init() {
   loadEditor();
   filters();
   workspaceLoaded = true;
+  $('booksTab').disabled=false;
   paintService();
 }
 init();

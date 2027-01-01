@@ -1823,3 +1823,70 @@ a:hover,
 #settings form { border-top:1px solid var(--line); padding-top:14px }
 #settings textarea { width:100%; background:var(--side); color:var(--ink); border:1px solid var(--line); padding:10px }
 #settings > .row:last-child { border-top:1px solid var(--line); padding-top:14px }
+
+/* Scripts use one scroll surface per pane, independent of the free-form editor. */
+body.inBook main { display:none }
+#books { flex:1; min-height:0; display:grid; grid-template-columns:clamp(280px,29vw,405px) minmax(0,1fr) }
+#books aside, #bWork { display:flex; flex-direction:column; gap:12px; padding:18px 22px; min-height:0; min-width:0 }
+#books aside { background:var(--side); border-right:1px solid var(--line) }
+#bWork { overflow:auto; padding:22px clamp(18px,4vw,68px) }
+#books .row, #bImport .row { flex-wrap:wrap; gap:10px }
+#books select, #books input:not([type=checkbox]), #books textarea, #bImport textarea, #bImport select {
+  background:var(--paper); border:1px solid var(--line); border-radius:5px; padding:6px 9px; color:var(--ink); max-width:100%
+}
+#books label,#bImport .row label,#bOutput label { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--muted) }
+#books input[type=checkbox], #bImport input[type=checkbox], #bOutput input[type=checkbox] { width:15px; height:15px; accent-color:var(--accent); margin:0 }
+#bImport,#bAssign { width:min(590px,94vw) }
+:is(#bImport,#bAssign,#bOutput)[open],#bControls,#bCast, #bFields[open] { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+#bFields summary { cursor:pointer; color:var(--muted) }
+#bFields label { margin-top:7px }
+#bPreview,#bCast { max-height:32vh; overflow:auto }
+#bPreview div, #bTakeList { padding:5px 0; overflow-wrap:anywhere }
+#bCast { max-height:53vh }
+#bCast label { overflow-wrap:anywhere }
+#bList { min-height:0;flex:1;overflow:auto;contain:strict;overflow-anchor:none }
+#bList>div { position:relative }
+#bList button { height:56px;position:absolute;left:0;right:0;width:100%;padding:5px 9px;display:block;text-align:left;border-bottom:1px solid var(--line) }
+#bList button.active { background:var(--hover);box-shadow:inset 2px 0 var(--accent) }
+#bList span, #bList small { display:block;overflow:hidden;text-overflow:ellipsis }
+#bList span { color:var(--ink);font-size:14px }
+#bList .active span,#bList .active small,#bNew,#bSaveCast.active,#bRun,#bEdit,#bListen,#bPause,#bTakes .active { color:var(--accent) }
+#bVoice { max-width:60%!important }
+#bEmpty { margin:auto; text-align:center;line-height:2.2;color:var(--muted) }
+#bText { resize:vertical; min-height:90px; font-size:17px;line-height:1.65 }
+#bTo { width:84px }
+#bBatch { border-top:1px solid var(--line); padding-top:16px }
+#bTakes .row { border-bottom:1px solid var(--line); padding:7px 0 }
+#bPlayer { width:100%; height:36px }
+#books .primary { background:var(--solid);color:var(--inverse);padding:0 18px;border-radius:5px }
+#bStatus:empty, #bHint:empty {display:none}
+#bStatus, #bSummary, #bRange { overflow-wrap:anywhere }
+#bGap { width:100px }
+@media(max-width:780px) {
+  #books {grid-template-columns:minmax(0,1fr);grid-template-rows:35% 65%}
+  #books aside,#bWork {padding:8px 14px;gap:5px}
+  #books aside {border-bottom:1px solid var(--line);border-right:none}
+  #books aside>.row {flex-wrap:nowrap}
+  #bCount {display:none}
+}
+
+body.inBook { height:100dvh; overflow:hidden }
+#bTitle,#bActor { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+#bActor { max-width:40% }
+#bWork .head { flex-wrap:nowrap; flex-shrink:0; height:auto }
+#bWork .head button { flex-shrink:0 }
+#bProject { width:0 }
+#bWork #bEmpty { overflow-wrap:anywhere }
+#books aside > .row { flex-wrap:nowrap }
+@media(max-width:620px) {
+  #nav.switch { gap:10px }
+  #nav.switch button { font-size:13px }
+  #books { grid-template-rows: minmax(198px, 36%) minmax(0,1fr) }
+  #books #bVoice { max-width:50%!important }
+  #books #bTime { flex-basis:100% }
+  #bWork .head { gap:8px }
+  #bWork .head small { white-space:normal; font-size:11px }
+}
+
+#traceStats {white-space:pre-line}
+.wrapRow {flex-wrap:wrap}
