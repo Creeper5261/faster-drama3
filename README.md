@@ -122,6 +122,8 @@ Batching starts with at least three active decoders and full expert residency. A
 
 ## Benchmarks
 
+[Results by GPU](docs/hardware.md) · [Benchmark guide](docs/benchmark.md)
+
 **Eight streams on one RTX 4090** · HTTP streaming, one resident model, compact Tower, 1,792 positions per session and decode batches up to eight. These source-build measurements include request setup and audio delivery. Each row reports the combined rate across all clients.
 
 | Workload | Completed | Combined throughput | Median first PCM |

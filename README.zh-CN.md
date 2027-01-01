@@ -122,6 +122,8 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 ## 性能实测
 
+[按显卡查看实测](docs/hardware.md) · [测速方法与指标说明](docs/benchmark.zh-CN.md)
+
 **单张 RTX 4090 八路并发** · HTTP 流式输出，共享一份全驻留模型，紧凑 Tower，每路 1792 个位置，最大合批宽度 8。以下为源码构建实测，统计所有客户端合计吞吐，包含请求处理和音频传输。
 
 | 负载 | 完成请求 | 总吞吐 | 首包中位数 |
@@ -144,7 +146,7 @@ FD3_DECODE_BATCH=8 fd3-server -m drama-3 --positions 512 --compact-tower --sessi
 
 **1× 表示实时。** 整句从处理输入计到音频生成完毕，稳态只统计首包之后的音频和耗时。首包取第一段非空音频的到达时间。新增显存为整卡采样峰值减去启动前基线。 ¹ 预热后首包中位数。² 推理新增显存。
 
-**Q4_K 还是 Q8_0？** 用同一版引擎在 Windows 上对照，4060 Laptop 分配 6 GiB 显存时，单路稳态分别为 **2.37× 和 1.73×**。双路实时播放推荐 Q4_K。按 200 毫秒起播缓冲估算，Q8_0 的 12 次请求中有 8 次中途耗尽缓冲，Q4_K 为 0 次。4090 分配 22 GiB 时，Q4_K 和 Q8_0 的单路稳态分别为 8.13× 和 4.82×。[同条件实测](docs/benchmark.md#q4_k-and-q8_0-routed-experts)
+**Q4_K 还是 Q8_0？** 用同一版引擎在 Windows 上对照，4060 Laptop 分配 6 GiB 显存时，单路稳态分别为 **2.37× 和 1.73×**。双路实时播放推荐 Q4_K。按 200 毫秒起播缓冲估算，Q8_0 的 12 次请求中有 8 次中途耗尽缓冲，Q4_K 为 0 次。4090 分配 22 GiB 时，Q4_K 和 Q8_0 的单路稳态分别为 8.13× 和 4.82×。[同条件实测](docs/benchmark.zh-CN.md#专家量化对照)
 
 **进程工作集限制为 16 GiB 时**，RTX 4060 Laptop 在 4 GiB 显存预算下跑出 **整句 1.86×、稳态 2.09×**，首包中位数为 165 ms。开启 [SSD 缓存](#可选低内存模式)后，工作集峰值从 16.0 降至 13.5 GiB，整句 1.56×、稳态 1.80×。两种模式均用 Windows RC4 测了 6 次热请求。实机装有 48 GB 内存，Windows 仍可用进程限额外的内存缓存模型文件。
 
@@ -160,7 +162,7 @@ fd3 bench -m drama-3 --vram 4G --compact-tower --positions 512 --brief --communi
 
 打开生成的 **`fd3-bench.md`**，检查后将全文粘贴到 [GitHub Issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20)，标题可用 `[Bench] RTX 4060 Laptop · Windows · 4 GiB`。命令不会自动上传。请保留三个阶段的表格，原始 JSON、音频和模型留在本地。
 
-[双路测速与结果解读](docs/benchmark.md#run-a-local-check)
+[双路测速与结果解读](docs/benchmark.zh-CN.md#本地测速)
 
 ### 复现并发测试
 
@@ -193,7 +195,7 @@ FD3_DECODE_BATCH=8 fd3 bench -m drama-3 --positions 1792 --compact-tower --sessi
 
 [复现 4090 表格中的三种 HTTP 负载](docs/runtime.md#replay-the-eight-stream-http-benchmarks) · 长文八路、缓存角色轮换和 312 次混合请求需要参考音频和长文。上面的快速检查只使用短句。
 
-[执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
+[执行原理](docs/performance.md) · [测试方法与资源占用](docs/benchmark.zh-CN.md) · [运行配置](docs/runtime.md) · [C 流式接入](docs/streaming.md)
 
 <details>
 <summary>参考复用、长文和测试条件</summary>
@@ -303,7 +305,7 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 CPU 需支持 x86-64、AVX2、FMA 和 F16C。
 
-**使用 WSL 2 时，建议把 GGUF 放在 Linux 文件系统里。** FD3 默认通过内存映射按需读取权重。从挂载的 Windows 盘加载模型时，Linux 缓存里缺少的权重页要跨系统读取，冷启动慢一些很正常。内存紧张时，已经读过的页也可能被回收，生成过程中就得重新读取。[如何判断模型存放位置的影响](docs/benchmark.md#wsl-2-and-model-location)
+**使用 WSL 2 时，建议把 GGUF 放在 Linux 文件系统里。** FD3 默认通过内存映射按需读取权重。从挂载的 Windows 盘加载模型时，Linux 缓存里缺少的权重页要跨系统读取，冷启动慢一些很正常。内存紧张时，已经读过的页也可能被回收，生成过程中就得重新读取。[如何判断模型存放位置的影响](docs/benchmark.zh-CN.md#wsl-2-与模型位置)
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。Q4_K 建议配备 32 GB 系统内存，Q8_0 的笔记本测试使用了 48 GB 内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 

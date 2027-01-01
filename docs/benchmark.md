@@ -1,6 +1,6 @@
 # Measuring speech generation
 
-[Performance overview](performance.md) · [Published results](../README.md#benchmarks) · [Runtime settings](runtime.md)
+[简体中文](benchmark.zh-CN.md) · [Hardware results](hardware.md) · [Performance overview](performance.md) · [Published results](../README.md#benchmarks) · [Runtime settings](runtime.md)
 
 ## Run a local check
 
@@ -20,6 +20,8 @@ For the older RC4 wheel, use [the source launcher](../bench/community.py) from t
 1. Open the Markdown file and review the hardware, driver, RAM, sampled model and library fingerprints, and measurements. The command only saves files locally.
 2. [Open a benchmark issue](https://github.com/Creeper5261/faster-drama3/issues/new?title=%5BBench%5D%20). Use a title such as `[Bench] RTX 5070 · Windows · 4 GiB`. Paste the full Markdown directly into the issue body so the tables render. Include both reports in one issue if you tested two configurations.
 3. Mention the installation method, any non-default flags and relevant conditions such as battery power, other GPU loads or a WSL-mounted Windows drive. For a source build, include the commit if known. Keep local paths, credentials, recordings, weights and raw JSON private.
+
+For a documentation PR, add your results to the [shared hardware tables](hardware.md) once. Both languages link to the same rows.
 
 If a hardware reading shows `n/a`, add it manually if known. If a run fails, include the last error and the command with personal paths removed. For a budget failure, include the session count and any free/required MiB the error reports. A failed run has no throughput score.
 
@@ -87,18 +89,7 @@ The Windows RC4 ZIP also supports dragging a GGUF onto `bin\fd3-bench.cmd`. To r
 
 On an RTX 4060 Laptop, Q8_0 kept up with one listener. Two simultaneous Q8_0 requests could exhaust a 200 ms playback buffer, even at a 6 GiB GPU budget. Both formats retain all 256 routed experts per layer and select eight per token.
 
-| OS | GPU budget | Experts | Single whole | Single steady | Single first PCM¹ | Two combined | Two first PCM¹ | Two stalled² |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| Windows | 4 GiB | Q4_K | 1.99× | 2.19× | 143 ms | 2.27× | 247 ms | 0/12 |
-| Windows | 4 GiB | Q8_0 | 1.37× | 1.54× | 205 ms | 1.61× | 349 ms | 12/12 |
-| Windows | 6 GiB | Q4_K | 2.15× | 2.37× | 142 ms | 2.46× | 230 ms | 0/12 |
-| Windows | 6 GiB | Q8_0 | 1.53× | 1.73× | 209 ms | 1.83× | 325 ms | 8/12 |
-| WSL2 | 4 GiB | Q4_K | 1.78× | 1.95× | 155 ms | 2.07× | 272 ms | 0/12 |
-| WSL2 | 4 GiB | Q8_0 | 1.30× | 1.45× | 215 ms | 1.56× | 372 ms | 12/12 |
-| WSL2 | 6 GiB | Q4_K | 1.79× | 1.97× | 166 ms | 2.23× | 254 ms | 0/12 |
-| WSL2 | 6 GiB | Q8_0 | 1.45× | 1.62× | 199 ms | 1.77× | 351 ms | 8/12 |
-
-¹ Median time to the first PCM packet. ² Requests that ran out of buffered audio at least once with a 200 ms startup buffer. The table covers the Hot phase only. No single-stream request stalled in Hot. During Warm, 2 of 12 single-stream requests stalled in two configurations (Windows Q8_0 and WSL2 Q4_K, both at 4 GiB).
+[RTX 4060 Laptop results on Windows and WSL2](hardware.md#rtx-4060-laptop) cover the Hot phase only. No single-stream request stalled in Hot. During Warm, 2 of 12 single-stream requests stalled in two configurations (Windows Q8_0 and WSL2 Q4_K, both at 4 GiB).
 
 Each configuration ran once on the same laptop (Core i7-13650HX, 48 GB DDR5-4800, RTX 4060 Laptop 8 GB, driver 617.42). Both formats used the same runtime (`6eee1e8`), base checkpoint, compact Tower, 15-bit expert activations and default calibration. Each run started a fresh process with the OS file cache intact. One Cold request preceded four passes each in Warm and Hot over `bilingual-v1`.
 
@@ -108,12 +99,7 @@ With two sessions, the planner reserved an average of 8 and 38 GPU slots per lay
 
 ### RTX 4090 with a 22 GiB budget
 
-| Experts | Single whole | Single steady | Single first PCM | Two combined | Two first PCM | Two stalled |
-|---|---:|---:|---:|---:|---:|---:|
-| Q4_K | 7.39× | 8.13× | 39 ms | 10.50× | 48 ms | 0/12 |
-| Q8_0 | 4.12× | 4.82× | 96 ms | 5.36× | 160 ms | 0/12 |
-
-At the same budget, Q4_K held all 256 experts per layer on the GPU. Q8_0 had room for an average of 148 per layer with one session and 147 with two. The CPU handled the remaining routes. In the single-stream Hot phase, CPU use averaged 1.79 cores with Q4_K and 10.71 with Q8_0. The difference in speed includes that change in placement.
+In the [RTX 4090 test](hardware.md#rtx-4090), Q4_K held all 256 experts per layer on the GPU. Q8_0 had room for an average of 148 per layer with one session and 147 with two. The CPU handled the remaining routes. In the single-stream Hot phase, CPU use averaged 1.79 cores with Q4_K and 10.71 with Q8_0. The difference in speed includes that change in placement.
 
 This Linux run used an RTX 4090, two Xeon Silver 4316 CPUs and 256 GB of RAM. The CLI used the same bilingual prompts, seed, sampling defaults and compact Tower as the laptop comparison. We ran one pass of the three phases per configuration, 100 requests in total. Each model was staged in RAM and verified against its published SHA-256 before loading. Staging and model loading are excluded from the Hot numbers. Within each format, repeated requests and both session counts matched in PCM and packet lengths. Neither format stalled during Hot.
 
@@ -128,6 +114,8 @@ fd3 bench -m drama-3-q8 --vram 4G --compact-tower --positions 512 --sessions 2 -
 
 ## Windows measurements on a desktop RTX 5070
 
+[@Shinki0325](https://github.com/Creeper5261/faster-drama3/pull/1) measured these earlier releases with the classic HTTP check and SDK calls. The [hardware tables](hardware.md#rtx-5070) use the three-phase HTTP test.
+
 The initial runs used the Windows x64 CUDA 13 package for [v0.1.0-rc.1](https://github.com/Creeper5261/faster-drama3/tree/v0.1.0-rc.1) with `drama-3-backbone-8bit-experts-Q4_K_S.gguf` (SHA-256 prefix `4ffc1028e013`). The package reports build `434924f8`. SSD mode was off.
 
 | Component | Test system |
@@ -140,7 +128,7 @@ The initial runs used the Windows x64 CUDA 13 package for [v0.1.0-rc.1](https://
 
 ### RC1 local HTTP
 
-Run the two local checks above with `--observe-gpu 0` on both commands, then repeat with `--vram 6G` and fresh report names. Each row covers one warm-up followed by nine measured requests (the three default lines repeated three times, seed 17). Each input produced the same PCM hash across all repeats and configurations.
+Run the two [classic checks](#classic-check-and-rc4) above with `--observe-gpu 0` on both commands, then repeat with `--vram 6G` and fresh report names. Each row covers one warm-up followed by nine measured requests (the three default lines repeated three times, seed 17). Each input produced the same PCM hash across all repeats and configurations.
 
 | Plan | Clients / sessions | First PCM / 200 ms ready (median ms) | Whole per request | Steady | Aggregate | Stalls at 200 ms | Extra VRAM (MiB) |
 |---|---|---:|---:|---:|---:|---:|---:|
