@@ -115,7 +115,7 @@
           >
           <details hidden id="skipped"><summary>跳过的录音</summary><ul></ul></details>
           <label class="search row"><i data-icon="search"></i><input type="search" id="find-clip" /></label>
-          <div id="clipFilters" class="row"><select id="directory" aria-label="按目录筛选"><option value="">全部目录</option></select></div>
+          <div id="clipFilters" class="row"><select id="directory" aria-label="按目录筛选"><option value="">全部目录</option></select><button id="renameFolder" title="给目录起一个好记的角色名，原文件夹不变">目录备注</button><button id="presetsBtn" popovertarget="voiceMenu" title="使用或管理已保存的声音组合">声音预设</button></div>
           <div id="clip-list" class="list"></div><small id="clip-status" role="status"></small>
         </section>
         <section class="panel" id="guide">
@@ -123,6 +123,14 @@
           <div class="group" id="moods"></div><table id="eg"></table> </section
       ></aside>
 
+      <form id="presetEdit" hidden>
+        <div class="head"><h2 id="presetTitle"></h2><button type="button" id="cancelPreset">取消</button></div>
+        <small>点左侧录音追加参考，点减号移除。Ctrl + Z 撤销上次选择。</small>
+        <div id="presetRefs"></div>
+        <label><input type="checkbox" id="presetParams"> 保存采样参数</label>
+        <div id="presetFields" class="row"></div>
+        <div class="row"><button type="submit" class="primary" id="updatePreset">保存修改</button><small id="presetStatus" role="status"></small></div>
+      </form>
       <div class="stack">
         <section class="panel" id="editor">
           <div class="head"
@@ -131,10 +139,10 @@
             ><button id="addLine">清空台词</button></div
           >
           <div class="row"
-            ><button id="voiceChoice" popovertarget="voiceMenu" aria-label="选择声音">默认音色 ▾</button
+            ><button id="voiceChoice" popovertarget="chosenMenu" aria-label="查看已选参考">默认音色 ▾</button
             ><button id="clearVoice" hidden>清空参考</button
             ><button id="savePreset" hidden>存为预设</button
-            ><div class="row grow" id="source"></div><small id="length"></small
+            ><div class="grow"></div><small id="length"></small
           ></div>
           <div id="completion" hidden></div><div id="meanings" hidden></div
           ><textarea
@@ -199,7 +207,7 @@
         <div id="bEmpty">拖入文稿或字幕，或点击「导入台词本」粘贴台词。<br>TXT、MD、CSV、TSV、JSON、JSONL、SRT、VTT、ASS</div>
         <div id="bControls" hidden>
           <div class="row"><button id="bPrev">上一句</button><button id="bNext">下一句</button><span class="grow trunc" id="bPosition"></span><button id="bListen">连续试听</button></div>
-          <div class="row"><strong id="bActor"></strong><button id="bVoice" class="trunc" aria-label="本角色声音"></button><small class="grow" id="bTime"></small></div>
+          <div class="row"><strong id="bActor"></strong><button id="bVoice" popovertarget="chosenMenu" class="trunc" aria-label="本角色声音"></button><button id="bClear">清空参考</button><small class="grow" id="bTime"></small></div>
           <div id="bSuggest" hidden></div><textarea id="bText" aria-label="当前台词" rows="3"></textarea>
           <div class="row"><button id="bEdit">保存修改</button><div class="grow"></div>
             每句生成 <select id="bCopies" aria-label="每句生成条数"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select>
@@ -292,8 +300,18 @@
       </section>
       <div class="row"><small id="prefStatus" class="grow" role="status"></small><button id="savePrefs" class="primary">保存偏好</button></div>
     </dialog>
+    <dialog class="prefs" id="folderDialog">
+      <form id="aliasForm">
+        <div class="head"><h2>目录备注</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>原目录<select id="aliasFolder"></select></label>
+        <label>显示名称<input id="aliasName" maxlength="48" placeholder="例如：小雨"></label>
+        <small>仅改变显示和搜索，不移动文件。留空保存可恢复原名。</small>
+        <div class="row"><small class="grow" id="aliasStatus"></small><button class="primary">保存</button></div>
+      </form>
+    </dialog>
+    <div id="chosenMenu" popover></div>
     <div id="voiceMenu" popover>
-      <div class="row"><input id="voiceSearch" type="search" class="grow" aria-label="搜索声音" placeholder="搜索预设、录音、标签或原话" autofocus /><button id="voiceUpload">上传录音</button></div>
+      <div class="row"><input id="voiceSearch" type="search" class="grow" aria-label="搜索预设" placeholder="搜索声音预设" autofocus /></div>
       <div id="voiceList"></div>
     </div>
     <dialog class="prefs" id="nameDialog">
@@ -324,19 +342,18 @@
       <button id="singleAsr" type="button" hidden>转写这条录音</button>
       <textarea id="words" rows="2" dir="auto"></textarea>
       <div class="line">
-        <label for="role" data-label="role">说话人</label
-        ><select id="role"></select>
+        <label for="mood">录音语气</label>
         <input id="mood" maxlength="80" />
       </div>
       <div class="line">
-        <label for="clip-tags">给这条录音打标签，多个标签用空格分隔</label><input id="clip-tags" maxlength="160" />
+        <label for="clip-tags">筛选标签</label><input id="clip-tags" maxlength="160" />
         <input id="clip-note" maxlength="512" />
         <button type="button" id="update-clip" data-label="updateClip">保存修改</button>
       </div>
       <div class="line">
-        <button type="button" id="use-clip" data-label="useClip">设为主参考</button>
+        <button type="button" id="use-clip">使用这条录音</button>
         <button type="button" id="append-clip" data-label="appendClip">追加参考</button>
-        <button type="button" id="insert-cue"></button>
+
       </div> </dialog
     ><dialog id="upload">
       <div class="head"><h2>上传参考音频</h2><button id="cancelUpload">关闭</button></div>

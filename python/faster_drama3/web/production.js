@@ -366,23 +366,11 @@ export function production({ selector, preferences, save, pause, state, reset, b
   };
 }
 
-export function voicePicker({ bank, refDB, draft, use, shelf, request, notify, edited, button, ib }) {
+export function voicePicker({ bank, refDB, draft, edit, clipLabel, choose, request, notify, edited, button }) {
   const menu = $('voiceMenu'),
     list = $('voiceList'),
     search = $('voiceSearch');
-  let catalog = [],
-    limit = 30;
-  function choose(record) {
-    menu.hidePopover();
-    const d = draft();
-    d.refs = [...record.refs];
-    d.preset = record.id;
-    if (record.sampling) {
-      d.sampling = { ...record.sampling };
-      showSampling(d.sampling);
-    }
-    edited();
-  }
+  let limit = 30;
   function more() {
     const y = list.scrollTop;
     limit += 30;
@@ -406,21 +394,17 @@ export function voicePicker({ bank, refDB, draft, use, shelf, request, notify, e
       rows.push(r);
       return r;
     }
-    if (!q)
-      row('默认音色', () => {
-        menu.hidePopover();
-        $('clearVoice').click();
-      });
     let n = 0;
     for (const item of bank.values()) {
       if (!item.name.toLowerCase().includes(q)) continue;
       if (!n++) group('声音预设');
       const r = row(
         item.name,
-        () => choose(item),
-        item.refs.map((id) => refDB.get(id)?.dataset.name).join(' + '),
+        () => {menu.hidePopover();choose(item)},
+        item.refs.map((id) => refDB.has(id) ? clipLabel(refDB.get(id).dataset) : '参考已移除').join(' + '),
       );
       r.append(
+        button('编辑', '', () => {menu.hidePopover();edit(item)}),
         button('删除', 'muted', async () => {
           if (!confirm('删除预设「' + item.name + '」？原录音会保留。')) return;
           try {
@@ -438,69 +422,25 @@ export function voicePicker({ bank, refDB, draft, use, shelf, request, notify, e
         break;
       }
     }
-    n = 0;
-    for (const opt of catalog) {
-      if (q && !shelf.info(opt).key.includes(q)) continue;
-      if (!n++) group('参考录音');
-      const d = opt.dataset;
-      const r = row(
-        shelf.info(opt).label,
-        () => {
-          menu.hidePopover();
-          use(opt);
-        },
-        d.transcript,
-      );
-      r.prepend(
-        ib('play', '试听并编辑', () => {
-          menu.hidePopover();
-          shelf.listen(opt);
-        }),
-      );
-      r.append(
-        ib(
-          'star',
-          d.starred ? '取消收藏' : '收藏声音',
-          async (e) => {
-            await shelf.favorite(opt, e.currentTarget);
-            draw();
-          },
-          'ghost keep' + (d.starred ? ' on' : ''),
-        ),
-      );
-      if (n === limit) {
-        rows.push(button('更多录音', '', more));
-        break;
-      }
-    }
-    if (!rows.length) rows.push('没有匹配的声音');
+    if (!rows.length) rows.push(q ? '找不到这个预设' : '先在配音页选好录音，再点「存为预设」。');
     list.replaceChildren(...rows);
     list.scrollTop = 0;
   }
   menu.addEventListener('beforetoggle', (e) => {
     if (e.newState === 'closed') {
-      catalog = [];
       list.replaceChildren();
       return;
     }
-    const r = $('voiceChoice').getBoundingClientRect();
+    const r = $('presetsBtn').getBoundingClientRect();
     menu.style.left = Math.max(8, Math.min(r.left, innerWidth - 388)) + 'px';
     menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - 320)) + 'px';
     search.value = '';
     limit = 30;
-    const favorites = [],
-      rest = [];
-    for (const opt of refDB.values()) (opt.dataset.starred ? favorites : rest).push(opt);
-    catalog = favorites.concat(rest);
     draw();
   });
   search.oninput = () => {
     limit = 30;
     draw();
-  };
-  $('voiceUpload').onclick = () => {
-    menu.hidePopover();
-    $('files').click();
   };
   $('savePreset').onclick = () => {
     $('presetError').textContent = '';

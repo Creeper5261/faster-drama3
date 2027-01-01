@@ -107,13 +107,20 @@ def _presets(db, action, item):
         # Never silently use a partial voice after one of its recordings disappears.
         db.execute("DELETE FROM voice_presets WHERE instr(refs, ?) > 0", (json.dumps(item),))
         return
-    name, refs, sampling = item
+    name, refs, sampling, target = item
     for key in refs:
         if not db.execute("SELECT 1 FROM recordings WHERE id=? AND transcript<>''", (key,)).fetchone():
             raise Problem("Recording unavailable", status=404, code="reference_missing")
-    uid = uuid4().hex
-    db.execute("INSERT INTO voice_presets VALUES (?,?,?,?)",
-               (uid, name, json.dumps(refs), json.dumps(sampling)))
+    if target:
+        uid = target
+        updated = db.execute("UPDATE voice_presets SET refs=?, sampling=? WHERE id=? AND name=?",
+                             (json.dumps(refs), json.dumps(sampling), uid, name))
+        if not updated.rowcount:
+            raise Problem("Preset unavailable", status=404, code="reference_missing")
+    else:
+        uid = uuid4().hex
+        db.execute("INSERT INTO voice_presets VALUES (?,?,?,?)",
+                   (uid, name, json.dumps(refs), json.dumps(sampling)))
     return dict(id=uid, name=name, refs=refs, sampling=sampling)
 
 
@@ -226,7 +233,14 @@ def _query(db, action, item):
 def references(directory, body):
     action = body.get("action")
     item = None
-    if action == "preferences" and set(body) in ({"action"}, {"action", "values"}):
+    if action == "folder_aliases" and set(body) in ({"action"}, {"action", "folder", "alias"}):
+        if "folder" in body:
+            folder, alias = body["folder"], body["alias"]
+            if (not isinstance(folder, str) or not 0 < len(folder) <= 64 or not folder.isprintable()
+                    or not isinstance(alias, str) or len(alias) > 48 or not alias.isprintable()):
+                raise Problem("请检查目录名和备注")
+            item = folder, alias.strip()
+    elif action == "preferences" and set(body) in ({"action"}, {"action", "values"}):
         item = body.get("values", {})
         if "values" in body:
             if (not isinstance(item, dict) or set(item) != {
@@ -253,7 +267,9 @@ def references(directory, body):
         item = body["id"]
         if not isinstance(item, str) or not re.fullmatch("[0-9a-f]{32}", item):
             raise Problem("Invalid preset ID")
-    elif action == "save_preset" and set(body) == {"action", "name", "refs", "sampling"}:
+    elif action == "save_preset" and set(body) - {"id"} == {"action", "name", "refs", "sampling"}:
+        if "id" in body and (not isinstance(body["id"], str) or not re.fullmatch("[0-9a-f]{32}", body["id"])):
+            raise Problem("Invalid preset ID")
         name = _text(body["name"], "name").strip()
         refs, params = body["refs"], body["sampling"]
         if not name or len(name) > 64 or not name.isprintable():
@@ -266,7 +282,7 @@ def references(directory, body):
             if not isinstance(params, dict) or set(params) != {"top_p", "top_k", "temperature"}:
                 raise Problem("Invalid sampling settings")
             params = sampling_settings(params)
-        item = name, refs, params
+        item = name, refs, params, body.get("id")
     elif action == "combine" and set(body) == {"action", "id", "clips"}:
         owner, clips = body["id"], body["clips"]
         if (not isinstance(clips, list) or len(clips) > 15
@@ -312,6 +328,14 @@ def _run(directory, action, item=None):
             return {"items": []}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "references.sqlite3", timeout=2)) as db, db:
+            if action == "folder_aliases":
+                db.execute("CREATE TABLE IF NOT EXISTS folder_aliases(folder TEXT PRIMARY KEY, alias TEXT NOT NULL)")
+                if item:
+                    if item[1]:
+                        db.execute("INSERT OR REPLACE INTO folder_aliases VALUES(?, ?)", item)
+                    else:
+                        db.execute("DELETE FROM folder_aliases WHERE folder=?", (item[0],))
+                return {"aliases": dict(db.execute("SELECT folder, alias FROM folder_aliases"))}
             if action == "preferences":
                 db.execute("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, data TEXT)")
                 if item:

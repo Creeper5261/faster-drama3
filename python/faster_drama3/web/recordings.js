@@ -61,9 +61,14 @@ export function matchNotes(notes, entries, mode = 'path') {
 export function directoryOf({ name = '' }) {
   return name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '未归类';
 }
+const aliases = new Map();
+export function folderName(data) {
+  const path = directoryOf(data);
+  return data.name.includes('/') ? aliases.get(path) || path : path;
+}
 export function clipLabel(data) {
-  const words = data.transcript?.trim() || data.filename || data.name.split('/').pop();
-  return directoryOf(data) + ' · ' + words;
+  const words = data.transcript?.replace(/^\s*<\|speaker:\d+\|>\s*/, '').trim() || data.filename || data.name.split('/').pop();
+  return folderName(data) + ' · ' + words;
 }
 
 export function parseCue(text) {
@@ -93,7 +98,7 @@ export function recordings($, t, hooks) {
     search = $('find-clip');
   const options = () => [...$('favorites').children];
   let active, stopped, pending, original;
-  for (let i = 0; i < 16; i++) role.add(new Option(String(i), String(i)));
+  if (role) for (let i = 0; i < 16; i++) role.add(new Option(String(i), String(i)));
 
   let notes = new Map(),
     timer;
@@ -159,19 +164,19 @@ export function recordings($, t, hooks) {
       previous = cache.get(opt);
     if (
       previous &&
-      previous.raw === data.transcript &&
+      previous.raw === data.transcript && previous.folder === folderName(data) &&
       previous.tags === data.tags &&
       previous.note === data.note
     )
       return previous;
     const { words, mood } = parseCue(data.transcript);
     const label = hooks.use ? clipLabel(data) : [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
-    const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
+    const key = [folderName(data), data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
     const result = {
       words,
       label,
       key,
-      raw: data.transcript,
+      folder: folderName(data), raw: data.transcript,
       tags: data.tags,
       note: data.note,
       parts: data.tags.split(/[,，;；、\s]+/).filter(Boolean),
@@ -235,8 +240,8 @@ export function recordings($, t, hooks) {
         play.ariaLabel = '试听并编辑 ' + opt.dataset.name;
         const edit = document.createElement('button');
         edit.className = 'clip-edit';
-        edit.textContent = '标签';
-        edit.title = '编辑这条参考的标签、原话和备注';
+        edit.textContent = '编辑';
+        edit.title = '校对原话、填写语气，或添加筛选标签和备注';
         edit.onclick = () => listen(opt, true);
         entry.append(play, use, edit, star, add);
       } else entry.append(play, star, add);
@@ -283,6 +288,38 @@ export function recordings($, t, hooks) {
   const directory = $('directory');
   if (directory) directory.onchange = filter;
   let lastFolders = '';
+  function setAliases(values) {
+    aliases.clear();
+    for(const [path,alias] of Object.entries(values)) aliases.set(path,alias);
+    lastFolders = '';
+  }
+  if(directory) {
+    const folders = $('aliasFolder'), name = $('aliasName');
+    folders.onchange = () => {name.value = aliases.get(folders.value) || ''};
+    $('renameFolder').onclick = () => {
+      const paths = [...directory.options].map(o=>o.value).filter(n=>n && n!=='未归类');
+      folders.replaceChildren(...paths.map(path=>new Option(path,path)));
+      if(paths.includes(directory.value)) folders.value = directory.value;
+      folders.onchange();
+      $('aliasStatus').textContent = '';
+      $('folderDialog').showModal();
+      name.focus();
+    };
+    $('aliasForm').onsubmit = async e => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      if(form.inert || !folders.value) return;
+      form.inert = true;
+      try {
+        const data = await library({action:'folder_aliases',folder:folders.value,alias:name.value.trim()},t);
+        setAliases(data.aliases);
+        render();
+        hooks.renamed();
+        $('folderDialog').close();
+      } catch(err) { $('aliasStatus').textContent = err.message; }
+      finally {form.inert = false}
+    };
+  }
   function render() {
     const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const all = options();
@@ -291,8 +328,9 @@ export function recordings($, t, hooks) {
       const key = JSON.stringify(names);
       if (key !== lastFolders) {
         const old = directory.value;
-        directory.replaceChildren(new Option('全部目录',''), ...names.map(n => new Option(n,n)));
+        directory.replaceChildren(new Option('全部目录',''), ...names.map(n => new Option(aliases.get(n) || n,n)));
         directory.value = names.includes(old) ? old : '';
+        $('renameFolder').disabled = !names.some(n=>n!=='未归类');
         lastFolders = key;
       }
     }
@@ -344,14 +382,17 @@ export function recordings($, t, hooks) {
       .replace(/^\[|\]$/g, '')
       .trim();
   function tag() {
-    return cue(role.value, direction());
+    if (role) return cue(role.value, direction());
+    const prefix = original?.match(/^\s*<\|speaker:\d+\|>\s*/)?.[0] || '';
+    return prefix + (direction() ? '[' + direction() + '] ' : '');
   }
   function update() {
+    if (!role) return;
     $('insert-cue').textContent =
       t('Insert speaker ', '插入说话人 ') + role.value + (direction() ? ' · ' + direction() : '');
     $('insert-cue').title = tag();
   }
-  role.onchange = mood.oninput = update;
+  if (role) role.onchange = mood.oninput = update;
   async function listen(opt, editing = false) {
     reset();
     active = opt;
@@ -388,7 +429,7 @@ export function recordings($, t, hooks) {
       if (manual) manual.onclick = prioritize;
       if (!original && hooks.asr() && hooks.preferences?.().asr !== false) prioritize();
       const parsed = parseCue(original);
-      role.value = parsed.role;
+      if (role) role.value = parsed.role;
       mood.value = parsed.mood;
       words.value = parsed.words;
       update();
@@ -402,7 +443,7 @@ export function recordings($, t, hooks) {
         player,
         new Blob([Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0))], { type: 'audio/wav' }),
       );
-      if (editing) return tags.focus();
+      if (editing) return words.focus();
       await player.play().catch(() => {});
     } catch (err) {
       if (!signal.aborted) message.textContent = err.message;
@@ -417,7 +458,7 @@ export function recordings($, t, hooks) {
     const opt = active,
       id = opt.value.slice(1);
     const parsed = parseCue(original);
-    const changed = tag() !== cue(parsed.role, parsed.mood) || words.value !== parsed.words;
+    const changed = (role ? tag() !== cue(parsed.role, parsed.mood) : direction() !== parsed.mood) || words.value !== parsed.words;
     message.textContent = '';
     try {
       list.inert = panel.inert = true;
@@ -464,7 +505,7 @@ export function recordings($, t, hooks) {
     ['append-clip', 'append'],
     ['insert-cue', 'insert'],
   ]) {
-    $(id).onclick = () => apply(action);
+    if ($(id)) $(id).onclick = () => apply(action);
   }
 
   for (const input of [mood, search, tags, note])
@@ -558,6 +599,7 @@ export function recordings($, t, hooks) {
     listen,
     info,
     favorite,
+    setAliases,
     filterTag(value) {
       tagFilter = value;
       filter();
@@ -566,10 +608,10 @@ export function recordings($, t, hooks) {
     translate() {
       search.placeholder = t('File, transcript, tags or notes', '搜索文件名、原话、标签、备注');
       stars.textContent = t('Favorites', hooks.use ? '收藏的声音' : '只看收藏');
-      tags.ariaLabel = tags.placeholder = t('Tags, e.g. lively', '标签，如 活泼 快语速');
+      tags.ariaLabel = tags.placeholder = t('Tags, e.g. lively', '如 笑声 室内');
       note.ariaLabel = note.placeholder = t('Private note', '备注（仅自己看）');
       mood.placeholder = t('Model cue, e.g. calm', '模型语气，如 俏皮');
-      $('cue-tip').textContent = t(
+      $('cue-tip').textContent = !role ? '原话和语气用于配音。筛选标签和备注只用来找录音。' : t(
         'Use the same number for the same speaker. Using a clip also saves edits.',
         '同一角色用同一编号。标签和备注仅用于查找，不参与生成。',
       );

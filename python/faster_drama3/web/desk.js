@@ -3,8 +3,8 @@ import { configure, production, showSampling, voicePicker } from './production.j
 import { cuePalette } from './cue-tags.js';
 import { uploader } from './upload.js';
 let inspected;
-import { recordings, clipLabel } from './recordings.js';
-import { cueEdit, directionEdit, cueEditor, library as referenceAPI } from './studio.js';
+import { recordings, clipLabel, folderName } from './recordings.js';
+import { applyCue, cueEdit, directionEdit, cueEditor, library as referenceAPI } from './studio.js';
 import { save, pcmLayout, wavHeader } from './wav.js';
 import { Player } from './player.js';
 import { SpeechEngine, waveform } from './speech-engine.js';
@@ -57,8 +57,15 @@ function notify(v) {
 let toastTimer;
 const pad = (n) => String(n).padStart(3, '0');
 const plain = (s) => s.replace(/\[[^\]]*\]|<[^>]*>/g, '').trim();
+let aliasRevision = 0;
+function actorName(t) {
+  if (t.scriptLine || !t.refs.length) return t.actor;
+  const names = t.refs.map((id,i) => t.refNames?.[i] || refDB.get(id)?.dataset.name);
+  if (names.some(name => !name)) return t.actor;
+  return [...new Set(names.map(name => name.includes('/') ? folderName({name}) : name))].join(' + ');
+}
 function key(t) {
-  return [t.actor, t.text, t.seed, ...t.refs.map(refName)].join(' ').toLowerCase();
+  return [actorName(t), t.text, t.seed, ...(t.transcripts || []), ...(t.refNames || t.refs.map(refName))].join(' ').toLowerCase();
 }
 function snapshot(t) {
   return {
@@ -159,7 +166,7 @@ function listView(id, height, make) {
   const blocks = new Set(),
     pool = new Map();
   function getRow(entry) {
-    const mode = String(library) + scope + managing + (entry.job || '');
+    const mode = aliasRevision + ':' + library + scope + managing + (entry.job || '');
     let row = pool.get(entry);
     if (!row || row.mode !== mode) {
       row = make(entry);
@@ -261,7 +268,7 @@ function listView(id, height, make) {
   }
   function open(group, immediate) {
     const content = group.body;
-    if (group.open) chunks(content, group.items, 44, immediate);
+    if (group.open) chunks(content, group.items, height, immediate);
     else {
       for (const b of content.children) {
         watch.unobserve(b);
@@ -315,7 +322,7 @@ function listView(id, height, make) {
         for (const g of data) headers.set(g.items[0].line, g);
         for (let i = 0, end; i < data.length; i = end) {
           end = i + 1;
-          let px = 36 + (data[i].open ? 44 * data[i].items.length : 0);
+          let px = 36 + (data[i].open ? height * data[i].items.length : 0);
           while (end < data.length && px < 396 && !data[end].open) {
             end++;
             px += 36;
@@ -499,7 +506,10 @@ function addRef(item) {
 }
 function inBook() {return !$('books').hidden}
 function sync(entry, refs) {
-  const on = (Array.isArray(refs) ? refs : inBook() ? project.refs : draft().refs).includes(entry.opt.value.slice(1));
+  const ids = Array.isArray(refs) && !editingPreset ? refs : selectedRefs();
+  const on = ids.includes(entry.opt.value.slice(1));
+  const label = entry.querySelector('.clip-use');
+  if (label) label.title = (editingPreset || ids.length >= 2 ? on ? '已选中，点右侧减号移除 ' : '追加参考 ' : '使用 ') + entry.opt.dataset.name;
   entry.classList.toggle('chosen', on);
   const b = entry.lastChild;
   b.setAttribute('aria-pressed', on);
@@ -518,69 +528,96 @@ function edited() {
         ? clipLabel(refDB.get(id)?.dataset || { name: refName(id) })
         : '默认音色');
   $('voiceChoice').textContent = name + ' ▾';
-  $('voiceChoice').title = $('voiceChoice').ariaLabel = '选择声音 · ' + name;
+  $('voiceChoice').title = $('voiceChoice').ariaLabel = id ? '查看、试听或移除已选参考' : '从左侧选录音，或选择声音预设';
   $('clearVoice').hidden = !id;
   $('savePreset').hidden = !id || draft().refs.some((k) => !refDB.get(k)?.dataset.transcript);
   $('saveMix').hidden = !others.length && !Number(refDB.get(id)?.dataset.extra);
   $('saveMix').textContent = others.length ? '保存组合' : '解除组合';
-  const d = draft();
-  $('source').replaceChildren();
-  if (d.refs.length === 1 && refDB.has(id)) {
-    const opt = refDB.get(id);
-    $('source').append(
-      ib('play', '试听并编辑 ' + refName(id), () => shelf.listen(opt)),
-      ib(
-        'star',
-        opt.dataset.starred ? '取消收藏' : '收藏声音',
-        (e) => shelf.favorite(opt, e.currentTarget),
-        'ghost keep' + (opt.dataset.starred ? ' on' : ''),
-      ),
-    );
-  }
-  for (const id of others.length ? d.refs : []) {
-    const label = clipLabel(refDB.get(id)?.dataset || { name: refName(id) });
-    const b = button(label + ' ×', '', () => toggleRef(id));
-    b.title = '移除 ' + refName(id);
-    $('source').append(b);
-  }
-
   document.querySelectorAll('.clip-row').forEach(sync);
   $('version').textContent = '';
   selectVoiceWarmup();
 }
-function toggleRef(id) {
-  if(inBook()) {
-    const refs = project.refs;
-    return project.setRefs(refs.includes(id) ? refs.filter(x=>x!==id) : [...refs,id]);
+let editingPreset = null;
+const undoRefs = [];
+function selectionKey() {
+  return editingPreset || (inBook() ? project.selectionKey : line());
+}
+function selectedRefs() {
+  if (editingPreset) return editingPreset.refs;
+  return inBook() ? project.refs : draft().refs;
+}
+function changeRefs(ids, preset, remember = true) {
+  if (ids.length > 16) return notify('最多选取 16 条参考，已保留当前选择');
+  if (remember && (!inBook() || editingPreset || project.selectionKey)) {
+    const prev = inBook() ? project.selection : draft();
+    undoRefs.push({key:selectionKey(), refs:[...selectedRefs()], preset:prev?.preset, sampling:prev?.sampling});
+    if (undoRefs.length > 60) undoRefs.shift();
   }
+  if (editingPreset) {
+    editingPreset.refs = ids;
+    renderPreset();
+    return;
+  }
+  if (inBook()) return project.setRefs(ids, preset);
   const d = draft();
-  if (d.refs.includes(id)) d.refs = d.refs.filter((k) => k !== id);
-  else if (d.refs.length < 16) d.refs.push(id);
-  else return notify('最多选取 16 条参考');
+  d.refs = ids;
+  d.preset = preset?.id;
+  if (preset?.sampling) {
+    d.sampling = {...preset.sampling};
+    showSampling(d.sampling);
+  }
   edited();
 }
-$('clearVoice').onclick = () => {
-  draft().refs = [];
-  edited();
-};
+function appendRefs(ids) {
+  const refs = selectedRefs();
+  const merged = [...new Set([...refs,...ids])];
+  if (merged.length !== refs.length) return changeRefs(merged);
+}
+function toggleRef(id) {
+  const refs = selectedRefs();
+  return refs.includes(id) ? changeRefs(refs.filter(k=>k!==id)) : appendRefs([id]);
+}
+$('clearVoice').onclick = $('bClear').onclick = () => changeRefs([]);
 $('fileBtn').onclick = () => $('files').click();
 let choosing = 0;
 async function use(opt) {
-  const id = opt.value.slice(1),
-    ticket = ++choosing,
-    d = draft();
+  const id = opt.value.slice(1), refs = selectedRefs();
   if (!opt.dataset.transcript) return shelf.listen(opt);
+  if (editingPreset || refs.length >= 2) return appendRefs([id]);
+  const ticket = ++choosing;
   try {
-    const clips = Number(opt.dataset.extra) ? (await referenceAPI({ action: 'read', id }, lang)).clips : [];
-    if (ticket !== choosing || d !== draft()) return;
-    if(inBook()) return project.setRefs([id,...(clips||[])]);
-    delete d.preset;
-    d.refs = [id, ...(clips || [])];
-    edited();
-  } catch (e) {
-    notify(e.message);
+    const clips = Number(opt.dataset.extra) ? (await referenceAPI({action:'read',id}, lang)).clips : [];
+    if (ticket === choosing && refs === selectedRefs()) return changeRefs([id,...(clips || [])]);
+  } catch(e) {notify(e.message)}
+}
+
+const chosen = $('chosenMenu');
+function showChosen() {
+  const ids = selectedRefs();
+  chosen.replaceChildren();
+  if (!ids.length) chosen.textContent = '使用默认音色。点左侧录音可选择参考，点 ＋ 可组合多条。';
+  for (const [i,id] of ids.entries()) {
+    const opt = refDB.get(id);
+    const row = el('div','row');
+    const details = el('div','grow');
+    details.append(el('div','', (i+1)+' · '+(opt ? clipLabel(opt.dataset) : '参考已移除')),
+      el('small','',opt?.dataset.filename || opt?.dataset.name.split('/').pop() || ''));
+    if (opt) row.append(ib('play','试听这条参考',()=>{chosen.hidePopover();shelf.listen(opt)}));
+    row.append(details,button('移除','',async()=>{
+      await toggleRef(id);
+      if (!selectedRefs().length) chosen.hidePopover();
+      else showChosen();
+    }));
+    chosen.append(row);
   }
 }
+chosen.addEventListener('beforetoggle',e=>{
+  if(e.newState !== 'open') return;
+  const box = $(inBook()?'bVoice':'voiceChoice').getBoundingClientRect();
+  chosen.style.left = Math.max(8, Math.min(box.left,innerWidth-448))+'px';
+  chosen.style.top = Math.max(8, Math.min(box.bottom+5,innerHeight-340))+'px';
+  showChosen();
+});
 const shelf = recordings($, lang, {
   files: $('files'),
   read: readWav,
@@ -596,7 +633,10 @@ const shelf = recordings($, lang, {
     stopLive();
   },
   metadata: () => refPalette.paint(),
-  inspect: () => refPalette.refreshPicker(),
+  inspect: () => {
+    refPalette.refreshPicker();
+    $('use-clip').hidden = selectedRefs().length >= 2;
+  },
   use,
   starChanged: (opt) => {
     if (draft().refs[0] === opt.value.slice(1)) edited();
@@ -607,54 +647,118 @@ const shelf = recordings($, lang, {
     engine.refs.delete(value.slice(1));
     edited();
   },
-  async choose(value, action, tag) {
-    const id = value.slice(1);
-    if(inBook()) {
-      if(action==='use') await use(refDB.get(id));
-      else if(!project.refs.includes(id)) await project.setRefs([...project.refs,id]);
-      $('inspect').close();
-      if(action==='insert') insert(tag);
-      return;
-    }
-    if (action === 'use') {
-      const clips = Number(refDB.get(id)?.dataset.extra)
-        ? (await referenceAPI({ action: 'read', id }, lang)).clips
-        : [];
-      draft().refs = [id, ...(clips || [])];
-    } else if (!draft().refs.includes(id)) {
-      if (draft().refs.length >= 16) throw Error('最多选取 16 条参考');
-      draft().refs.push(id);
-    }
+  renamed() {
     edited();
-    $('inspect').close();
-    if (action === 'insert') {
-      script.setRangeText(tag, script.selectionStart, script.selectionEnd, 'end');
-      script.focus();
-      update();
+    project.refreshVoice();
+    if (inBook()) project.refreshTakes();
+    aliasRevision++;
+    const selected = $('cast').value;
+    actors.clear();
+    $('cast').length = 1;
+    for (const t of all) {
+      addActor(actorName(t));
+      Object.defineProperty(t,'key',{value:key(t), configurable:true});
     }
+    if (actors.has(selected)) $('cast').value = selected;
+    showTakes();
+  },
+  async choose(value, action) {
+    const id = value.slice(1);
+    if(action==='use') await use(refDB.get(id));
+    else await appendRefs([id]);
+    $('inspect').close();
   },
 });
+const presetForm = $('presetEdit');
+const samplingKeys = ['temperature','top_p','top_k'];
+function renderPreset() {
+  const ids = editingPreset.refs;
+  $('presetRefs').replaceChildren(...ids.map(id=>{
+    const opt = refDB.get(id), row = el('div','row');
+    const remove = button('移除','',()=>toggleRef(id));
+    remove.type = 'button';
+    if (opt) {
+      const listen = ib('play','试听参考',()=>shelf.listen(opt));
+      listen.type = 'button';
+      row.append(listen);
+    }
+    row.append(el('span','grow',opt ? clipLabel(opt.dataset) : '参考已移除'),remove);
+    return row;
+  }));
+  const invalid = !ids.length || ids.some(id=>!refDB.get(id)?.dataset.transcript);
+  $('updatePreset').disabled = invalid;
+  $('presetStatus').textContent = invalid ? '请选择已填写原话的参考' : '保存后更新同名预设';
+  document.querySelectorAll('.clip-row').forEach(sync);
+}
+function editPreset(item) {
+  editingPreset = {...item,refs:[...item.refs]};
+  document.body.classList.add('editPreset');
+  $('nav').inert = $('presetsBtn').disabled = true;
+  presetForm.hidden = false;
+  $('presetTitle').textContent = '编辑预设 · '+item.name;
+  $('presetParams').checked = !!item.sampling;
+  $('presetFields').replaceChildren(...samplingKeys.map(key=>{
+    const label = $(key).parentElement.cloneNode(true);
+    const input = label.querySelector('input');
+    input.id = 'edit_'+key;
+    input.value = item.sampling?.[key] ?? draft().sampling?.[key] ?? $(key).value;
+    return label;
+  }));
+  $('presetParams').onchange = () => {
+    $('presetFields').hidden = !$('presetParams').checked;
+    for (const key of samplingKeys) $('edit_'+key).disabled = $('presetFields').hidden;
+  };
+  $('presetParams').onchange();
+  renderPreset();
+}
+function finishPreset() {
+  for (let i=undoRefs.length-1;i>=0;i--) if (undoRefs[i].key===editingPreset) undoRefs.splice(i,1);
+  editingPreset = null;
+  document.body.classList.remove('editPreset');
+  $('nav').inert = $('presetsBtn').disabled = false;
+  presetForm.hidden = true;
+  $('presetRefs').replaceChildren();
+  document.querySelectorAll('.clip-row').forEach(sync);
+}
+$('cancelPreset').onclick = finishPreset;
+presetForm.onsubmit = async e=>{
+  e.preventDefault();
+  if (presetForm.inert || !editingPreset) return;
+  const {id,name,refs} = editingPreset;
+  const sampling = $('presetParams').checked ? Object.fromEntries(samplingKeys.map(k=>[k,+$('edit_'+k).value])) : null;
+  presetForm.inert = $('side').inert = true;
+  try {
+    const item = await referenceAPI({action:'save_preset',id,name,refs,sampling},lang);
+    bank.set(id,item);
+    finishPreset();
+    if (!inBook() && draft().preset === id) changeRefs([...refs],item,false);
+    notify('已更新预设「'+name+'」');
+  } catch(err) { $('presetStatus').textContent = err.message; }
+  finally { presetForm.inert = $('side').inert = false; }
+};
 voicePicker({
+  edit:editPreset, clipLabel,
   bank,
   refDB,
   draft,
-  use,
-  shelf,
+  choose(item) {
+    if(selectedRefs().length>=2) return appendRefs(item.refs);
+    return changeRefs([...item.refs],item);
+  },
   request: (body) => referenceAPI(body, lang),
   notify,
   edited,
   button,
-  ib,
 });
 uploader(
   $,
   readWav,
   (item) => {
     addRef(item);
-    draft().refs = [item.id];
+    if (editingPreset || selectedRefs().length >= 2) appendRefs([item.id]);
+    else changeRefs([item.id]);
     $('find-clip').value = '';
     shelf.render();
-    edited();
   },
   () => {
     halt();
@@ -826,7 +930,7 @@ function prepare(input = draft()) {
     return opt.dataset.transcript;
   });
   item.actor = item.refs.length
-    ? [...new Set(item.refs.map((id) => refName(id).split('/')[0]))].join(' + ')
+    ? [...new Set(item.refs.map((id) => { const data = refDB.get(id)?.dataset; return data?.name.includes('/') ? folderName(data) : refName(id); }))].join(' + ')
     : '默认音色';
   return item;
 }
@@ -849,12 +953,38 @@ function bindFilter(field, refresh) {
   };
 }
 function saveAudio(t) {
-  const fields = {line:pad(t.line), take:t.round + '-' + t.n, seed:t.seed, speaker:t.actor, text:t.text};
+  const fields = {line:pad(t.line), take:t.round + '-' + t.n, seed:t.seed, speaker:actorName(t), text:t.text};
   const name = preferences.naming.replace(/\{(\w+)\}/g, (raw, k) => Object.hasOwn(fields, k) ? fields[k] : raw);
   save(t.audio, name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,160) + '.wav');
 }
 function variant(t) {
   return String.fromCharCode(64 + t.n);
+}
+function referenceLabels(t) {
+  return t.refs.map((id,i) => {
+    const data = refDB.get(id)?.dataset;
+    const name = t.refNames?.[i] || data?.name;
+    const words = t.transcripts?.[i] || data?.transcript;
+    return name ? clipLabel({name, transcript:words}) : words || '参考已移除';
+  });
+}
+function parameters(t) {
+  const s = t.sampling;
+  return [t.model, s ? '温度 '+s.temperature+' · Top P '+s.top_p+' · Top K '+s.top_k : '默认采样'].filter(Boolean).join(' · ');
+}
+function takeDetails(t) {
+  const dialog = el('dialog','takeDetails');
+  const head = el('div','head');
+  head.append(el('h2','','生成详情'),button('关闭','',()=>dialog.close()));
+  dialog.append(head,el('p','',[t.time && stamp(t), '种子 '+t.seed, parameters(t)].filter(Boolean).join(' · ')),
+    el('div','',t.text), el('h3','',t.refs.length ? (t.transcripts ? '生成时的参考' : '当前参考信息') : '默认音色'));
+  referenceLabels(t).forEach((label,i)=>{
+    const name = t.refNames?.[i] || refDB.get(t.refs[i])?.dataset.name;
+    dialog.append(el('div','',(i+1)+' · '+label),el('small','',name?.split('/').pop() || '原文件已移除'));
+  });
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
 }
 function takeRow(t) {
   const row = el('div', playing === t ? 'playing' : '');
@@ -862,30 +992,19 @@ function takeRow(t) {
   row.classList.add('take');
 
   const top = el('div', 'trunc take-label');
-  top.append(el('b', '', t.actor), el('small', 'variant', stamp(t)));
+  top.append(el('b','',actorName(t)), el('small','variant',stamp(t)), el('small','seed','种子 '+t.seed));
   if (t.scriptLine) top.prepend(el('small', 'takeID', pad(t.scriptLine)));
-  if (scope === 1 && !library) {
-    const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g);
-    info.append(top);
-    if (tags) {
-      const labels=el('div','meta trunc',tags.join(' '));
-      labels.title=tags.join(' ');
-      info.append(labels);
-    }
-  } else info.append(top, el('div', 'meta', t.text));
-  info.title = stamp(t) +
-    '\n' +
-    t.text +
-    '\n' +
-    t.refs.map(refName).join(' + ') +
-    '\n种子 ' +
-    t.seed;
-  info.style.cursor = 'pointer';
-  if (t.job) {
-    info.style.cursor = 'default';
-    return jobRow(t, info);
-  }
-  info.onclick = () => play(t);
+  const labels = referenceLabels(t);
+  const refs = labels.length ? (t.transcripts ? '参考 ' : '当前参考 ') +
+    (labels.length>1 ? labels.length+' 段 · ' : '') + labels.join(' / ') : '默认音色';
+  const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g) || [];
+  const caption = scope === 1 && !library ? tags.join(' ') : t.text;
+  const detail = button('详情','takeDetail',()=>takeDetails(t));
+  detail.title = '查看完整台词、参考录音和采样参数';
+  const last = el('div','take-label');
+  last.append(el('small','trunc',[caption,parameters(t)].filter(Boolean).join(' · ')), detail);
+  info.append(top,el('div','meta',refs),last);
+  if (t.job) return jobRow(t,info);
   const wrap = (row.wave = el('div', 'grow wave'));
   wrap.append(el('i'));
   wrap.onclick = (e) => play(t, (e.clientX - wrap.getBoundingClientRect().left) / wrap.clientWidth);
@@ -1007,7 +1126,7 @@ function renderResult(g) {
 
   return outer;
 }
-const results = listView('results', 52, renderResult);
+const results = listView('results', 74, renderResult);
 function changed(t) {
   indexLine(lines[t.line - 1]);
   paintGroupStar(t.line);
@@ -1033,7 +1152,7 @@ function showTakes(reset = false) {
         (t) =>
           (!library || t.star) &&
           (library || scope !== 2 || t.scriptLine) &&
-          (!actor || actor === t.actor) &&
+          (!actor || actor === actorName(t)) &&
           (!r || r === t.round) &&
           (!q.length || (q.length === 1 ? t.key.includes(q[0]) : q.every((w) => t.key.includes(w)))),
       );
@@ -1325,7 +1444,7 @@ $('jump').onclick = jumpToLatest;
 function stamp(t) {
   const d = new Date(t.time);
   const p = n => String(n).padStart(2,'0');
-  return p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+' · 第'+t.n+'条';
+  return p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+(t.n ? ' · 第'+t.n+'条' : '');
 }
 function counts(custom = ![1,3,5].includes(count)) {
   $('countUnit').hidden = $('customCount').hidden = !custom;
@@ -1373,7 +1492,7 @@ function submit(items, copies, source = null) {
   let seed = source ? crypto.getRandomValues(new Uint32Array(1))[0] : base.seed;
   let maxRound = 0;
   for (const [index, d] of prepared.entries()) {
-    addActor(d.actor);
+    addActor(actorName({...d,scriptLine:items[index].scriptLine}));
     const p = plain(d.text);
     let target = groups.get(p);
     if (!target) {
@@ -1400,6 +1519,7 @@ function submit(items, copies, source = null) {
         uid: crypto.randomUUID(),
         time,
         transcripts: d.transcripts,
+        refNames: d.refs.map(refName),
         model: serviceState.placement?.expert_format,
       };
       Object.defineProperty(t, 'key', { value: key(t), configurable: true });
@@ -1524,10 +1644,7 @@ function insert(tag) {
     tag.startsWith('[') && !partial
       ? directionEdit(script.value, a, b, tag.slice(1, -1))
       : cueEdit(script.value, a, b, tag);
-  script.setRangeText(edit.token, edit.start, edit.end, 'end');
-  if (edit.cursor !== undefined) script.setSelectionRange(edit.cursor, edit.cursor);
-  script.focus({ preventScroll: true });
-  script.dispatchEvent(new Event('input', { bubbles: true }));
+  applyCue(script, edit);
 }
 const refPalette = cuePalette($('refpanel'), null, notify, {
   db: refDB,
@@ -1547,6 +1664,27 @@ cueEditor($('bText'), $('bSuggest'), null, lang, palette);
 script.addEventListener('input', update);
 document.addEventListener('keydown', (e) => {
   if (!$('options').hidden || document.querySelector('dialog[open]')) return;
+  if (e.isComposing || e.defaultPrevented || presetForm.inert) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='z' &&
+      !e.target.closest('textarea,input,[contenteditable]')) {
+    const key = selectionKey();
+    const index = undoRefs.findLastIndex(op=>op.deletion ? !editingPreset && !inBook() : !library && op.key===key);
+    if (index < 0) return;
+    e.preventDefault();
+    const [op] = undoRefs.splice(index,1);
+    if (op.deletion) return $('undo').click();
+    if (op.refs.some(id=>!refDB.has(id))) return notify('原参考已删除，无法恢复');
+    if (!inBook() && !editingPreset) {
+      draft().sampling = op.sampling;
+      showSampling(op.sampling);
+    }
+    changeRefs(op.refs,{id:op.preset,sampling:op.sampling},false);
+    return;
+  }
+  if (editingPreset) {
+    if (e.key==='Escape' && !document.querySelector(':popover-open')) finishPreset();
+    return;
+  }
   if (document.body.classList.contains('inBook')) {
     if (e.key === 'Escape') project.close();
     return;
@@ -1584,13 +1722,14 @@ function manage(on) {
 const project = books({
   defaults:()=>preferences.copies,
   syncRefs(ids) {
-    if(inBook()) document.querySelectorAll('.clip-row').forEach(el=>sync(el,ids));
+    if(inBook() && !editingPreset) document.querySelectorAll('.clip-row').forEach(el=>sync(el,ids));
   },
   advanceSeed(size) {
     if(preferences.seed==='fixed') return;
     draft().seed = preferences.seed==='random' ? crypto.getRandomValues(new Uint32Array(1))[0] : (draft().seed+size)>>>0;
     $('seed').value=draft().seed;
   },
+  takeDetails, referenceLabels, parameters, stamp,
   draft, refDB, bank, label:clipLabel, encode:readWav, state:()=>serviceState,
   begin(){
     if (!serviceState?.ready || voiceWarming || pending.size || active.size || resizing || batchLanes)
@@ -1615,7 +1754,8 @@ const project = books({
     task.speakers=data.speakers;
     const result=await engine.run(task, new AbortController().signal);
     if (!task.speakers) autoVoice.remember(voiceKey(task));
-    return result;
+    return {...result, metadata:{sampling:task.sampling,transcripts:task.transcripts,
+      refNames:task.refs.map(refName),model:serviceState.placement?.expert_format,time:Date.now()}};
   },
   end(){bookBusy=false;paintService();status();},
 });
@@ -1632,7 +1772,7 @@ function page(fav) {
   project.close();
   document.body.classList.remove('inBook');
   $('books').hidden=true;
-  document.querySelectorAll('.clip-use').forEach(b=>b.title='使用 '+b.closest('.clip-row').opt.dataset.name);
+
   document.querySelectorAll('.clip-row').forEach(sync);
   $('booksTab').classList.remove('active');
   halt();
@@ -1823,6 +1963,9 @@ function confirmRemoval(items, clean, whole = false) {
     showBook();
     showTakes(true);
     persist(items, true);
+    const old = undoRefs.findIndex(op=>op.deletion);
+    if (old>=0) undoRefs.splice(old,1);
+    undoRefs.push({deletion:true});
     $('undo').hidden = false;
     notify('已删除 ' + items.length + ' 条 · 刷新前可撤销本次删除');
   };
@@ -1836,6 +1979,8 @@ $('cleanup').onclick = () =>
   );
 $('remove').onclick = () => confirmRemoval([...selected], false);
 $('undo').onclick = () => {
+  const old = undoRefs.findIndex(op=>op.deletion);
+  if (old>=0) undoRefs.splice(old,1);
   for (const t of removed) {
     lines[t.line - 1].takes.push(t);
     if (t.job) unfinished.add(t);
@@ -1901,12 +2046,12 @@ async function archive(items) {
     if (items.length >= 65535 || offset > 4200000000) throw Error('请分批导出');
     manifest.push({
       file,
-      actor: t.actor,
+      actor: actorName(t),
       text: t.text,
       seed: t.seed,
       round: t.round,
       variant: variant(t),
-      references: t.refs.map(refName),
+      references: t.refNames || t.refs.map(refName),
       sampling: t.sampling,
       model: t.model,
       scriptLine: t.scriptLine,
@@ -1989,6 +2134,7 @@ async function init() {
   } catch (e) { notify(e.message); }
   try {
     const { items } = await referenceAPI({ action: 'catalog' }, lang);
+    shelf.setAliases((await referenceAPI({action:'folder_aliases'},lang)).aliases);
     for (const item of items) addRef(item);
     for (const p of (await referenceAPI({ action: 'presets' }, lang)).items) bank.set(p.id, p);
   } catch (e) {
@@ -2008,7 +2154,7 @@ async function init() {
     $('saveState').textContent = '仅本页保留';
   }
   for (const t of all) {
-    addActor(t.actor);
+    addActor(actorName(t));
     if (t.job) unfinished.add(t);
   }
   queueLabel();
@@ -2038,6 +2184,7 @@ const explanations = {
   bParse:'按当前分段方式和字段映射重新解析，不会提交生成',bCreate:'将预览中的所有台词保存到本地，再分配角色声音',
   bVoices:'按角色统一分配参考，已有录音不会变化',bSaveCast:'保存角色声音，之后同角色台词使用这套参考',
   bExport:'导出已选录音、合并音频与字幕，跳过未生成的句子',bDownload:'下载 ZIP，句间停顿会计入合并音频和字幕时间',
+  bClear:'清空本角色当前的参考组合，不删除录音或已生成的台词',
   bPrev:'转到筛选结果的上一句，未保存修改临时保留',bNext:'转到筛选结果的下一句，未保存修改临时保留',
   bEdit:'保存当前句修改，原录音保留为修改前版本',bOne:'只生成当前句，条数由左侧数量决定',bOrder:'切换逐句编辑和按原稿顺序听稿，点击有录音的句子开始连听',
   bStart:'从筛选结果第一句开始连听，跳过没有已选录音的句子',bListen:'从当前句开始按顺序播放已选录音',
@@ -2045,9 +2192,9 @@ const explanations = {
   bRun:'按选定范围生成，每句取所选条数。暂停后可继续',bPause:'本轮生成完成后暂停，保留进度',bCancel:'结束本次队列，保留已完成的录音',
   fill:'将这条录音的台词和设置填回编辑器，不立即生成',again:'用这条录音的原设置重新生成',trash:'删除这条录音',unstarAll:'取消这组录音的收藏',
   folderModels:'打开存放模型的本地目录',scanModels:'重新检查模型目录里可用的模型',savePrefs:'保存偏好和当前配音采样参数，模型切换需另点重新加载引擎',
-  voiceUpload:'选择本机录音作为参考',importText:'读取 TXT 填入批量配音，不会立即生成',
-  'update-clip':'保存这条参考的原话、标签和备注。整理标签不会送给模型','use-clip':'用这条录音替换当前参考','append-clip':'把这条录音加到当前参考组合',
-  'insert-cue':'追加参考，并在当前光标处插入说话人标记',singleAsr:'识别这条参考录音中的原话，完成后可校对',
+  importText:'读取 TXT 填入批量配音，不会立即生成',
+  'update-clip':'保存这条参考的原话、标签和备注。整理标签不会送给模型','use-clip':'选中两条以上时只追加，保留已有组合','append-clip':'把这条录音加到当前参考组合',
+  singleAsr:'识别这条参考录音中的原话，完成后可校对',
   transcribe:'自动识别上传录音的原话',saveClip:'把录音和原话保存到本地参考列表',
   warmMode:'智能模式在空闲时准备最近选过的参考。只预热当前参考会取消上一个选择的预热。',
   seedPolicy:'一次生成多条时种子依次递增，这里决定下一次从哪个种子开始',customCount:'每次生成 1 到 20 条，共用当前参考，种子依次递增',
@@ -2063,11 +2210,6 @@ for(const [id, help] of Object.entries(explanations)) {
 function explainControl(e) {
   const b=e.target.closest('button,summary,select,input[type=checkbox]');
   if(!b) return;
-  if (b.matches('.clip-use') && inBook()) {
-    const scope = inBook() ? '替换当前角色的参考，影响这个角色后续生成的所有台词' : '用这条录音替换当前配音参考';
-    b.title = scope + ' · ' + b.closest('.clip-row').opt.dataset.name;
-    return;
-  }
   if (b.title) return;
   const text = b.textContent.trim();
   const help = {

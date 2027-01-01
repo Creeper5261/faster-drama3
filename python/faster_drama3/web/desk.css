@@ -248,7 +248,7 @@ main {
   display: flex;
   justify-content: center;
 }
-.library #side + .stack {
+.library #side ~ .stack {
   width: min(1100px, 100%);
 }
 .stack,
@@ -263,7 +263,7 @@ main {
   border-right: 1px solid var(--line);
   padding: 16px 22px;
 }
-#side + .stack {
+#side ~ .stack {
   padding: 18px clamp(22px, 2.6vw, 50px) 10px;
 }
 #refpanel,
@@ -738,25 +738,6 @@ textarea::placeholder {
   color: var(--ink);
   max-width: 130px;
 }
-#source {
-  overflow: auto;
-  scrollbar-width: thin;
-  min-height: 26px;
-  gap: 12px;
-}
-#source button {
-  display: block;
-  flex: none;
-  max-width: 78%;
-  min-height: 25px;
-  font-size: 12px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#source button:hover {
-  color: var(--ink);
-}
 #text {
   width: 100%;
   height: clamp(88px, 14vh, 200px);
@@ -855,11 +836,15 @@ body.dark #generate:active {
   margin-top: -3px;
 }
 #results .take {
-  height: 52px;
+  height: 74px;
 }
-#results .takes .chunk .take {
-  height: 44px;
-}
+.takeinfo { line-height: 20px; }
+.take-label .seed { margin-left: 10px; flex: none; color: var(--ink); }
+.takeDetail { margin-left: 10px; font-size: 12px; color: var(--accent); flex: none; height: 20px; }
+.takeDetails { width:min(600px,94vw); overflow-wrap:anywhere; white-space:pre-wrap }
+.takeDetails small { display:block; margin:3px 0 12px }
+#bTakes .bookMeta { overflow-wrap:anywhere; line-height:1.6 }
+#bTakes .bookMeta small { display:block }
 
 .take::before {
   display: none;
@@ -869,7 +854,7 @@ body.dark #generate:active {
   border-top: 1px solid var(--line);
 }
 .takeinfo {
-  flex: 1 1 36%;
+  flex: 1 1 46%;
   min-width: 0;
   font-size: 13px;
 }
@@ -1063,7 +1048,7 @@ progress {
   #side {
     padding: 10px 16px;
   }
-  #side + .stack {
+  #side ~ .stack {
     padding: 11px 20px 5px;
   }
   #editor {
@@ -1155,7 +1140,7 @@ progress {
   #refpanel {
     flex: none;
   }
-  #side + .stack {
+  #side ~ .stack {
     padding: 12px;
   }
   #seedlabel {
@@ -1393,9 +1378,6 @@ a:hover,
   background: var(--hover);
   color: var(--accent);
 }
-#source:empty {
-  display: none;
-}
 #length {
   margin-left: auto;
 }
@@ -1461,9 +1443,6 @@ a:hover,
 #clip-list .clip-row:not(:hover):not(:focus-within) .attach {
   color: var(--muted);
 }
-#source button {
-  max-width: 180px;
-}
 @media (max-width: 1000px) {
   #diagnostics {
     display: none;
@@ -1474,7 +1453,7 @@ a:hover,
   display: flex;
   align-items: baseline;
 }
-.take-label b {
+.take-label b,.take-label .variant {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 52%;
@@ -1625,7 +1604,7 @@ a:hover,
     flex-direction: column;
   }
   body:not(.library) #side,
-  body:not(.library) #side + .stack {
+  body:not(.library) #side ~ .stack {
     display: contents;
   }
   #editor {
@@ -1712,6 +1691,7 @@ a:hover,
   white-space: nowrap;
   text-align: left;
 }
+#chosenMenu,
 #voiceMenu {
   position: fixed;
   inset: auto;
@@ -1779,9 +1759,6 @@ a:hover,
   #editor .head {
     flex-wrap: wrap;
   }
-  #source {
-    min-width: 0;
-  }
   #voiceChoice {
     max-width: 26vw;
   }
@@ -1790,16 +1767,6 @@ a:hover,
   }
 }
 
-#source button.ghost {
-  display: inline-flex;
-  width: 24px;
-}
-#source button.keep.on {
-  color: var(--accent);
-}
-#source button.keep.on svg {
-  fill: currentColor;
-}
 #voiceList .keep.on {
   color: var(--accent);
 }
@@ -1825,7 +1792,7 @@ a:hover,
 #settings > .row:last-child { border-top:1px solid var(--line); padding-top:14px }
 
 /* Scripts use one scroll surface per pane, independent of the free-form editor. */
-body.inBook main > #side + .stack { display:none }
+body.inBook main > #side ~ .stack { display:none }
 #books { flex:1; min-height:0; display:grid; grid-template-columns:clamp(230px,20vw,340px) minmax(0,1fr) }
 #books aside, #bWork { display:flex; flex-direction:column; gap:12px; padding:18px 22px; min-height:0; min-width:0 }
 #books aside { background:var(--side); border-right:1px solid var(--line) }
@@ -1939,3 +1906,32 @@ body.inBook { height:100dvh; overflow:hidden }
   body.inBook main {grid-template-columns:310px minmax(0,1fr)}
   #books aside,#bWork {padding:9px;gap:7px}
 }
+
+#chosenMenu {width:min(430px,calc(100vw - 16px));max-height:min(320px,65vh);overflow:auto;line-height:1.55}
+#chosenMenu .row {gap:10px;padding:8px 0;align-items:center}
+#chosenMenu .row+.row {border-top:1px solid var(--line)}
+#chosenMenu .grow {white-space:normal;overflow-wrap:anywhere}
+#chosenMenu small {display:block;color:var(--muted)}
+#chosenMenu button {flex:none}
+#clipFilters {gap:9px}
+#clipFilters button {font-size:12px;flex:none}
+#clipFilters select {width:0;flex:1 1 0}
+#clipFilters #directory {flex-grow:1.4}
+#folderDialog form {display:grid;gap:14px;min-width:0}
+#folderDialog select {min-width:0;max-width:100%}
+#inspect .line label {font-size:13px;color:var(--muted)}
+#inspect #clip-note {flex-basis:60%}
+#bClear {color:var(--muted)}
+
+#presetsBtn {order:1}
+#inspect #clip-tags {flex:1 1 65%}
+#inspect #clip-note {flex:1 1 65%}
+#clipFilters {gap:7px}
+
+body.editPreset main > :is(.stack:not(#side),#books),body.editPreset #guide {display:none!important}
+#presetEdit {overflow:auto; padding:20px; min-width:0}
+#presetEdit > * {margin-bottom:14px}
+#presetTitle,#presetRefs {overflow-wrap:anywhere}
+#presetRefs .row {border-bottom:1px solid var(--line); padding:10px 0}
+#presetFields {flex-wrap:wrap}
+#presetFields input {width:90px;margin-left:6px}

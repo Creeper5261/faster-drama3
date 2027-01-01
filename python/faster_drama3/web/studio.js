@@ -32,6 +32,17 @@ export function directionEdit(value, start, end, tag) {
   return {start, end: start, token};
 }
 
+// Browser editing keeps a tag insertion in the same undo stack as typed text.
+export function applyCue(text, {start,end,token,cursor}) {
+  text.focus({preventScroll:true});
+  text.setSelectionRange(start,end);
+  if (!document.execCommand?.('insertText',false,token)) {
+    text.setRangeText(token,start,end,'end');
+    text.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  if (cursor !== undefined) text.setSelectionRange(cursor,cursor);
+}
+
 export function directions(text, row, more, t) {
   const button = pair => {
     const b = document.createElement('button');
@@ -150,10 +161,7 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
   }
   function insert(tag) {
     const edit = cueEdit(text.value, text.selectionStart, text.selectionEnd, tag);
-    text.setRangeText(edit.token, edit.start, edit.end, 'end');
-    text.setSelectionRange(edit.cursor, edit.cursor);
-    text.focus({preventScroll: true});
-    text.dispatchEvent(new Event('input',{bubbles:true}));
+    applyCue(text,edit);
     hide();
   }
   function render() {

@@ -173,7 +173,8 @@ export function books(h) {
   $('Fields').oninput = invalidate;
   click('Parse', parse);
   for (let i=1;i<=20;i++) if(![1,3,5].includes(i)) $('Copies').add(new Option(i+' 条',i),i-1);
-  const voiceName = (v) => v?.label || '默认音色';
+  const voiceName = (v) => v?.refs?.length && !v.preset && v.label !== '配音页当前参考'
+    ? h.referenceLabels(v).join(' + ') : v?.label || '默认音色';
   function choices() {
     const result = [{ label: '默认音色', refs: [] }];
     if (h.draft().refs.length)
@@ -251,7 +252,15 @@ export function books(h) {
         const label = node('label', name);
         const sel = node('button','');
         sel.className = 'trunc';
-        selector(sel, cast.get(name), (v) => cast.set(name, v));
+        selector(sel, cast.get(name), (v) => {
+          const prev = cast.get(name);
+          if(prev.refs.length < 2) return cast.set(name,v);
+          const ids = [...new Set([...prev.refs,...v.refs])];
+          if(ids.length>16) throw Error('最多 16 条参考');
+          v.refs = ids;
+          v.label = ids.length+' 段参考';
+          cast.set(name,v);
+        });
         label.append(sel);
         return label;
       }),
@@ -481,33 +490,49 @@ export function books(h) {
   function syncRefs() {
     h.syncRefs(rows[current] ? voice(role(rows[current])).refs : []);
   }
-  async function setRefs(ids) {
+  let saving = Promise.resolve(), writes = 0;
+  function refreshVoice() {
+    if (!rows[current]) return;
+    const v = voice(role(rows[current]));
+    const refs = v.refs;
+    const label = refs.length > 1 ? refs.length + ' 段参考' :
+      refs.length ? (h.refDB.has(refs[0]) ? h.label(h.refDB.get(refs[0]).dataset) : '参考已移除') : '默认音色';
+    $('Voice').textContent = label + ' ▾';
+    $('Voice').title = '查看本角色已选的参考，点左侧录音可更换或追加';
+    $('Clear').hidden = !refs.length;
+    syncRefs();
+  }
+  async function setRefs(ids, preset) {
     if (!book || loading || opts.job || generation || !visible.length) return message('请先选择可编辑的台词');
     if(ids.length>16) return message('最多选择 16 条参考');
     const cast = new Map(opts.cast), name = role(rows[current]);
-    const label = ids.map(id=>h.label(h.refDB.get(id).dataset)).join(' + ') || '默认音色';
-    cast.set(name,{label,refs:ids});
-    await persist({...opts,cast:[...cast]});
-    view();
-    message('已更新「'+name+'」的声音，已有录音保留');
+    const label = ids.map(id=>h.refDB.has(id) ? h.label(h.refDB.get(id).dataset) : '参考已移除').join(' + ') || '默认音色';
+    cast.set(name,{label,refs:ids,sampling:preset?.sampling});
+    const prior = opts.cast;
+    opts.cast = [...cast];
+    const settings = {...opts};
+    refreshVoice();
+    writes++;
+    lock();
+    const pending = saving.then(()=>api('settings',{book,settings}));
+    saving = pending.catch(()=>{});
+    try {
+      await pending;
+      message('已更新「'+name+'」的声音，已有录音保留');
+    } catch(err) {
+      if (opts.cast === settings.cast) {opts.cast = prior;refreshVoice()}
+      throw err;
+    } finally {
+      writes--;
+      lock();
+    }
   }
   function view() {
-    syncRefs();
     const r = rows[current],
       name = role(r);
     $('Position').textContent = pad(current) + ' / ' + rows.length + '　' + (r.chapter || '');
     $('Actor').textContent = name;
-    selector(
-      $('Voice'),
-      voice(name),
-      guard(async (v) => {
-        const cast = new Map(opts.cast);
-        cast.set(name, v);
-        await persist({ ...opts, cast: [...cast] });
-        syncRefs();
-        message('已更新「' + name + '」的声音，已有录音保留');
-      }),
-    );
+    refreshVoice();
     $('Text').value = drafts.get(draftKey()) ?? r.text;
     trackDraft();
     $('Time').textContent =
@@ -628,7 +653,7 @@ export function books(h) {
           ? (old ? '修改前 · ' : '') + '连续对话至第 ' + t.end + ' 句'
           : old
             ? '修改前'
-            : t.voice) +
+            : '本句') +
           '　' +
           t.seconds.toFixed(2) +
           ' 秒' +
@@ -636,8 +661,14 @@ export function books(h) {
           '　种子 ' +
           t.seed,
       );
-      label.className = 'grow trunc';
-      label.title = t.text;
+      label.className = 'grow bookMeta';
+      if (t.time) label.append(' · '+h.stamp(t));
+      const refs = h.referenceLabels(t);
+      label.append(node('small',refs.length ? (t.transcripts ? '参考 ' : '当前参考 ')+refs.join(' / ') : t.voice || '默认音色'),
+        node('small',[(t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g)||[]).join(' '),h.parameters(t)].filter(Boolean).join(' · ')));
+      const details = node('button','详情');
+      details.onclick = ()=>h.takeDetails(t);
+      label.append(details);
       const download = node('button', '下载');
       download.onclick = guard(async () => save(await audio(n, t.id), pad(n) + '-' + t.seed + '.wav'));
       bar.append(listen, label, download);
@@ -658,9 +689,10 @@ export function books(h) {
     }
   }
   function lock() {
-    const busy = generation || loading,
+    const busy = generation || loading || writes > 0,
       job = opts.job;
-    $('New').disabled = generation;
+    $('New').disabled = generation || writes > 0;
+    $('Clear').disabled = busy || !!job;
     $('Project').disabled = busy;
     $('Order').disabled = !book || loading;
     $('Start').disabled = !book || loading;
@@ -690,7 +722,7 @@ export function books(h) {
   function taskFor(n, end) {
     const r = rows[n],
       v = voice(role(r));
-    if (end == null) return { ...v, text: r.text, voice: v.label };
+    if (end == null) return { ...v, text: r.text, voice: voiceName(v) };
     if (end < n || end >= rows.length) throw Error('结束行号超出范围');
     const speakers = [],
       refs = [],
@@ -793,7 +825,7 @@ export function books(h) {
               task = taskFor(n, job.end);
             const seed = (job.seed + index) >>> 0;
             const result = await h.generate({ ...task, seed });
-            return { n, audio: await h.encode(result.audio), info: { ...task, seed } };
+            return { n, audio: await h.encode(result.audio), info: { ...task, ...result.metadata, seed } };
           }),
         );
         for (const result of results) {
@@ -881,8 +913,10 @@ export function books(h) {
       paint(true);
     }),
     close: stopAudio,
-    selector,
+    selector, refreshVoice, refreshTakes:()=>takes().catch(report),
     setRefs:guard(setRefs),
+    get selectionKey(){return rows[current] && book+':'+role(rows[current])},
+    get selection(){return rows[current] && voice(role(rows[current]))},
     get refs(){return rows[current] ? voice(role(rows[current])).refs : []},
     get running() {
       return generation;
