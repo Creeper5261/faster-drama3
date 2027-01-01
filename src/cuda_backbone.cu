@@ -114,9 +114,21 @@ struct RouterBlock {
 };
 static_assert(sizeof(RouterBlock)==34);
 template<class T>
-__global__ void route(const T* weights,const float* x,float* scores,float* publish,float* device) {
+__global__ void route(const T* weights,const float* x,float* scores,float* publish,float* device,
+                      const float* shared,float* gate) {
     int row=blockIdx.x*4+threadIdx.x/32;
     x+=blockIdx.y*width;
+    // The optional last block produces one shared gate per row. Keep it
+    // outside the 256 routed scores and use the original warp reduction.
+    if (blockIdx.x==64) {
+        if (threadIdx.x<32) {
+            float v=0;
+            for (int j=threadIdx.x;j<width;j+=32) v+=x[j]*shared[j];
+            float score=sum(v);
+            if (!threadIdx.x) gate[blockIdx.y]=sig(score);
+        }
+        return;
+    }
     scores+=blockIdx.y*256;
     int j=blockIdx.x*128+threadIdx.x;
     if (publish && j<width) publish[j]=x[j];
@@ -291,6 +303,7 @@ struct Participant {
 };
 struct Exchange {
     float residual[chunk*width], input[chunk*width], logits[chunk*256];
+    float gate[chunk];
     LayerHeader header;
     Participant group[max_group];
 };
@@ -346,7 +359,7 @@ struct Layer {
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
-    void forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
+    Experts::SharedOutput forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
                  cudaEvent_t ready=nullptr,bool resident=false,
                  const DecodeRow* batch=nullptr,size_t offset=0) const {
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
@@ -369,8 +382,9 @@ struct Layer {
         output.run(y,scratch,s,count);
         norm<<<count,256,0,s>>>(x,scratch,norm2.get(),u);
         auto dispatch=[&](auto weights) {
-            route<<<dim3(64,count),128,0,s>>>(weights,u,resident ? d->logits : host->logits,
-                                              ready?host->input:nullptr,ready?d->logits:nullptr);
+            route<<<dim3(resident ? 65 : 64,count),128,0,s>>>(
+                weights,u,resident ? d->logits : host->logits,ready?host->input:nullptr,
+                ready?d->logits:nullptr,share.get(),d->gate);
         };
         if(q8_router) dispatch(reinterpret_cast<const RouterBlock*>(router.get()));
         else dispatch(reinterpret_cast<const half*>(router.get()));
@@ -378,8 +392,9 @@ struct Layer {
         gate_up.run(u,scratch,s,count);
         activate<<<dim3(4,count),128,0,s>>>(scratch,tmp);
         down.run(tmp,y,s,count);
-        shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),resident ? x : host->residual,
-                                                (resident || ready) ? nullptr : host->input);
+        if (resident) return {d->gate,y};
+        shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,ready ? nullptr : host->input);
+        return {};
     }
     void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
@@ -491,9 +506,9 @@ struct GroupGraph {
                 size_t offset=0;
                 for (int i=0;i<40;++i) {
                     auto& layer=bank.layers[i];
-                    layer.forward(nullptr,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
+                    auto shared=layer.forward(nullptr,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
                     Experts::capture_group(weights,table.get()+i*256,n,d->logits,d->input,
-                                           d->residual,work,stream,paired,stats.get());
+                                           d->residual,work,stream,paired,stats.get(),shared);
                     offset+=layer.state_count;
                 }
                 scatter_rows<<<n,256,0,stream>>>(d->residual,io.mapped->group);
@@ -556,10 +571,10 @@ struct CudaBackbone::Impl {
             auto* d=buffer.get();
             segments[i].graph.capture(io.stream,[&] {
                 for (int j=i;j<end;++j) {
-                    bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
+                    auto shared=bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
                                             d,scratch.get(),cap,1,nullptr,true);
                     experts.capture_resident(j,d->logits,d->input,d->residual,
-                                             j+1==end ? io.mapped->residual : d->residual,io.stream);
+                                             j+1==end ? io.mapped->residual : d->residual,io.stream,shared);
                 }
             });
             segments[i].end=end;
@@ -639,9 +654,9 @@ struct CudaBackbone::Impl {
             for (int slot=0;slot<(second ? 2 : 1);++slot) {
                 int count=slot ? second : first;
                 auto* d=buffer.get()+slot;
-                bank->layers[i].forward(history[i].state,io.stream,i ? d : io.mapped+slot,
+                auto shared=bank->layers[i].forward(history[i].state,io.stream,i ? d : io.mapped+slot,
                                         d,scratch.get(),cap,count,nullptr,true);
-                experts.resident_prompt(i,count,d->logits,d->input,d->residual,io.stream);
+                experts.resident_prompt(i,count,d->logits,d->input,d->residual,io.stream,shared);
             }
         }
         for (int slot=0;slot<(second ? 2 : 1);++slot)

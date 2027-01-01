@@ -112,13 +112,14 @@ void project(bool q8,const Byte* bank, Routes routes, const float* x, float* mid
 
 // A fully resident layer is independent of the host dispatch queue.
 // The ordered FMA chain mirrors expert_quant::accumulate_ranks.
-__global__ void fold_resident(const float* rows,const float* probs,const float* x,float* y) {
+__global__ void fold_resident(const float* rows,const float* probs,const float* x,float* y,
+                              Experts::SharedOutput shared) {
     int j=blockIdx.x*128+threadIdx.x;
     x+=blockIdx.y*2048;
     y+=blockIdx.y*2048;
     rows+=blockIdx.y*8*2048;
     probs+=blockIdx.y*8;
-    float v=x[j];
+    float v=__fmaf_rn(shared.gate[blockIdx.y],shared.values[blockIdx.y*2048+j],x[j]);
     #pragma unroll
     for (int k=0;k<8;++k) v=__fmaf_rn(probs[k],rows[k*2048+j],v);
     y[j]=v;
@@ -611,7 +612,8 @@ __global__ void index_rows(const int* slots,Pair* pairs) {
 }
 
 void Experts::capture_group(ResidentBank bank,const int* table,int count,const float* logits,
-                            const float* input,float* residual,float* work,cudaStream_t stream,bool paired,unsigned* stats) {
+                            const float* input,float* residual,float* work,cudaStream_t stream,bool paired,
+                            unsigned* stats,SharedOutput shared) {
     static_assert(4+512+2048+3*packed_words<=group_words);
     const int ranks=count*8;
     auto slots=reinterpret_cast<int*>(work);
@@ -636,19 +638,19 @@ void Experts::capture_group(ResidentBank bank,const int* table,int count,const f
         index_rows<<<1,ranks,0,stream>>>(slots,pairs);
         project(bank.q8,bank.data,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);
     }
-    fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual);
+    fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual,shared);
 }
 
 void Experts::resident_prompt(int layer,int count,const float* logits,const float* input,
-                              float* residual,cudaStream_t stream) {
+                              float* residual,cudaStream_t stream,SharedOutput shared) {
     static_assert(prompt_work>=max_pairs*(4+512+2048+3*packed_words));
     auto& h=*impl_;
     capture_group({h.cache->get(),h.q8},h.routes.get()+layer*256,count,logits,input,
-                  residual,h.work.get(),stream,false,nullptr);
+                  residual,h.work.get(),stream,false,nullptr,shared);
 }
 
 void Experts::capture_resident(int layer,const float* logits,const float* input,
-                               float* residual,float* destination,cudaStream_t stream) {
+                               float* residual,float* destination,cudaStream_t stream,SharedOutput shared) {
     if (!resident(layer)) throw std::logic_error("incomplete expert bank");
     auto& h=*impl_;
     int* slots=h.routes.get()+40*256;
@@ -659,7 +661,7 @@ void Experts::capture_resident(int layer,const float* logits,const float* input,
     gpu::resident_slots<false,true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
                                                        nullptr,nullptr,nullptr,probs);
     project(h.q8,h.cache->get(),slots,input,mid,out,h.work.get()+prompt_rows,1,8,slots,stream);
-    fold_resident<<<16,128,0,stream>>>(out,probs,residual,destination);
+    fold_resident<<<16,128,0,stream>>>(out,probs,residual,destination,shared);
 }
 
 void Experts::capture(int layer,const float* logits,const float* input,const Dispatch* decision,cudaStream_t stream,

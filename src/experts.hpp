@@ -58,15 +58,16 @@ public:
     bool resident(int layer) const;
     // Copy the frozen table once. The bank itself belongs to the shared model.
     struct ResidentBank { const unsigned char* data; bool q8; };
+    struct SharedOutput { const float* gate; const float* values; };
     ResidentBank resident_bank(int* table, CUstream_st*);
     static constexpr int group_words=3200; // float words per (session, rank)
     static void capture_group(ResidentBank bank, const int* table, int count,
                               const float* logits, const float* input, float* residual,
-                              float* workspace, CUstream_st*, bool paired, unsigned* stats);
+                              float* workspace, CUstream_st*, bool paired, unsigned* stats, SharedOutput);
     void capture_resident(int layer, const float* logits, const float* input,
-                          float* residual, float* destination, CUstream_st*);
+                          float* residual, float* destination, CUstream_st*, SharedOutput);
     void resident_prompt(int layer, int count, const float* logits, const float* input,
-                         float* residual, CUstream_st*);
+                         float* residual, CUstream_st*, SharedOutput);
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
     void report(std::ostream&) const;
