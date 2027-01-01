@@ -167,10 +167,11 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
     if (f.bias.empty()) f.bias = weight(p + ".conv.bias").values();
     size_t out = f.bias.size(), kernel = w.shape.at(w.shape.size() - 1);
     check(out && kernel && kernel % stride == 0 && x.size() % channels == 0, p);
-    const std::vector<size_t> expected = out == 1 ? std::vector<size_t>{channels, kernel}
-        : stride == 1 ? std::vector<size_t>{out, channels, kernel}
-                      : std::vector<size_t>{channels, out, kernel};
-    check(w.shape == expected, p);
+    // GGUF may omit the leading singleton axis of the final mono projection.
+    const bool squeezed = out == 1 && stride == 1 && w.shape == std::vector<size_t>{channels, kernel};
+    const auto expected = stride == 1 ? std::vector<size_t>{out, channels, kernel}
+                                      : std::vector<size_t>{channels, out, kernel};
+    check(squeezed || w.shape == expected, p);
     size_t taps = kernel / stride;
     // Encoder downsampling advances by hop input rows. A strided
     // decoder instead emits stride output phases per input row.
@@ -180,7 +181,6 @@ Vec Dac::convolve(const Vec& x, const string& p, size_t channels, size_t dilatio
     size_t count = x.size() / channels / hop;
     auto input = extend(f.history, x, (reach + 1 - hop) * channels);
     Vec y(count * stride * out);
-    // The final mono projection has GGUF shape [96, 7].
     if (out == 1) {
         if (f.packed.empty()) f.packed = w.values();
         check(stride == 1 && f.packed.size() == channels * kernel, p);

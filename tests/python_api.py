@@ -57,6 +57,18 @@ class Binding(unittest.TestCase):
         self.assertEqual(chunks.finish, Finish.EOS)
 
 
+@unittest.skipUnless(os.environ.get("FD3_TEST_MODEL"), "set FD3_TEST_MODEL to exercise CPU decoding")
+class CpuSpeech(unittest.TestCase):
+    def test_mono_pcm(self):
+        # Exercise the CPU decoder even when the native library also supports CUDA.
+        pcm = bytearray()
+        with Session(os.environ["FD3_TEST_MODEL"], library=LIBRARY) as session:
+            finish = session.speak(TEXT, pcm.extend, seed=17, max_frames=4)
+        self.assertEqual(finish, Finish.LIMIT)
+        self.assertEqual(len(pcm), 4 * 2048 * 2)
+        self.assertTrue(any(pcm))
+
+
 @unittest.skipUnless(MODEL, "set FD3_TEST_MODEL with CUDA to exercise real audio")
 class Speech(unittest.TestCase):
     def test_only_a_complete_take_becomes_the_reference(self):
