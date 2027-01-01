@@ -402,7 +402,6 @@ const ib = (name, title, fn, cls = 'ghost') => {
 };
 const words = (s) => s.trim().toLowerCase().split(/\s+/).filter(Boolean);
 function showBook() {
-  $('done').textContent = '';
   $('scriptOrder').hidden = !all.some((t) => t.scriptLine);
   if ($('scriptOrder').hidden && scope === 2) {
     scope = 1;

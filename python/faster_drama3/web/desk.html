@@ -169,8 +169,11 @@
           <div class="head"
             ><div class="row queueHead"
               ><h2 id="recordsTitle">生成记录</h2><small id="takeCount"></small
-              ><button id="resume" hidden>继续未完成</button><small id="jobs" role="status"></small><button id="jump" hidden>查看新任务</button></div
-            ><div class="row"
+              ><button id="resume" hidden>继续未完成</button><small id="jobs" role="status"></small><button id="jump" hidden>查看新任务</button
+              ><button id="undo" class="ghost" hidden>撤销删除</button></div
+            ><div class="row recordActions"
+              ><div class="row"><button class="ghost" id="cleanup">清理未收藏</button
+                ><button id="manage">批量管理</button></div
               ><div class="switch" id="scope"
                 ><button class="active">只看本句</button><button>按台词分组</button><button id="scriptOrder" hidden>按剧本顺序</button></div
               ></div
@@ -190,11 +193,6 @@
             ><button id="remove" class="danger">删除</button></div
           >
           <div id="results" class="list"></div>
-          <div class="head"
-            ><small id="done"></small><button id="undo" class="ghost" hidden>撤销删除</button
-            ><span class="grow"></span><button class="ghost" id="cleanup">清理未收藏</button
-            ><button id="manage">批量管理</button></div
-          >
         </section></div
       >
     <div id="books" hidden>

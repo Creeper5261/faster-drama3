@@ -344,10 +344,16 @@ textarea::placeholder {
   display: none;
 }
 #timeline .head,
+.recordActions,
 .queueHead {
   flex-wrap: wrap;
   gap: 4px 12px;
 }
+.recordActions {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+.library .recordActions { display: none }
 #timeline .head {
   height: auto;
   flex: none;
