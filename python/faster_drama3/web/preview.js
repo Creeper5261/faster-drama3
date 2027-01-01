@@ -3,6 +3,7 @@ import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
 import { samples } from './pcm.js';
+import { VoiceWarmup } from './voice-warmup.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('speak-form');
@@ -63,9 +64,36 @@ function translate() {
   if (result) showStats();
 }
 
+const autoVoice = new VoiceWarmup({
+  ready: () => health?.ready && !job,
+  changed: renderEngine,
+  failed: error => showError(new Error(t('Voice warmup failed. ', '音色预热失败。') + error.message)),
+  async resolve(signal) {
+    if (health.residency?.idle_s === 0) return null;
+    if (voice.value) return {voice: voice.value};
+    const audio = await readWav(wav.files[0]);
+    signal.throwIfAborted();
+    if (!transcript.value.trim() && asr) {
+      try {
+        await transcribe(audio, signal);
+      } finally {
+        if (!signal.aborted) status.textContent = '';
+      }
+    }
+    return {references: [{audio, transcript: transcript.value}]};
+  },
+});
+
+function selectVoiceWarmup(delay) {
+  const words = transcript.value.trim();
+  const custom = wav.files.length && (words || asr) ? JSON.stringify([recording, words]) : null;
+  autoVoice.select(voice.value || custom, delay);
+}
+
 function renderEngine() {
+  autoVoice.resume();
   const phase = health?.residency?.phase;
-  const warming = health?.warmup?.phase === 'warming';
+  const warming = autoVoice.pending || health?.warmup?.phase === 'warming';
   const idle = health?.residency?.idle_s;
   const cuda = health?.placement?.device === 'cuda';
   const fixed = $('fixed-policy');
@@ -77,9 +105,10 @@ function renderEngine() {
     : idle === 0 ? t('Release after use', '用完即释放')
     : t('Release after ' + idle + ' s idle', '空闲 ' + idle + ' 秒释放');
   const offline = health === null || health?.ready === false;
-  $('warmup').disabled = !health?.ready || idle === 0 || !!job;
+  $('warmup').disabled = !health?.ready || warming || idle === 0 || !!job;
+  $('transcribe').disabled = autoVoice.pending || !wav.files.length;
   const generate = $('speak-start');
-  generate.disabled = !!job || !health?.ready;
+  generate.disabled = !!job || warming || !health?.ready;
   generate.textContent = warming ? t('Warming up…', '预热中') : t('Generate & play', '生成并播放');
   generate.setAttribute('aria-busy', String(warming));
   let state = 'busy', label;
@@ -207,11 +236,14 @@ async function transcribe(audio, signal) {
     throw new Error(t('Could not transcribe. Enter the words or try a speech WAV up to 30 seconds.',
       '转写失败。请手动填写原文，或换一段 30 秒内的清晰人声 WAV。'));
   }
-  if (!signal.aborted) transcript.value = data.text;
+  if (!signal.aborted) {
+    transcript.value = data.text;
+    if (job === 'transcribe') selectVoiceWarmup();
+  }
 }
 
 async function preview(action) {
-  if (job || (action !== 'transcribe' && !health?.ready)) return;
+  if (job || (action !== 'transcribe' && (autoVoice.pending || !health?.ready))) return;
   clearTimeout(noticeTimer);
   const speak = action === 'speak';
   const warmup = action === 'warmup';
@@ -325,12 +357,16 @@ $('warmup').onclick = () => {
   if ($('seed').reportValidity() && wav.reportValidity() && transcript.reportValidity()) preview('warmup');
 };
 $('transcribe').onclick = () => preview('transcribe');
+let recording = 0;
 let hadRecording = false;
+transcript.addEventListener('input', () => selectVoiceWarmup(500));
 wav.onchange = () => {
   status.textContent = '';
   if (hadRecording) transcript.value = '';
   hadRecording = !!wav.files.length;
-  $('transcribe').disabled = !hadRecording;
+  recording++;
+  selectVoiceWarmup();
+  $('transcribe').disabled = autoVoice.pending || !hadRecording;
   $('speak-error').hidden = true;
 };
 text.addEventListener('keydown', (event) => {
@@ -355,6 +391,7 @@ $('example').onclick = () => {
 voice.onchange = () => {
   status.textContent = '';
   selectVoice();
+  selectVoiceWarmup();
 };
 text.value = examples[example][Number(zh)];
 translate();
