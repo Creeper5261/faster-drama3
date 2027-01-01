@@ -83,7 +83,7 @@ export function audition(audio, blob) {
 const effects = [
   ['<whisper>', 'Whisper', '耳语', 'Keep it quiet', '小声说', 'Tell me, ', '悄悄告诉你，', 'it was me', '是我干的'],
   ['<slow>', 'Slow down', '放慢', 'Say it slowly', '拉慢语速', 'Take it ', '别着急，', 'step by step', '慢慢来'],
-  ['<emphasis>', 'Emphasize', '重读', 'Stress these words', '加重语气', 'I said ', '我说的是', 'today', '今天'],
+  ['<emphasis>', 'Emphasize', '强调', 'Stress these words', '加重语气', 'I said ', '我说的是', 'today', '今天'],
 ];
 const scoped = effects.map(e => e[0]);
 const speaker = i => '<|speaker:' + i + '|>';

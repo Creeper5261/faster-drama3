@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import socket
 import subprocess
 import sys
 from threading import Event, Thread
@@ -128,6 +129,19 @@ class StartupFailed(RuntimeError):
     pass
 
 
+def preferred_port(data):
+    """Reuse the browser origin for IndexedDB when this installation's port is free."""
+    try:
+        port = int((data / "last-port").read_text("ascii"))
+        if 1024 <= port <= 65535:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", port))
+                return str(port)
+    except (ValueError, OSError):
+        pass
+    return "0"
+
+
 def serve(args, address, options):
     stopping = Event()
     if options.exit_on_stdin_eof:
@@ -153,6 +167,7 @@ def serve(args, address, options):
         tmp = address.with_suffix(".tmp")
         tmp.write_text(str(port), encoding="ascii")
         tmp.replace(address)
+        (address.parent / "last-port").write_text(str(port), encoding="ascii")
         print("引擎已就绪。请保留这个窗口，按 Ctrl+C 停止服务。", flush=True)
         show(port, options.browser)
         while not stopping.wait(0.5):
@@ -190,7 +205,7 @@ def launch(options):
         model, asr = prepare(MODELS, source)
 
         print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
-        args = ["-m", str(model), "--asr", str(asr), "--port", "0", "--positions", "512",
+        args = ["-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
                "--preview-library", str(APP.parent / "voices"),
                "--vram", "4G", "--compact-tower"]
         try:

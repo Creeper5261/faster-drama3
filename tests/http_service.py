@@ -311,6 +311,7 @@ with Server(Engine()) as server:
         with TemporaryDirectory() as tmp:
             with serving(self.engine, preview_library=tmp) as port:
                 origin = f"http://127.0.0.1:{port}"
+                self.assertIn(b"desk.js", request(port, "GET", "/")[2])
                 self.assertEqual(request(port, "GET", VOICES)[1]["X-FD3-References"], "1")
                 self.assertEqual(request(port, "GET", path)[0], 404)
                 self.assertEqual(request(port, path=path, body=save)[0], 403)
@@ -397,10 +398,11 @@ with Server(Engine()) as server:
                     self.fail("no background transcription")
 
     def test_preview_assets(self):
-        for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
+        for path, mime in (("/", "text/html"), ("/desk.css", "text/css"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
-                             for name in ("preview", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
+                             for name in ("desk", "speech-engine", "history", "timing", "upload",
+                                          "preview", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))
             self.assertTrue(data)

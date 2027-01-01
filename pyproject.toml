@@ -29,4 +29,4 @@ package-dir = {"" = "python"}
 packages = ["faster_drama3"]
 
 [tool.setuptools.package-data]
-faster_drama3 = ["web/index.html", "web/preview.css", "web/*.js", "web/LICENSE-speech.txt"]
+faster_drama3 = ["web/desk.html", "web/desk.css", "web/index.html", "web/preview.css", "web/*.js", "web/LICENSE-speech.txt"]

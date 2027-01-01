@@ -103,6 +103,19 @@ class Portable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tokens"):
             launch.prepare(self.folder, source)
 
+    def test_reuse_browser_origin_only_if_free(self):
+        path = self.root / "last-port"
+        self.assertEqual(launch.preferred_port(self.root), "0")
+        path.write_text("invalid", encoding="ascii")
+        self.assertEqual(launch.preferred_port(self.root), "0")
+        with launch.socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = str(busy.getsockname()[1])
+            path.write_text(port, encoding="ascii")
+            self.assertEqual(launch.preferred_port(self.root), "0")
+        self.assertEqual(launch.preferred_port(self.root), port)
+
     def test_separate_transport_same_pinned_digest(self):
         self.build(modelscope="org/repo", revision="v1")
         source = json.loads((self.app / "download.json").read_text())

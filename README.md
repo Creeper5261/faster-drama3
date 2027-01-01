@@ -96,19 +96,20 @@ The service above includes the WebUI in both Python wheels and the Windows ZIP.
 
 Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
 
-Place the cursor before a line and click **playful** to insert `[playful]`, or type your own direction. Try another seed to compare takes. This page keeps up to five previous takes. Click a line to restore its text and seed with the currently selected voice. Download any WAV you want to keep before refreshing.
+Without a reference directory, place the cursor before a line and click **playful** to insert `[playful]`, or type your own direction. Try another seed to compare takes. This page keeps up to five previous takes. Click a line to restore its text and seed with the currently selected voice. Download any WAV you want to keep before refreshing.
 
 Type `[` or `<` to pair brackets. Use ↑ ↓ to select, Enter or Tab to complete and Esc to dismiss. Select words and click the whisper example under **Tag examples** to wrap them in `<whisper>…</whisper>`. See the [Fish Audio demo](https://huggingface.co/spaces/fishaudio/Drama-3) and [speaker tags](https://huggingface.co/fishaudio/drama-3).
 
-The Windows WebUI bundle enables saved voices by default. Preview a reference, check the transcript, give it a name and click **Save voice** to reuse it after restarting. For a standalone server, add `--preview-library ./voices`. Only explicitly saved or imported recordings and transcripts go into the library. Keep your private `voices/` directory when upgrading and exclude it when sharing the bundle.
+The Windows bundle opens the dubbing workspace by default. For a standalone server, add `--preview-library ./voices`. Upload a clip, check the transcript and save it. Keep your private `voices/` directory when upgrading and exclude it when sharing the bundle.
 
 - **Trim a reference.** Drop audio or video onto the page, click the waveform or edit the start and end times, then audition the selection. Your browser decodes the file locally and sends only the selected audio to the server. Use up to 128 MiB and 10 minutes of source material and select at most 30 seconds. Try WAV if your browser cannot decode the track.
 - **Import folder.** Upload clips up to 30 seconds under **Reference audio**, search by transcript or filename and click to listen. Matching UTF-8 `.txt` or `.lab` files take precedence. You can also load a JSONL file first, with one record like `{"audio":"Alex/01.wav","text":"Hello!"}` per line, then select the Alex folder.
 - **Background transcription.** With `--asr`, clips without text enter a local queue. Click one to prioritize it. After upload, transcription continues with the tab closed. Open the page after a server restart to resume. To finish an interrupted upload, select the same folder again. Existing names are skipped.
 - **Tag examples.** Select words and click **Whisper**, **Slow down** or **Emphasize**. For example, selecting “today” and clicking **Emphasize** inserts `<emphasis>today</emphasis>`.
 - **Speakers and cues.** Give recordings of the same voice the same speaker number. For dialogue, assign distinct numbers. Check the transcript, optionally describe the delivery and click **Insert** to add a cue such as `<|speaker:1|> [curious]` to your script and include the reference.
-- **Combine recordings.** Save individual clips of the same character as voices. Select the primary voice, add other recordings in order and click **Save selection**. Selecting the primary voice restores that combination. Up to 16 recordings fit subject to request and context limits.
-- **Compare takes.** Choose 3 or 5 consecutive seeds starting with the current one. The bundle tries two sessions and retries with one if startup fails. For standalone use, pass `--sessions 2`. Click **Keep** before trying new seeds. Download kept takes before refreshing.
+- **Combine recordings.** Click + on each recording in order and save the combination. Open the first recording and set it as primary to recall the group. Up to 16 recordings fit subject to request and context limits.
+- **Compare takes.** Submit 1, 3 or 5 takes and continue editing while they run. The bundle tries two sessions. For standalone use, pass `--sessions 2`. Takes with the same line are grouped across voices and cues. Star your favorites and select them for ZIP export.
+- **History.** Keep the tab open until the queue finishes. History and favorites live in this browser under the local address. Export before switching browsers or ports or clearing site data.
 
 **Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.
 

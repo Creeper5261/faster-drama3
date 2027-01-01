@@ -1,0 +1,113 @@
+import { samples } from './pcm.js';
+import { wavHeader } from './wav.js';
+import { library } from './studio.js';
+const rate = 44100;
+const t = (en, zh) => zh;
+async function requestAudio(body, signal) {
+  const response = await fetch('/v1/audio/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    const problem = (await response.json()).error;
+    if (problem.code === 'context_length_exceeded') {
+      throw new Error(
+        t('Shorten the script or use fewer references.', '上下文不够，请缩短台词或减少参考录音。'),
+      );
+    }
+    if (problem.code === 'invalid_request' && !problem.param) {
+      throw new Error(
+        t(
+          'Try a shorter text or reference and check the WAV format.',
+          '请缩短文本或参考录音，并确认上传的是有效 WAV。',
+        ),
+      );
+    }
+    throw new Error(problem.message);
+  }
+  if (Number(response.headers.get('X-Sample-Rate')) !== rate) throw new Error('Unexpected sample rate');
+  return response;
+}
+
+export class SpeechEngine {
+  lanes = 1;
+  refs = new Map();
+  async health() {
+    const r = await fetch('/health', { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) throw Error('引擎未就绪');
+    const state = await r.json();
+    this.lanes = Math.max(1, (state.placement?.sessions || 1) - (state.retired || 0));
+    return state;
+  }
+  // A batch shares the same in-flight fetch. Cancelling one take must not abort the others.
+  ref(id) {
+    if (!this.refs.has(id)) {
+      const promise = library({ action: 'read', id }, t, AbortSignal.timeout(15000)).then(
+        ({ audio, transcript }) => {
+          if (!transcript) throw Error('参考录音尚未转写，请补全原话后重试');
+          return { audio, transcript };
+        },
+      );
+      this.refs.set(id, promise);
+      promise.catch(() => {
+        if (this.refs.get(id) === promise) this.refs.delete(id);
+      });
+      if (this.refs.size > 16) this.refs.delete(this.refs.keys().next().value);
+    }
+    return this.refs.get(id);
+  }
+  async run(task, signal, onChunk, warm = false) {
+    const body = {
+      input: task.text,
+      model: 'drama-3',
+      voice: 'default',
+      seed: task.seed,
+      response_format: 'pcm',
+      sample_rate: rate,
+    };
+    if (warm) body.max_frames = 8;
+    if (task.refs.length) {
+      body.references = await Promise.all(task.refs.map((id) => this.ref(id)));
+      if (body.references.some((r, i) => r.transcript !== task.transcripts[i]))
+        throw Error('参考原话已修改，请重新提交');
+    }
+    signal.throwIfAborted();
+    const r = await requestAudio(body, signal);
+    let count = 0;
+    const chunks = [];
+    for await (const chunk of samples(r.body)) {
+      signal.throwIfAborted();
+      chunks.push(chunk);
+      count += chunk.length;
+      onChunk?.(chunk);
+    }
+    if (!count) throw Error('没有收到音频');
+    if (warm) return;
+    const peaks = new Uint16Array(200);
+    let i = 0;
+    for (const chunk of chunks)
+      for (let k = 0; k < chunk.length; k++) {
+        const j = Math.floor((i++ * peaks.length) / count);
+        peaks[j] = Math.max(peaks[j], Math.abs(chunk[k]));
+      }
+    return {
+      audio: new Blob([wavHeader(count, rate), ...chunks], { type: 'audio/wav' }),
+      duration: count / rate,
+      peaks,
+    };
+  }
+}
+export function waveform(peaks) {
+  const canvas = document.createElement('canvas');
+  canvas.width = peaks.length * 4;
+  canvas.height = 48;
+  const c = canvas.getContext('2d'),
+    max = Math.max(1, ...peaks);
+  peaks.forEach((v, i) => {
+    const h = Math.ceil(22 * Math.pow(v / max, 0.7)) + 1;
+    c.fillRect(i * 4, 24 - h, 3, h * 2);
+  });
+  return 'url(' + canvas.toDataURL() + ')';
+}

@@ -3,21 +3,22 @@ import { decodeMono } from './workbench.js';
 import { wavFile } from './wav.js';
 
 export function folderEntries(files) {
-  const audio = [], notes = new Map();
+  const audio = [],
+    notes = new Map();
   for (const file of files) {
     const path = file.webkitRelativePath || file.name;
     const name = path.replace(/\.[^./]+$/, '');
     if (/\.(txt|lab)$/i.test(path)) notes.set(name, file);
-    if (/\.(wav|flac|mp3|m4a|ogg|opus|aac|webm)$/i.test(path)) audio.push({name, file});
+    if (/\.(wav|flac|mp3|m4a|ogg|opus|aac|webm)$/i.test(path)) audio.push({ name, file });
   }
-  return audio.map(entry => ({...entry, note: notes.get(entry.name)}));
+  return audio.map((entry) => ({ ...entry, note: notes.get(entry.name) }));
 }
 
 export function annotations(source) {
   const notes = new Map();
   for (const line of source.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const {audio, text} = JSON.parse(line);
+    const { audio, text } = JSON.parse(line);
     if (typeof audio !== 'string' || typeof text !== 'string' || !text.trim()) continue;
     const key = audio.replaceAll('\\', '/').replace(/\.[^./]+$/, '');
     if (notes.has(key) && notes.get(key) !== text.trim()) throw new Error('duplicate');
@@ -27,7 +28,8 @@ export function annotations(source) {
 }
 
 export function matchNotes(notes, entries) {
-  const names = new Set(entries.map(e => e.name)), result = new Map();
+  const names = new Set(entries.map((e) => e.name)),
+    result = new Map();
   for (const [path, text] of notes) {
     const parts = path.split('/');
     for (let i = 0; i < parts.length - 1; i++) {
@@ -40,15 +42,17 @@ export function matchNotes(notes, entries) {
   return result;
 }
 
-export function clipLabel({name, transcript}) {
+export function clipLabel({ name, transcript }) {
   if (!transcript || !/\/[0-9a-f]{16,}$/i.test(name)) return name;
   const words = transcript.trim();
   return name.slice(0, name.lastIndexOf('/')) + ' · ' + words.slice(0, 22) + (words.length > 22 ? '…' : '');
 }
 
 export function parseCue(text) {
-  const [, role, mood, words] = text.trim().match(/^(?:<\|speaker:([0-9]|1[0-5])\|>\s*)?(?:\[([^\[\]\n]+)\]\s*)?([\s\S]*)$/);
-  return {role: role || '0', mood: mood || '', words};
+  const [, role, mood, words] = text
+    .trim()
+    .match(/^(?:<\|speaker:([0-9]|1[0-5])\|>\s*)?(?:\[([^\[\]\n]+)\]\s*)?([\s\S]*)$/);
+  return { role: role || '0', mood: mood || '', words };
 }
 
 export function cue(role, mood) {
@@ -56,15 +60,25 @@ export function cue(role, mood) {
 }
 
 export function recordings($, t, hooks) {
-  const pick = $('pick-folder'), folder = $('folder'), stop = $('stop-folder');
-  const progress = $('import-progress'), skipped = $('skipped'), list = $('clip-list');
-  const player = $('quick-play'), panel = $('inspect'), message = $('clip-status');
-  const role = $('role'), mood = $('mood'), words = $('words'), search = $('find-clip');
+  const pick = $('pick-folder'),
+    folder = $('folder'),
+    stop = $('stop-folder');
+  const progress = $('import-progress'),
+    skipped = $('skipped'),
+    list = $('clip-list');
+  const player = $('quick-play'),
+    panel = $('inspect'),
+    message = $('clip-status');
+  const role = $('role'),
+    mood = $('mood'),
+    words = $('words'),
+    search = $('find-clip');
   const options = () => [...$('favorites').children];
   let active, stopped, pending, original;
   for (let i = 0; i < 16; i++) role.add(new Option(String(i), String(i)));
 
-  let notes = new Map(), timer;
+  let notes = new Map(),
+    timer;
   $('pick-notes').onclick = () => $('notes').click();
   $('notes').onchange = async () => {
     const file = $('notes').files[0];
@@ -77,15 +91,18 @@ export function recordings($, t, hooks) {
       $('notes-status').textContent = notes.size + t(' labels · choose folder', ' 条标注，再选文件夹');
     } catch {
       notes.clear();
-      $('notes-status').textContent = t('Expected JSONL with audio and text', '请选含 audio 和 text 的 JSONL（最多 64 MiB）');
+      $('notes-status').textContent = t(
+        'Expected JSONL with audio and text',
+        '请选含 audio 和 text 的 JSONL（最多 64 MiB）',
+      );
     }
   };
   async function refresh() {
     clearTimeout(timer);
     timer = null;
     try {
-      const {items} = await library({action:'catalog'}, t);
-      const byID = new Map(options().map(o => [o.value.slice(1),o]));
+      const { items } = await library({ action: 'catalog' }, t);
+      const byID = new Map(options().map((o) => [o.value.slice(1), o]));
       for (const item of items) {
         const opt = byID.get(item.id);
         if (!opt || opt.dataset.transcript) continue;
@@ -105,9 +122,14 @@ export function recordings($, t, hooks) {
       timer = setTimeout(refresh, 5000);
     }
   }
-  const tags = $('clip-tags'), note = $('clip-note'), stars = $('stars-only');
+  const tags = $('clip-tags'),
+    note = $('clip-note'),
+    stars = $('stars-only');
   const cache = new WeakMap();
-  let starredOnly = false, visible = [], frame = 0, start = -1;
+  let starredOnly = false,
+    visible = [],
+    frame = 0,
+    start = -1;
   const height = 54;
   const space = document.createElement('div');
   space.className = 'clip-space';
@@ -115,12 +137,13 @@ export function recordings($, t, hooks) {
   list.append(space, empty);
 
   function info(opt) {
-    const data = opt.dataset, previous = cache.get(opt);
+    const data = opt.dataset,
+      previous = cache.get(opt);
     if (previous && previous.raw === data.transcript) return previous;
-    const {words, mood} = parseCue(data.transcript);
+    const { words, mood } = parseCue(data.transcript);
     const label = [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
     const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
-    const result = {words, label, key, raw:data.transcript};
+    const result = { words, label, key, raw: data.transcript };
     cache.set(opt, result);
     return result;
   }
@@ -133,31 +156,45 @@ export function recordings($, t, hooks) {
     button.disabled = true;
     try {
       const starred = !opt.dataset.starred;
-      await library({action:'metadata', id:opt.value.slice(1), starred}, t);
+      await library({ action: 'metadata', id: opt.value.slice(1), starred }, t);
       opt.dataset.starred = starred ? '1' : '';
       if (starredOnly || !button.isConnected) render();
       else paintStar(button, opt);
-    } catch (err) { message.textContent = err.message; }
-    finally { button.disabled = false; }
+    } catch (err) {
+      message.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
   }
   function row(opt) {
-    const entry = document.createElement('div'), play = document.createElement('button');
-    const star = document.createElement('button'), label = document.createElement('span');
-    const {words, label: title} = info(opt);
+    const entry = document.createElement('div'),
+      play = document.createElement('button');
+    const star = document.createElement('button'),
+      label = document.createElement('span');
+    const { words, label: title } = info(opt);
     entry.className = 'clip-row';
     entry.opt = opt;
     play.type = star.type = 'button';
     play.className = 'clip-play';
     play.title = [opt.dataset.name, title, words, opt.dataset.note].filter(Boolean).join('\n');
     play.setAttribute('aria-pressed', String(active === opt));
-    const pending = opt.dataset.failed ? t('Click to retry', '未识别，点击重试') : t('Click to prioritize', '点击优先转写');
+    const pending = opt.dataset.failed
+      ? t('Click to retry', '未识别，点击重试')
+      : t('Click to prioritize', '点击优先转写');
     label.textContent = words || pending;
     play.append(title, label);
     play.onclick = () => listen(opt);
     star.className = 'clip-star';
     paintStar(star, opt);
     star.onclick = () => favorite(opt, star);
-    entry.append(play, star);
+    if (hooks.toggle) {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'attach';
+      add.onclick = () => hooks.toggle(opt.value.slice(1));
+      entry.append(play, star, add);
+      hooks.sync(entry);
+    } else entry.append(play, star);
     return entry;
   }
   function draw() {
@@ -166,11 +203,15 @@ export function recordings($, t, hooks) {
     if (top === start) return;
     start = top;
     const end = Math.min(visible.length, top + Math.ceil(list.clientHeight / height) + 10);
-    const mounted = new Map([...space.children].map(el => [el.opt, el]));
+    const mounted = new Map([...space.children].map((el) => [el.opt, el]));
     let prev = null;
     for (let i = top; i < end; i++) {
       const opt = visible[i];
-      if (mounted.has(opt)) { prev = mounted.get(opt); mounted.delete(opt); continue; }
+      if (mounted.has(opt)) {
+        prev = mounted.get(opt);
+        mounted.delete(opt);
+        continue;
+      }
       const el = row(opt);
       el.style.top = i * height + 'px';
       space.insertBefore(el, prev ? prev.nextSibling : space.firstChild);
@@ -181,17 +222,29 @@ export function recordings($, t, hooks) {
   function schedule() {
     if (!frame) frame = requestAnimationFrame(draw);
   }
-  list.addEventListener('scroll', schedule, {passive:true});
-  new ResizeObserver(() => { start = -1; schedule(); }).observe(list);
+  list.addEventListener('scroll', schedule, { passive: true });
+  new ResizeObserver(() => {
+    start = -1;
+    schedule();
+  }).observe(list);
   function render() {
     const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const all = options();
-    visible = all.filter(opt => (!starredOnly || opt.dataset.starred) && q.every(w => info(opt).key.includes(w)));
-    $('total').textContent = (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
-    const waiting = all.filter(o => !o.dataset.transcript && !o.dataset.failed);
-    $('queue-info').textContent = waiting.length ? t('Transcribing · ', '后台转写中 · 剩余 ') + waiting.length : '';
+    visible = all.filter(
+      (opt) => (!starredOnly || opt.dataset.starred) && q.every((w) => info(opt).key.includes(w)),
+    );
+    $('total').textContent =
+      (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
+    const waiting = all.filter((o) => !o.dataset.transcript && !o.dataset.failed);
+    $('queue-info').textContent = waiting.length
+      ? t('Transcribing · ', '后台转写中 · 剩余 ') + waiting.length
+      : '';
     if (hooks.asr() && waiting.length && !timer) timer = setTimeout(refresh, 1800);
-    empty.textContent = visible.length ? '' : all.length ? t('No matches', '未找到录音') : t('Import a folder to listen.', '上传文件夹后，点击录音即可试听。');
+    empty.textContent = visible.length
+      ? ''
+      : all.length
+        ? t('No matches', '未找到录音')
+        : t('Import a folder to listen.', '上传文件夹后，点击录音即可试听。');
     space.style.height = visible.length * height + 'px';
     space.replaceChildren();
     start = -1;
@@ -201,7 +254,9 @@ export function recordings($, t, hooks) {
     list.scrollTop = 0;
     render();
   }
-  search.oninput = e => { if (!e.isComposing) filter(); };
+  search.oninput = (e) => {
+    if (!e.isComposing) filter();
+  };
   search.addEventListener('compositionend', filter);
   stars.onclick = () => {
     starredOnly = !starredOnly;
@@ -212,37 +267,51 @@ export function recordings($, t, hooks) {
     active = null;
     pending?.abort();
     audition(player, null);
-    panel.hidden = true;
+    if (panel.close) panel.close();
+    else panel.hidden = true;
     message.textContent = '';
   }
-  const direction = () => mood.value.trim().replace(/^\[|\]$/g, '').trim();
+  const direction = () =>
+    mood.value
+      .trim()
+      .replace(/^\[|\]$/g, '')
+      .trim();
   function tag() {
     return cue(role.value, direction());
   }
   function update() {
-    $('insert-cue').textContent = t('Insert speaker ', '插入说话人 ') + role.value +
-      (direction() ? ' · ' + direction() : '');
+    $('insert-cue').textContent =
+      t('Insert speaker ', '插入说话人 ') + role.value + (direction() ? ' · ' + direction() : '');
     $('insert-cue').title = tag();
   }
   role.onchange = mood.oninput = update;
   async function listen(opt) {
     reset();
     active = opt;
-    for (const entry of space.children) entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
+    hooks.listening?.(opt.value.slice(1));
+    for (const entry of space.children)
+      entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
     tags.value = opt.dataset.tags;
     note.value = opt.dataset.note;
     pending = new AbortController();
-    const {signal} = pending;
+    const { signal } = pending;
     try {
-      const data = await library({action:'read', id:opt.value.slice(1)}, t, signal);
+      const data = await library({ action: 'read', id: opt.value.slice(1) }, t, signal);
       if (signal.aborted) return;
       original = data.transcript;
       if (!original && hooks.asr()) {
-        message.textContent = t('Next in line. You can enter the words now.', '已优先转写，也可以直接填写原话。');
-        library({action:'priority', id:opt.value.slice(1)}, t, signal).then(() => {
-          opt.dataset.failed = '';
-          render();
-        }).catch(err => { if (!signal.aborted) message.textContent = err.message; });
+        message.textContent = t(
+          'Next in line. You can enter the words now.',
+          '已优先转写，也可以直接填写原话。',
+        );
+        library({ action: 'priority', id: opt.value.slice(1) }, t, signal)
+          .then(() => {
+            opt.dataset.failed = '';
+            render();
+          })
+          .catch((err) => {
+            if (!signal.aborted) message.textContent = err.message;
+          });
       }
       const parsed = parseCue(original);
       role.value = parsed.role;
@@ -251,10 +320,18 @@ export function recordings($, t, hooks) {
       update();
       $('clip-name').textContent = clipLabel(opt.dataset);
       $('clip-name').title = opt.dataset.name;
-      panel.hidden = false;
-      audition(player, new Blob([Uint8Array.from(atob(data.audio), c => c.charCodeAt(0))], {type:'audio/wav'}));
+      if (panel.showModal) {
+        panel.append(message);
+        panel.showModal();
+      } else panel.hidden = false;
+      audition(
+        player,
+        new Blob([Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0))], { type: 'audio/wav' }),
+      );
       await player.play().catch(() => {});
-    } catch (err) { if (!signal.aborted) message.textContent = err.message; }
+    } catch (err) {
+      if (!signal.aborted) message.textContent = err.message;
+    }
   }
   async function apply(action) {
     if (!active || list.inert) return;
@@ -262,15 +339,16 @@ export function recordings($, t, hooks) {
       message.textContent = t('Wait for the current task to finish.', '请等当前任务结束后再试。');
       return;
     }
-    const opt = active, id = opt.value.slice(1);
+    const opt = active,
+      id = opt.value.slice(1);
     const parsed = parseCue(original);
     const changed = tag() !== cue(parsed.role, parsed.mood) || words.value !== parsed.words;
     message.textContent = '';
     try {
       list.inert = panel.inert = true;
-      const values = {tags:tags.value.trim(), note:note.value.trim()};
+      const values = { tags: tags.value.trim(), note: note.value.trim() };
       if (values.tags !== opt.dataset.tags || values.note !== opt.dataset.note) {
-        await library({action:'metadata', id, ...values}, t);
+        await library({ action: 'metadata', id, ...values }, t);
         Object.assign(opt.dataset, values);
         cache.delete(opt);
         render();
@@ -279,13 +357,14 @@ export function recordings($, t, hooks) {
         message.textContent = t('Saved', '已保存');
         return;
       }
-      if (!words.value.trim()) throw new Error(t('Enter words or wait for transcription.', '请填写原话或等待转写完成。'));
+      if (!words.value.trim())
+        throw new Error(t('Enter words or wait for transcription.', '请填写原话或等待转写完成。'));
       if (changed) {
         if (!words.value.trim() || /<\|/.test(words.value) || /[\[\]<>]/.test(direction())) {
           throw new Error(t('Check the spoken words and cue.', '请填写原话，角色和语气请用下方控件设置。'));
         }
         const transcript = tag() + words.value.trim();
-        await library({action:'edit', id, transcript}, t);
+        await library({ action: 'edit', id, transcript }, t);
         original = opt.dataset.transcript = transcript;
         hooks.describe(opt, Number(opt.dataset.extra));
         $('clip-name').textContent = clipLabel(opt.dataset);
@@ -297,89 +376,128 @@ export function recordings($, t, hooks) {
         player.pause();
         await hooks.choose(opt.value, action, tag());
       }
-    } catch (err) { message.textContent = err.message; }
-    finally { list.inert = panel.inert = false; }
+    } catch (err) {
+      message.textContent = err.message;
+    } finally {
+      list.inert = panel.inert = false;
+    }
   }
-  for (const [id, action] of [['update-clip','save'],['use-clip','use'],['append-clip','append'],['insert-cue','insert']]) {
+  for (const [id, action] of [
+    ['update-clip', 'save'],
+    ['use-clip', 'use'],
+    ['append-clip', 'append'],
+    ['insert-cue', 'insert'],
+  ]) {
     $(id).onclick = () => apply(action);
   }
 
-  for (const input of [mood, search, tags, note]) input.onkeydown = event => {
-    if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
-  };
+  for (const input of [mood, search, tags, note])
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    };
   pick.onclick = () => folder.click();
-  stop.onclick = () => { stopped = true; };
-  folder.onchange = async () => {
-    const entries = folderEntries(folder.files);
-    folder.value = '';
+  stop.onclick = () => {
+    stopped = true;
+  };
+  async function upload({ target }) {
+    const entries = folderEntries(target.files);
+    target.value = '';
     if (!entries.length) {
       progress.textContent = t('No audio found.', '目录中没有支持的音频。');
       return;
     }
     stopped = false;
+    if (hooks.files) $('fileBtn').disabled = true;
     $('pick-notes').disabled = pick.disabled = true;
     stop.hidden = false;
     skipped.hidden = true;
     skipped.querySelector('ul').replaceChildren();
-    let done = 0, failed = 0;
-    const names = new Set(options().map(o => o.dataset.name));
+    let done = 0,
+      failed = 0;
+    const names = new Set(options().map((o) => o.dataset.name));
     const matched = matchNotes(notes, entries);
     notes.clear();
     $('notes-status').textContent = '';
-    for (const {file, name, note} of entries) {
-      progress.textContent = (done + failed) + ' / ' + entries.length + ' · ' + name;
+    for (const { file, name, note } of entries) {
+      progress.textContent = done + failed + ' / ' + entries.length + ' · ' + name;
 
       if (stopped) break;
       const duplicate = names.has(name);
       try {
         if (duplicate) throw new Error(t('Name already saved', '已存在同名参考'));
         if (name.length > 64 || !file.size || file.size > 128 * 1024 * 1024) {
-          throw new Error(t('Check filename or size', '请检查名称长度（最多 64 字）或文件大小（最多 128 MiB）'));
+          throw new Error(
+            t('Check filename or size', '请检查名称长度（最多 64 字）或文件大小（最多 128 MiB）'),
+          );
         }
         if (note?.size > 32768) throw new Error(t('Transcript too long', '原文过长'));
         const transcript = (await note?.text())?.trim() || matched.get(name);
         if (transcript?.includes('\uFFFD')) throw new Error(t('Use UTF-8 text', '请使用 UTF-8 文本'));
-        if (!transcript && !hooks.asr()) throw new Error(t('Add a matching .txt file', '请添加同名 .txt 或启用转写'));
+        if (!transcript && !hooks.asr())
+          throw new Error(t('Add a matching .txt file', '请添加同名 .txt 或启用转写'));
         const samples = await decodeMono(file, 30, t);
         const audio = await hooks.read(wavFile(samples, 44100));
-        const item = await library({name, audio, filename:file.name,
-          ...(transcript ? {action:'save', transcript} : {action:'enqueue'})}, t);
-        hooks.add({...item, transcript: transcript || ''});
+        const item = await library(
+          {
+            name,
+            audio,
+            filename: file.name,
+            ...(transcript ? { action: 'save', transcript } : { action: 'enqueue' }),
+          },
+          t,
+        );
+        hooks.add({ ...item, transcript: transcript || '' });
         names.add(name);
         done++;
         if (done <= 5 || done % 25 === 0) render();
       } catch (err) {
         failed++;
         const row = document.createElement('li');
-        row.textContent = name + ' · ' + (err.name === 'EncodingError'
-          ? t('Cannot decode audio. Try a WAV file.', '无法解码，请检查文件或转换为 WAV。') : err.message);
+        row.textContent =
+          name +
+          ' · ' +
+          (err.name === 'EncodingError'
+            ? t('Cannot decode audio. Try a WAV file.', '无法解码，请检查文件或转换为 WAV。')
+            : err.message);
         skipped.hidden = false;
         skipped.querySelector('ul').append(row);
       }
-
     }
     render();
     hooks.finish();
+    if (hooks.files) $('fileBtn').disabled = false;
     $('pick-notes').disabled = pick.disabled = false;
     stop.hidden = true;
-    progress.textContent = (stopped ? t('Stopped · ', '已停止 · ') : '') +
-      t('Saved ', '已保存 ') + done + t(' · Skipped ', ' · 跳过 ') + failed;
-  };
+    progress.textContent =
+      (stopped ? t('Stopped · ', '已停止 · ') : '') +
+      t('Saved ', '已保存 ') +
+      done +
+      t(' · Skipped ', ' · 跳过 ') +
+      failed;
+  }
+  folder.onchange = upload;
+  if (hooks.files) hooks.files.onchange = upload;
   return {
-    reset, render,
+    reset,
+    render,
     translate() {
       search.placeholder = t('File, transcript, tags or notes', '搜索文件名、原话、标签、备注');
       stars.textContent = t('Favorites', '只看收藏');
       tags.ariaLabel = tags.placeholder = t('Tags, e.g. lively', '标签，如 活泼 快语速');
       note.ariaLabel = note.placeholder = t('Private note', '备注（仅自己看）');
       mood.placeholder = t('Model cue, e.g. calm', '模型语气，如 俏皮');
-      $('cue-tip').textContent = t('Use the same number for the same speaker. Using a clip also saves edits.',
-        '同一角色用同一编号。标签和备注仅用于查找，不参与生成。');
+      $('cue-tip').textContent = t(
+        'Use the same number for the same speaker. Using a clip also saves edits.',
+        '同一角色用同一编号。标签和备注仅用于查找，不参与生成。',
+      );
       words.ariaLabel = t('Spoken words', '录音原话');
-      $('folder-tip').textContent = t('Up to 30 s each. Matching .txt or .lab first. ', '每段最长 30 秒，优先读取同名 .txt 或 .lab。') +
-        (hooks.asr() ? t('Once uploaded, clips transcribe in the background.', '上传后后台转写，点击录音优先处理。') : t('Transcription off.', '未启用转写。'));
+      $('folder-tip').textContent =
+        t('Up to 30 s each. Matching .txt or .lab first. ', '每段最长 30 秒，优先读取同名 .txt 或 .lab。') +
+        (hooks.asr()
+          ? t('Once uploaded, clips transcribe in the background.', '上传后后台转写，点击录音优先处理。')
+          : t('Transcription off.', '未启用转写。'));
       update();
       render();
-    }
+    },
   };
 }

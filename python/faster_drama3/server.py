@@ -25,9 +25,11 @@ from .session import _int
 
 _PAGES = {
     "/": ("index.html", "text/html"),
+    "/desk.css": ("desk.css", "text/css"),
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
-       for name in ("preview", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
+       for name in ("desk", "speech-engine", "history", "timing", "upload",
+                    "preview", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"
@@ -246,13 +248,15 @@ class Handler(BaseHTTPRequestHandler):
         pool = self.server.pool
         if self.path in _PAGES:
             name, mime = _PAGES[self.path]
+            if self.path == "/" and self.server.preview_library:
+                name = "desk.html"
             try:
                 data = files(__package__).joinpath("web").joinpath(name).read_bytes()
             except OSError:
                 raise Problem("Missing preview asset", status=404, code="not_found") from None
             self._headers(200, mime + "; charset=utf-8", len(data), **{
                 "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
-                                           "connect-src 'self'; media-src blob:; frame-ancestors 'none'; "
+                                           "connect-src 'self'; media-src blob:; img-src data:; frame-ancestors 'none'; "
                                            "base-uri 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
                 "Cross-Origin-Resource-Policy": "same-origin",

@@ -1,0 +1,1570 @@
+import { uploader } from './upload.js';
+let inspected;
+import { recordings, clipLabel } from './recordings.js';
+import { cueEditor, library as referenceAPI } from './studio.js';
+import { save } from './wav.js';
+import { Player } from './player.js';
+import { SpeechEngine, waveform } from './speech-engine.js';
+import { logger } from './timing.js';
+const logPerf = logger(notify);
+import { openHistory } from './history.js';
+document.body.classList.toggle('dark', matchMedia('(prefers-color-scheme: dark)').matches);
+const $ = (id) => document.getElementById(id);
+const icons = {
+  pen: 'M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11',
+  more: 'M5 12h.1M12 12h.1M19 12h.1',
+  folder: 'M3 6Q3 4 5 4H10L12 7H19Q21 7 21 9V18Q21 20 19 20H5Q3 20 3 18ZM3 10H21',
+  audio: 'M3 10V14M8 5V19M13 8V16M18 4V20M22 10V14',
+  play: 'M7 4L20 12 7 20Z',
+  pause: 'M8 5V19M16 5V19',
+  search: 'M20 20L15 15M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10',
+  refresh: 'M3 11a9 9 0 0 1 15.36-5.36L21 8M21 3v5h-5M21 13a9 9 0 0 1-15.36 5.36L3 16M3 21v-5h5',
+  star: 'M12 2L15 9 22 10 17 15 18 22 12 18 6 22 7 15 2 10 9 9Z',
+  moon: 'M20 15A9 9 0 0 1 9 3A9.2 9.2 0 1 0 20 15Z',
+  down: 'M12 3V16M6 10L12 16 18 10M4 18V21H20V18',
+};
+const icon = (k) =>
+  '<svg viewBox="0 0 24 24" aria-hidden="true" fill="' +
+  (k === 'play' ? 'currentColor' : 'none') +
+  '" stroke="currentColor" stroke-width="' +
+  (k === 'pause' || k === 'more' ? 3 : 1.7) +
+  '" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+  icons[k] +
+  '"/></svg>';
+document.querySelectorAll('[data-icon]').forEach((e) => (e.innerHTML = icon(e.dataset.icon)));
+
+$('theme').innerHTML = icon('moon');
+$('theme').onclick = () => document.body.classList.toggle('dark');
+const script = $('text');
+const button = (label, cls, fn) => {
+  let b = document.createElement('button');
+  b.textContent = label;
+  b.className = cls;
+  b.onclick = fn;
+  return b;
+};
+function notify(v) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = v;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 2100);
+}
+
+let toastTimer;
+const pad = (n) => String(n).padStart(3, '0');
+const plain = (s) => s.replace(/\[[^\]]*\]|<[^>]*>/g, '').trim();
+function key(t) {
+  return [t.actor, t.text, t.seed, ...t.refs.map(refName)].join(' ').toLowerCase();
+}
+function snapshot(t) {
+  return { actor: t.actor, refs: [...t.refs], seed: t.seed, text: t.text };
+}
+let current = 1,
+  count = 1,
+  scope = 1;
+const lines = [{ id: 1, takes: [], draft: { actor: '默认音色', refs: [], text: '', seed: 17 } }];
+const line = () => lines[current - 1],
+  draft = () => line().draft;
+let storage = null;
+function persist(items, remove = false) {
+  if (!storage) return;
+  storage.write(items, remove).catch(() => {
+    $('saveState').textContent = '保存失败，请及时下载';
+  });
+}
+function loadTakes(items) {
+  const groups = new Map();
+  for (const t of items) {
+    const p = plain(t.text);
+    if (!groups.has(p)) groups.set(p, { id: groups.size + 1, takes: [], lastText: p });
+    const g = groups.get(p);
+    t.line = g.id;
+    g.takes.push(t);
+    if (['running', 'waiting'].includes(t.job)) t.job = 'failed';
+  }
+  if (groups.size) lines.splice(0, 1, ...groups.values());
+  indexAll();
+  if (all.length) {
+    current = all[0].line;
+    for (const g of lines) {
+      g.draft = snapshot(g.takes[0]);
+      g.draft.seed = (Math.max(...g.takes.slice(0, 5).map((t) => t.seed)) + 1) >>> 0;
+    }
+  }
+}
+function addActor(actor) {
+  if (!actors.has(actor)) {
+    actors.add(actor);
+    $('cast').add(new Option(actor, actor));
+  }
+}
+const actors = new Set();
+let all = [];
+function indexLine(l) {
+  l.saved = 0;
+  l.ready = 0;
+  for (const t of l.takes)
+    if (!t.job) {
+      l.ready++;
+      if (t.star) l.saved++;
+    }
+  l.star = l.saved > 0;
+}
+function indexAll() {
+  all = [];
+  for (const l of lines) {
+    l.takes.sort((a, b) => b.round - a.round || a.n - b.n);
+    for (const t of l.takes) Object.defineProperty(t, 'key', { value: key(t), configurable: true });
+    indexLine(l);
+    all.push(...l.takes);
+  }
+  all.sort((a, b) => (b.time || 0) - (a.time || 0) || b.line - a.line || b.round - a.round || a.n - b.n);
+}
+
+let library = false,
+  managing = false,
+  matched = [],
+  expanded = new Set([current]);
+const selected = new Set();
+function listView(id, height, make) {
+  const root = $(id),
+    nodes = new Map();
+  let scrolled = false;
+  root.addEventListener(
+    'scroll',
+    () => {
+      scrolled = root.scrollTop !== 0;
+    },
+    { passive: true },
+  );
+  const blocks = new Set(),
+    pool = new Map();
+  function getRow(entry) {
+    const mode = String(library) + scope + managing + (entry.job || '');
+    let row = pool.get(entry);
+    if (!row || row.mode !== mode) {
+      row = make(entry);
+      row.mode = mode;
+      // Keep a few viewports for quick backtracking without retaining every visited waveform.
+      if (pool.size >= 96) pool.delete(pool.keys().next().value);
+      pool.set(entry, row);
+      row.entry = entry;
+      row.classList.add('item');
+    } else if (!entry.job) {
+      {
+        const keep = row.querySelector('.keep');
+        if (keep.classList.contains('on') !== !!entry.star) {
+          keep.classList.toggle('on', !!entry.star);
+          keep.title = keep.ariaLabel = entry.star ? '取消收藏' : '收藏';
+        }
+      }
+      if (row.classList.contains('playing') !== (playing === entry)) {
+        row.classList.toggle('playing', playing === entry);
+        row.querySelector('.play').innerHTML = icon(playing === entry ? 'pause' : 'play');
+      }
+      if (row.wave) {
+        row.wave.anim?.cancel();
+        row.wave.anim = null;
+      }
+      row.classList.remove('waiting');
+    }
+    return row;
+  }
+  function clear(block) {
+    for (const node of block.children) {
+      if (node.wave?.anim) {
+        node.wave.anim.cancel();
+        node.wave.anim = null;
+      }
+      nodes.delete(node.entry);
+    }
+    block.replaceChildren();
+  }
+  function mount(block) {
+    if (block.childElementCount) return;
+    const f = document.createDocumentFragment();
+    for (const entry of block.items) {
+      if (entry.kind) {
+        entry.header = make(entry);
+        entry.header.classList.add('item');
+        entry.body = el('div', 'takes');
+        const section = el('div', 'utterance');
+        section.append(entry.header, entry.body);
+        f.append(section);
+        if (entry.open) open(entry, !block.start);
+        continue;
+      }
+      const row = getRow(entry);
+      nodes.set(entry, row);
+      if (row.box) row.box.checked = selected.has(entry);
+      {
+        const prev = block.data[block.start + f.childElementCount - 1];
+        row.classList.toggle('divider', !!prev && prev.round !== entry.round && prev.line === entry.line);
+      }
+      if (entry === playing && loading) row.classList.add('waiting');
+      f.append(row);
+    }
+    block.append(f);
+    if (progress) updateProgress();
+  }
+  const watch = new IntersectionObserver(
+    (entries) => {
+      const start = performance.now();
+      for (const e of entries) {
+        const b = e.target;
+        if (!blocks.has(b)) continue;
+        if (b.heads) {
+          if (e.isIntersecting) {
+            mount(b);
+            watch.unobserve(b);
+          }
+          continue;
+        }
+        if (e.isIntersecting) mount(b);
+        else if (b.childElementCount && !b.contains(document.activeElement)) clear(b);
+      }
+      logPerf(id, start);
+    },
+    { root, rootMargin: '320px 0px' },
+  );
+  function chunks(dest, data, size, immediate) {
+    for (let i = 0; i < data.length; i += 12) {
+      const block = el('div', 'chunk');
+      block.data = data;
+      block.start = i;
+      block.items = data.slice(i, i + 12);
+      block.style.height = block.items.length * size + 'px';
+      blocks.add(block);
+      dest.append(block);
+      if (immediate && i === 0) mount(block);
+      if (data.length > 12 || !immediate) watch.observe(block);
+    }
+  }
+  function open(group, immediate) {
+    const content = group.body;
+    if (group.open) chunks(content, group.items, 44, immediate);
+    else {
+      for (const b of content.children) {
+        watch.unobserve(b);
+        blocks.delete(b);
+        clear(b);
+      }
+      content.replaceChildren();
+    }
+  }
+  let headers = new Map();
+  return {
+    patch(t) {
+      const old = nodes.get(t);
+      if (!old) return;
+      const next = getRow(t);
+      if (next === old) return;
+      next.classList.toggle('divider', old.classList.contains('divider'));
+      old.replaceWith(next);
+      nodes.set(t, next);
+    },
+    toggle(key) {
+      const start = performance.now(),
+        g = headers.get(key);
+      if (!g) return;
+      if (g.open) {
+        const y = g.header.parentNode.offsetTop;
+        if (root.scrollTop > y) root.scrollTop = y;
+      }
+      g.open = !g.open;
+      if (g.open) expanded.add(key);
+      else expanded.delete(key);
+      g.header.firstChild.setAttribute('aria-expanded', g.open);
+      open(g, true);
+      logPerf(id, start);
+    },
+    set(data, reset = false, focus = null) {
+      const start = performance.now();
+      const rewind = reset && (scrolled || root.scrollTop > 0);
+      watch.disconnect();
+      blocks.clear();
+      nodes.clear();
+
+      // A pooled child must not hold the old list (including sibling blocks) alive.
+      for (const row of pool.values()) row.remove();
+      for (const g of headers.values()) g.header?.remove();
+      headers.clear();
+      root.replaceChildren();
+      const out = document.createDocumentFragment();
+      if (!data.length) out.append(el('div', 'empty', library ? '暂无匹配的收藏' : '暂无匹配项'));
+      else if (data[0].kind) {
+        for (const g of data) headers.set(g.items[0].line, g);
+        for (let i = 0, end; i < data.length; i = end) {
+          end = i + 1;
+          let px = 36 + (data[i].open ? 44 * data[i].items.length : 0);
+          while (end < data.length && px < 396 && !data[end].open) {
+            end++;
+            px += 36;
+          }
+          const b = el('div', 'groupBlock');
+          b.heads = true;
+          b.start = i;
+          b.items = data.slice(i, end);
+          b.style.minHeight = b.items.length * 36 + 'px';
+          blocks.add(b);
+          out.append(b);
+          if (!i || b.items.some((g) => g.open)) mount(b);
+          else watch.observe(b);
+        }
+      } else chunks(out, data, height, true);
+      root.append(out);
+      if (focus) root.scrollTop = Math.max(0, (data.indexOf(focus) - 1) * height);
+      else if (rewind) root.scrollTop = 0;
+      logPerf(id, start);
+    },
+    get(entry) {
+      return nodes.get(entry);
+    },
+    each(fn) {
+      for (const [entry, n] of nodes) fn(n, entry);
+    },
+  };
+}
+const el = (tag, cls = '', s = '') => {
+  let d = document.createElement(tag);
+  d.className = cls;
+  d.textContent = s;
+  return d;
+};
+const ib = (name, title, fn, cls = 'ghost') => {
+  let b = button('', cls, fn);
+  b.innerHTML = icon(name);
+  b.title = title;
+  b.ariaLabel = title;
+  if (name === 'more') b.setAttribute('aria-haspopup', 'menu');
+  return b;
+};
+const words = (s) => s.trim().toLowerCase().split(/\s+/).filter(Boolean);
+function showBook() {
+  $('done').textContent = '';
+
+  $('stats').textContent = lines.length + ' 句 · ' + refDB.size + ' 参考 · ' + all.length + ' 条结果';
+}
+
+let playing = null,
+  player = null,
+  playId = 0,
+  loading = false;
+function state(t) {
+  const node = results.get(t);
+  if (!node) return;
+  const on = t === playing,
+    b = node.querySelector('.play');
+  node.classList.toggle('playing', on);
+  node.classList.toggle('waiting', on && loading);
+  b.innerHTML = icon(on ? 'pause' : 'play');
+  if (node.wave) {
+    node.wave.anim?.cancel();
+    node.wave.anim = null;
+  }
+}
+function halt() {
+  playId++;
+  const old = playing;
+  playing = null;
+  loading = false;
+  progress = null;
+  if (player) {
+    player.onended = player.onloadedmetadata = player.onplaying = player.onwaiting = null;
+    player.pause();
+    if (player.src.startsWith('blob:')) URL.revokeObjectURL(player.src);
+  }
+  if (old) state(old);
+}
+async function play(t, ratio) {
+  if (t === playing && ratio == null) {
+    halt();
+    return;
+  }
+  stopLive();
+  $('quick-play').pause();
+  halt();
+  playing = t;
+  loading = true;
+  state(t);
+  const id = playId,
+    start = performance.now();
+  const a = (player ??= new Audio());
+  a.onended = halt;
+  a.onwaiting = () => {
+    if (id === playId) {
+      loading = true;
+      progress = null;
+      state(t);
+    }
+  };
+  a.onplaying = () => {
+    if (id !== playId) return;
+    logPerf('playback-start', start);
+    loading = false;
+    state(t);
+    if (t.round) {
+      progress = { duration: a.duration, pos: () => a.currentTime / a.duration };
+      updateProgress();
+    }
+  };
+  a.onloadedmetadata = () => {
+    if (id === playId) {
+      logPerf('playback-metadata', start);
+      if (ratio) a.currentTime = ratio * a.duration;
+    }
+  };
+  a.src = URL.createObjectURL(t.audio);
+  const ready = a.play();
+  logPerf('playback-submit', start);
+  try {
+    await ready;
+  } catch {
+    if (id === playId) {
+      halt();
+      notify('无法播放该格式，请试试 WAV 或 MP3');
+    }
+  }
+}
+let progress = null;
+function updateProgress() {
+  const w = results.get(playing)?.wave;
+  if (!w || !progress || w.anim) return;
+  const x = progress.pos();
+  if (Number.isFinite(x) && Number.isFinite(progress.duration))
+    w.anim = w.firstChild.animate(
+      [{ transform: 'scaleX(' + Math.min(1, x) + ')' }, { transform: 'scaleX(1)' }],
+      { duration: Math.max(0, (1 - x) * progress.duration * 1000), fill: 'forwards' },
+    );
+}
+const refDB = new Map();
+const refName = (id) => refDB.get(id)?.dataset.name || '参考已移除';
+const lang = (en, zh) => zh;
+const engine = new SpeechEngine();
+const stream = new Player();
+let pendingStream = false;
+let live = null,
+  asr = false;
+function readWav(file) {
+  if (!file?.size || file.size > 16 * 1024 * 1024) {
+    throw new Error('请选择不超过 16 MiB 的 WAV 文件。');
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function addRef(item) {
+  const opt = new Option(item.name, '#' + item.id);
+  Object.assign(opt.dataset, {
+    name: item.name,
+    filename: item.filename || '',
+    tags: item.tags || '',
+    note: item.note || '',
+    starred: item.starred ? '1' : '',
+    transcript: item.transcript || '',
+    failed: item.failed ? '1' : '',
+    extra: item.extra || 0,
+  });
+  refDB.set(item.id, opt);
+  $('favorites').append(opt);
+}
+function sync(entry) {
+  const on = draft().refs.includes(entry.opt.value.slice(1));
+  entry.classList.toggle('chosen', on);
+  const b = entry.lastChild;
+  b.setAttribute('aria-pressed', on);
+  b.title = b.ariaLabel = on ? '移除参考' : '添加参考';
+}
+function edited() {
+  const [id, ...others] = draft().refs;
+  $('saveMix').hidden = !others.length && !Number(refDB.get(id)?.dataset.extra);
+  $('saveMix').textContent = others.length ? '保存组合' : '解除组合';
+  const d = draft();
+  $('source').replaceChildren();
+  for (const id of d.refs) {
+    const label = clipLabel(refDB.get(id)?.dataset || { name: refName(id) });
+    const b = button(label + ' ×', '', () => toggleRef(id));
+    b.title = '移除 ' + refName(id);
+    $('source').append(b);
+  }
+  $('clearVoice').classList.toggle('active', !d.refs.length);
+  $('clearVoice').textContent = d.refs.length ? '清空参考' : '默认音色';
+  document.querySelectorAll('.clip-row').forEach(sync);
+  $('version').textContent = '';
+}
+function toggleRef(id) {
+  const d = draft();
+  if (d.refs.includes(id)) d.refs = d.refs.filter((k) => k !== id);
+  else if (d.refs.length < 16) d.refs.push(id);
+  else return notify('最多选取 16 条参考');
+  edited();
+}
+$('clearVoice').onclick = () => {
+  draft().refs = [];
+  edited();
+};
+$('fileBtn').onclick = () => $('files').click();
+const shelf = recordings($, lang, {
+  files: $('files'),
+  read: readWav,
+  add: addRef,
+  asr: () => asr,
+  busy: () => false,
+  finish: () => {},
+  describe: () => {},
+  listening: (id) => {
+    inspected = id;
+    halt();
+    stopLive();
+  },
+  toggle: toggleRef,
+  sync,
+  edited(value) {
+    engine.refs.delete(value.slice(1));
+    edited();
+  },
+  async choose(value, action, tag) {
+    const id = value.slice(1);
+    if (action === 'use') {
+      const clips = Number(refDB.get(id)?.dataset.extra)
+        ? (await referenceAPI({ action: 'read', id }, lang)).clips
+        : [];
+      draft().refs = [id, ...(clips || [])];
+    } else if (!draft().refs.includes(id)) {
+      if (draft().refs.length >= 16) throw Error('最多选取 16 条参考');
+      draft().refs.push(id);
+    }
+    edited();
+    $('inspect').close();
+    if (action === 'insert') {
+      script.setRangeText(tag, script.selectionStart, script.selectionEnd, 'end');
+      script.focus();
+      update();
+    }
+  },
+});
+uploader(
+  $,
+  readWav,
+  (item) => {
+    addRef(item);
+    draft().refs = [item.id];
+    $('find-clip').value = '';
+    shelf.render();
+    edited();
+  },
+  () => {
+    halt();
+    stopLive();
+  },
+  () => asr,
+);
+$('saveMix').onclick = async () => {
+  const [id, ...clips] = draft().refs;
+  const opt = refDB.get(id);
+  if (!opt) return;
+  try {
+    await referenceAPI({ action: 'combine', id, clips }, lang);
+    opt.dataset.extra = clips.length;
+    edited();
+    notify(clips.length ? '组合已保存，点击首条录音使用组合' : '已解除组合');
+  } catch (e) {
+    notify(e.message);
+  }
+};
+$('deleteRef').onclick = async () => {
+  const id = inspected;
+  const msg = $('clip-status');
+  if ([...pending, ...active.keys()].some((t) => t.refs.includes(id))) {
+    msg.textContent = '队列正在使用这条参考';
+    return;
+  }
+  if (!confirm('删除参考录音「' + refName(id) + '」？')) return;
+  try {
+    await referenceAPI({ action: 'remove', id }, lang);
+    refDB.get(id)?.remove();
+    refDB.delete(id);
+    engine.refs.delete(id);
+    for (const l of lines) l.draft.refs = l.draft.refs.filter((k) => k !== id);
+    shelf.reset();
+    shelf.render();
+    edited();
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+};
+$('residency').onchange = async (e) => {
+  const b = e.target;
+  b.disabled = true;
+  try {
+    const r = await fetch('/preview/residency', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resident: b.value === 'resident' }),
+    });
+    if (!r.ok) throw Error('显存策略切换失败');
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    b.disabled = false;
+    status();
+  }
+};
+$('close-ref').onclick = () => $('inspect').close();
+$('inspect').onclose = () => {
+  $('clip-list').after($('clip-status'));
+  $('quick-play').pause();
+  $('clip-status').textContent = '';
+};
+function stopLive() {
+  if (live) {
+    live = null;
+    stream.pause();
+  }
+}
+async function status() {
+  try {
+    const s = await engine.health();
+    asr = !!s.asr;
+    $('residency').hidden = !s.idle_control;
+    if (!$('residency').disabled) $('residency').value = s.residency?.idle_s == null ? 'resident' : 'idle';
+    $('mode').textContent = s.active
+      ? '生成中'
+      : s.residency?.phase === 'suspended'
+        ? '显存已释放'
+        : '引擎就绪 · ' + engine.lanes + ' 路';
+  } catch {
+    $('mode').textContent = '引擎未连接';
+  }
+}
+$('warmup').onclick = async () => {
+  const b = $('warmup');
+  if (pending.size || active.size) return notify('请在队列空闲时预热');
+  b.disabled = true;
+  b.textContent = '预热中';
+  $('generate').disabled = true;
+  try {
+    const task = prepare();
+    await engine.run({ ...task, text: '你好，欢迎来试听。' }, AbortSignal.timeout(120000), null, true);
+    notify('预热完成');
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    b.disabled = false;
+    b.textContent = '预热';
+    $('generate').disabled = false;
+    status();
+  }
+};
+function prepare() {
+  const item = snapshot(draft());
+  item.transcripts = item.refs.map((id) => {
+    const opt = refDB.get(id);
+    if (!opt) throw Error('参考已移除，请重新选择');
+    if (!opt.dataset.transcript) throw Error('参考还没有原话，请等转写完成或手动填写');
+    return opt.dataset.transcript;
+  });
+  item.actor = item.refs.length
+    ? [...new Set(item.refs.map((id) => refName(id).split('/')[0]))].join(' + ')
+    : '默认音色';
+  return item;
+}
+$('stream').onclick = () => {
+  const b = $('stream');
+  const enabled = b.getAttribute('aria-pressed') !== 'true';
+  b.setAttribute('aria-pressed', enabled);
+  if (!enabled) stopLive();
+};
+
+function bindFilter(field, refresh) {
+  let composing = false,
+    committed = null;
+  field.addEventListener('compositionstart', () => {
+    composing = true;
+  });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    committed = field.value;
+    refresh(true);
+    setTimeout(() => {
+      committed = null;
+    }, 0);
+  });
+  field.oninput = (e) => {
+    if (!composing && !e.isComposing && field.value !== committed) refresh(true);
+  };
+}
+function saveAudio(t) {
+  save(t.audio, 'Drama3-' + pad(t.line) + '-' + t.round + variant(t) + '-' + t.seed + '.wav');
+}
+function variant(t) {
+  return String.fromCharCode(64 + t.n);
+}
+function takeRow(t) {
+  const row = el('div', playing === t ? 'playing' : '');
+  const info = el('div', 'takeinfo');
+  row.classList.add('take');
+
+  const top = el('div', 'trunc take-label');
+  top.append(el('b', '', t.actor), el('small', 'variant', library ? t.round + variant(t) : variant(t)));
+  if (scope && !library) {
+    const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g);
+    if (tags) top.append(el('small', 'tone', tags.join(' ')));
+    info.append(top);
+  } else info.append(top, el('div', 'meta', t.text));
+  info.title =
+    '第 ' +
+    t.round +
+    ' 轮 · ' +
+    variant(t) +
+    '\n' +
+    t.text +
+    '\n' +
+    t.refs.map(refName).join(' + ') +
+    '\n种子 ' +
+    t.seed;
+  info.style.cursor = 'pointer';
+  if (t.job) {
+    info.style.cursor = 'default';
+    return jobRow(t, info);
+  }
+  info.onclick = () => play(t);
+  const wrap = (row.wave = el('div', 'grow wave'));
+  wrap.append(el('i'));
+  wrap.onclick = (e) => play(t, (e.clientX - wrap.getBoundingClientRect().left) / wrap.clientWidth);
+  wrap.style.maskImage = waveform(t.peaks);
+  const keep = ib(
+    'star',
+    t.star ? '取消收藏' : '收藏',
+    () => {
+      t.star = !t.star;
+      keep.classList.toggle('on', t.star);
+      keep.title = keep.ariaLabel = t.star ? '取消收藏' : '收藏';
+      changed(t);
+    },
+    'ghost keep' + (t.star ? ' on' : ''),
+  );
+  if (managing) {
+    const box = (row.box = el('input'));
+    box.type = 'checkbox';
+    box.ariaLabel = '选择 ' + t.line + ' · ' + t.round + variant(t);
+    box.onchange = () => {
+      if (box.checked) selected.add(t);
+      else selected.delete(t);
+      selectionStatus();
+    };
+    row.append(box);
+  }
+  if (library) top.prepend(el('small', 'takeID', pad(t.line)));
+  row.append(
+    ib(playing === t ? 'pause' : 'play', '播放第 ' + t.round + ' 轮 ' + variant(t), () => play(t), 'play'),
+    info,
+    wrap,
+    el('small', 'duration', t.duration.toFixed(1) + ' s'),
+    keep,
+    ib('down', '下载 WAV', () => saveAudio(t)),
+    ib('more', '更多操作', (e) => more(t, e.currentTarget)),
+  );
+  return row;
+}
+const headerCache = new Map();
+function paintGroupStar(id) {
+  const h = headerCache.get(id);
+  if (!h) return;
+  const b = h.children[1],
+    { ready, saved } = lines[id - 1],
+    full = ready > 0 && saved === ready;
+  const mode = full ? 'true' : saved ? 'mixed' : 'false';
+  const label = !ready
+    ? '还没有生成完成的录音'
+    : (full ? '取消整句收藏' : '收藏整句') + ' · 已收藏 ' + saved + ' / ' + ready;
+  if (b.title === label) return;
+  b.disabled = !ready;
+  b.title = b.ariaLabel = label;
+  b.classList.toggle('on', full);
+  b.setAttribute('aria-pressed', mode);
+  b.lastChild.textContent = saved || '';
+}
+function starLine(id) {
+  const l = lines[id - 1],
+    on = l.saved < l.ready;
+  const items = l.takes.filter((t) => !t.job && !!t.star !== on);
+  function apply() {
+    for (const t of items) {
+      t.star = on;
+      const b = results.get(t)?.querySelector('.keep');
+      if (b) {
+        b.classList.toggle('on', on);
+        b.ariaLabel = b.title = on ? '取消收藏' : '收藏';
+      }
+    }
+    indexLine(l);
+    paintGroupStar(id);
+    persist(items);
+    notify((on ? '已收藏 ' : '已取消收藏 ') + items.length + ' 条');
+  }
+  if (on && !hasFilter()) return apply();
+  const d = $('unstar');
+  d.querySelector('h2').textContent = on ? '收藏整句？' : '取消整句收藏？';
+  $('unstarText').textContent =
+    '「' +
+    plain(l.takes[0].text) +
+    '」' +
+    (on ? '将新增收藏 ' : '将取消收藏 ') +
+    items.length +
+    ' 条，包含所有轮次和角色。';
+  $('unstarAll').textContent = on ? '收藏整句' : '取消全部收藏';
+  $('unstarAll').classList.toggle('danger', !on);
+  $('unstarAll').onclick = () => {
+    d.close();
+    apply();
+  };
+  d.showModal();
+}
+function renderResult(g) {
+  if (!g.kind) return takeRow(g);
+  const t = g.items[0],
+    id = t.line;
+  let outer = headerCache.get(id);
+  if (!outer) {
+    outer = el('div', 'foldrow');
+    const b = button('', 'fold', () => results.toggle(id));
+    b.append(el('span', 'chev'), el('span', 'trunc grow'), el('small', 'total'));
+    const fav = ib('star', '收藏整句', () => starLine(id), 'groupStar');
+    fav.append(el('span'));
+    outer.append(
+      b,
+      fav,
+      ib('more', '整句操作', (e) => lineMenu(id, e.currentTarget), 'lineMenu'),
+    );
+    headerCache.set(id, outer);
+  }
+  const b = outer.firstChild;
+  if (b.ariaExpanded !== String(g.open)) b.setAttribute('aria-expanded', g.open);
+  const title = plain(t.text),
+    total = groupCount(id, g.items.length);
+  outer.total = g.items.length;
+  paintGroupStar(id);
+  if (b.children[1].textContent !== title) b.children[1].textContent = title;
+  if (b.lastChild.textContent !== total) b.lastChild.textContent = total;
+
+  return outer;
+}
+const results = listView('results', 52, renderResult);
+function changed(t) {
+  indexLine(lines[t.line - 1]);
+  paintGroupStar(t.line);
+  if (library) showTakes();
+  persist([t]);
+}
+function showTakes(reset = false) {
+  const q = words($('search').value),
+    r = +$('round').value;
+  const actor = $('cast').value;
+  const fast = !library && scope && !actor && !q.length && !r;
+  const data = fast
+    ? all
+    : (scope || library ? all : line().takes).filter(
+        (t) =>
+          (!library || t.star) &&
+          (!actor || actor === t.actor) &&
+          (!r || r === t.round) &&
+          (!q.length || (q.length === 1 ? t.key.includes(q[0]) : q.every((w) => t.key.includes(w)))),
+      );
+  matched = data;
+  if (managing) {
+    if (selected.size) {
+      const seen = new Set(data);
+      for (const t of selected) if (!seen.has(t)) selected.delete(t);
+    }
+    selectionStatus();
+  }
+  if (library) {
+    $('takeCount').textContent = data.length + ' 条';
+    results.set(data, reset);
+    return;
+  }
+  if (!scope) {
+    $('takeCount').textContent = data.length + ' 条';
+    results.set(data, reset);
+    return;
+  }
+  const filtered = !!(actor || q.length || r),
+    groups = new Map(),
+    rows = [];
+  if (fast) {
+    for (const l of lines)
+      if (l.takes.length) groups.set(l.id, { kind: 'head', items: l.takes, filtered: false });
+  } else
+    for (const t of data) {
+      let g = groups.get(t.line);
+      if (!g) groups.set(t.line, (g = { kind: 'head', items: [] }));
+      g.items.push(t);
+    }
+  const keys = [...groups.keys()];
+  if (fast) keys.sort((a, b) => (lines[b - 1].takes[0].time || 0) - (lines[a - 1].takes[0].time || 0) || b - a);
+  if (!filtered && groups.has(current)) keys.unshift(...keys.splice(keys.indexOf(current), 1));
+  if (reset) {
+    expanded.clear();
+    if (keys.length) expanded.add(keys[0]);
+  }
+  for (const id of keys) {
+    const g = groups.get(id);
+    g.open = expanded.has(id);
+    rows.push(g);
+  }
+  $('takeCount').textContent = groups.size + ' 句 · ' + data.length + ' 条';
+  results.set(rows, reset);
+}
+function filters() {
+  Array.from($('scope').children).forEach((e, i) => e.classList.toggle('active', i === scope));
+  $('cast').value = $('search').value = '';
+  const max = (scope || library ? all : line().takes).reduce((m, t) => Math.max(m, t.round), 0);
+  $('round').replaceChildren(new Option('全部轮次', '0'));
+  for (let r = max; r >= 1; r--) $('round').add(new Option('第 ' + r + ' 轮', r));
+  showTakes(true);
+}
+Array.from($('scope').children).forEach(
+  (b, i) =>
+    (b.onclick = () => {
+      scope = i;
+      filters();
+    }),
+);
+bindFilter($('search'), showTakes);
+$('cast').onchange = $('round').onchange = () => showTakes(true);
+
+function update() {
+  draft().text = script.value;
+  $('length').textContent = plain(script.value).length + ' 字';
+}
+function loadEditor() {
+  const d = draft();
+  $('heading').textContent = '配音台词';
+  script.value = d.text;
+  $('seed').value = d.seed;
+  edited();
+  update();
+}
+function restore(t) {
+  const same = current === t.line && !scope;
+  current = t.line;
+  line().draft = snapshot(t);
+  loadEditor();
+  if (!same) {
+    scope = 0;
+    filters();
+    results.set(line().takes, false, t);
+  }
+  showBook(false, true);
+  $('version').textContent = '已填入 ' + t.round + variant(t);
+}
+$('seed').oninput = () => {
+  draft().seed = Number($('seed').value) >>> 0;
+};
+$('random').onclick = () => {
+  $('seed').value = Math.floor(Math.random() * 99999);
+  $('seed').oninput();
+};
+$('addLine').onclick = () => {
+  script.value = '';
+  update();
+  script.focus();
+};
+const pending = new Set(),
+  active = new Map(),
+  byLine = new Map();
+let newest = null;
+function groupCount(id, n) {
+  const busy = byLine.get(id) || 0;
+  if (!busy) return n + ' 条';
+  let running = 0;
+  for (const t of active.keys()) if (t.line === id) running++;
+  return [running ? running + ' 生成中' : '', busy > running ? busy - running + ' 等待' : '']
+    .filter(Boolean)
+    .join(' · ');
+}
+function warnPending(e) {
+  e.preventDefault();
+  e.returnValue = true;
+}
+function queueLabel() {
+  if (active.size || pending.size) window.addEventListener('beforeunload', warnPending);
+  else window.removeEventListener('beforeunload', warnPending);
+  const a = active.size,
+    w = pending.size;
+  $('jobs').textContent = [a ? a + ' 生成中' : '', w ? w + ' 等待' : ''].filter(Boolean).join(' · ');
+}
+function refreshTask(t) {
+  results.patch(t);
+  const h = headerCache.get(t.line);
+  if (h?.isConnected) h.querySelector('.total').textContent = groupCount(t.line, h.total);
+  persist([t]);
+}
+function dropTasks(items) {
+  for (const t of items) {
+    if (!pending.delete(t) && !active.has(t)) continue;
+    active.get(t)?.abort();
+    active.delete(t);
+    if (live === t) stopLive();
+    t.job = 'cancelled';
+    const n = byLine.get(t.line) - 1;
+    if (n) byLine.set(t.line, n);
+    else byLine.delete(t.line);
+  }
+  pump();
+}
+function enqueue(t) {
+  t.job = 'waiting';
+  pending.add(t);
+  byLine.set(t.line, (byLine.get(t.line) || 0) + 1);
+}
+function complete(t, state) {
+  if (!pending.delete(t) && !active.has(t)) return;
+  if (state) {
+    active.get(t)?.abort();
+    if (live === t) stopLive();
+  }
+  active.delete(t);
+  const left = byLine.get(t.line) - 1;
+  if (left) byLine.set(t.line, left);
+  else byLine.delete(t.line);
+  if (state) t.job = state;
+  else {
+    delete t.job;
+    lines[t.line - 1].ready++;
+    paintGroupStar(t.line);
+  }
+  refreshTask(t);
+  pump();
+}
+function pump() {
+  if (pendingStream) return;
+  while (active.size < engine.lanes && pending.size) {
+    const t = pending.values().next().value;
+    pending.delete(t);
+    t.job = 'running';
+    const controller = new AbortController();
+    active.set(t, controller);
+    refreshTask(t);
+    engine
+      .run(t, controller.signal, (chunk) => {
+        if (live === t) stream.push(chunk);
+      })
+      .then((result) => {
+        if (active.get(t) !== controller) return;
+        Object.assign(t, result);
+        complete(t, null);
+      })
+      .catch((error) => {
+        if (active.get(t) !== controller) return;
+        t.error = error.message;
+        complete(t, 'failed');
+        notify(t.error);
+      });
+  }
+  queueLabel();
+}
+function jobRow(t, info) {
+  const row = el('div', 'take');
+  const busy = ['waiting', 'running'].includes(t.job);
+  const msg = { waiting: '等待中', running: '生成中', cancelled: '已取消', failed: '未完成' };
+  const act = button(busy ? '取消' : '重试', busy ? 'cancel' : 'retry', () => {
+    if (busy) complete(t, 'cancelled');
+    else {
+      enqueue(t);
+      refreshTask(t);
+      pump();
+    }
+  });
+  row.append(el('span', 'actions'), info, el('small', 'status ' + t.job, msg[t.job]), act);
+  if (t.error && !busy) row.title = t.error;
+  if (!busy) row.append(ib('more', '更多操作', (e) => more(t, e.currentTarget)));
+  return row;
+}
+function hasFilter() {
+  return !!($('search').value.trim() || $('cast').value || +$('round').value);
+}
+function jumpToLatest() {
+  if (!newest || !all.includes(newest)) {
+    $('jump').hidden = true;
+    return;
+  }
+  if (managing) manage(false);
+  if (current !== newest.line) {
+    current = newest.line;
+    loadEditor();
+  }
+  scope = 1;
+  filters();
+  $('jump').hidden = true;
+}
+$('jump').onclick = jumpToLatest;
+
+function counts() {
+  $('counts').replaceChildren(
+    ...[1, 3, 5].map((n) =>
+      button(n === 1 ? '单条' : n + ' 条', count === n ? 'active' : '', () => {
+        count = n;
+        counts();
+      }),
+    ),
+  );
+}
+$('generate').onclick = () => {
+  if (!plain(script.value)) return notify('请填写台词');
+  if (!$('seed').reportValidity()) return;
+  const stay = playing || managing || hasFilter() || $('results').scrollTop > 0;
+  update();
+  let d;
+  try {
+    d = prepare();
+  } catch (e) {
+    return notify(e.message);
+  }
+  addActor(d.actor);
+  const p = plain(d.text);
+  let target = lines.find((x) => plain(x.takes[0]?.text || x.lastText || '') === p);
+  if (!target && !line().takes.length && !line().lastText) target = line();
+  if (!target) {
+    target = { id: lines.length + 1, draft: d, takes: [] };
+    lines.push(target);
+  }
+  current = target.id;
+  target.draft = d;
+  target.lastText = p;
+  const l = line(),
+    round = Math.max(l.maxRound || 0, l.takes[0]?.round || 0) + 1,
+    time = Date.now();
+  const batch = Array.from({ length: count }, (_, i) => {
+    const t = {
+      ...snapshot(draft()),
+      seed: (draft().seed + i) >>> 0,
+      line: current,
+      round,
+      n: i + 1,
+      uid: crypto.randomUUID(),
+      time,
+      transcripts: d.transcripts,
+    };
+    Object.defineProperty(t, 'key', { value: key(t), configurable: true });
+    return t;
+  });
+  l.maxRound = round;
+  l.takes.unshift(...batch);
+  if (stay && matched === all) matched = all.slice();
+  all.unshift(...batch);
+  draft().seed = (draft().seed + count) >>> 0;
+  $('seed').value = draft().seed;
+  newest = batch[0];
+  for (const t of batch) enqueue(t);
+  if (l.ready == null) indexLine(l);
+  const rounds = $('round');
+  if (+rounds.options[1]?.value < round || rounds.options.length === 1)
+    rounds.add(new Option('第 ' + round + ' 轮', round), 1);
+  if (stay) {
+    $('jump').hidden = false;
+    // Keep already visible rows stationary. Actions must only target records already shown.
+  } else {
+    $('jump').hidden = true;
+    expanded.clear();
+    expanded.add(current);
+    showTakes(false);
+  }
+  showBook();
+  persist(batch);
+  if (
+    !pendingStream &&
+    count === 1 &&
+    $('stream').ariaPressed === 'true' &&
+    !playing &&
+    !stream.playing &&
+    !active.size &&
+    $('quick-play').paused
+  ) {
+    pendingStream = true;
+    live = batch[0];
+    stream
+      .begin(44100)
+      .catch(() => {
+        live = null;
+        notify('播放不可用，生成完成后可试听');
+      })
+      .finally(() => {
+        pendingStream = false;
+        pump();
+      });
+  } else pump();
+  $('version').textContent = '已提交 ' + batch.length + ' 条';
+};
+function insert(tag) {
+  let a = script.selectionStart,
+    b = script.selectionEnd,
+    part = script.value.slice(a, b);
+  const scoped = tag.startsWith('<') && !tag.startsWith('<|');
+  if (!scoped && a === b && tag.startsWith('[') && !/^\[[a-z ]+\]$/.test(tag)) {
+    a = script.value.lastIndexOf('\n', a - 1) + 1;
+    a += script.value.slice(a).match(/^<\|speaker:\d+\|> */)?.[0].length || 0;
+    b = a + (script.value.slice(a).match(/^\[[^\]]+\]/)?.[0].length || 0);
+  }
+  script.setRangeText(
+    scoped ? tag + part + '</' + tag.slice(1) : tag,
+    a,
+    scoped ? b : Math.max(a, b - part.length),
+    'end',
+  );
+  script.focus({ preventScroll: true });
+  if (scoped) script.setSelectionRange(a + tag.length, a + tag.length + part.length);
+  update();
+}
+
+const tags = {
+  开心: '[开心]',
+  俏皮: '[俏皮]',
+  委屈: '[委屈]',
+  紧张: '[紧张]',
+  低落: '[低落]',
+  生气: '[生气]',
+  笑声: '[laughs]',
+  停顿: '[pause]',
+  叹气: '[sighs]',
+  清嗓: '[clears throat]',
+  犹豫: '[hesitates]',
+  轻笑: '[chuckles]',
+};
+for (const [name, tag] of Object.entries(tags)) $('moods').append(button(name, '', () => insert(tag)));
+cueEditor(script, $('completion'), $('eg'), lang);
+script.addEventListener('input', update);
+document.addEventListener('keydown', (e) => {
+  if (!$('options').hidden || document.querySelector('dialog[open]')) return;
+  if (!library && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    $('generate').click();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    $('search').focus();
+    $('search').select();
+  }
+  if (e.key === 'Escape') {
+    halt();
+    stopLive();
+  }
+});
+
+function selectionStatus() {
+  const n = selected.size;
+  $('pickedCount').textContent = '已勾选 ' + n + ' 条';
+  $('checkAll').checked = n > 0 && n === matched.filter((t) => !t.job).length;
+  $('checkAll').indeterminate = n > 0 && n < matched.length;
+  $('pack').disabled = $('remove').disabled = !n;
+}
+function manage(on) {
+  managing = on;
+  selected.clear();
+  $('bulk').hidden = !on;
+  $('manage').textContent = on ? '完成' : '批量管理';
+  selectionStatus();
+}
+function page(fav) {
+  halt();
+  library = fav;
+  document.body.classList.toggle('library', fav);
+  $('studio').classList.toggle('active', !fav);
+  $('savedTab').classList.toggle('active', fav);
+  $('recordsTitle').textContent = fav ? '我的收藏' : '生成记录';
+  manage(fav);
+  filters();
+}
+$('studio').onclick = () => page(false);
+$('savedTab').onclick = () => page(true);
+$('manage').onclick = () => {
+  manage(!managing);
+  showTakes();
+};
+$('checkAll').onchange = () => {
+  selected.clear();
+  if ($('checkAll').checked) for (const t of matched) if (!t.job) selected.add(t);
+  results.each((n, t) => {
+    if (n.box) n.box.checked = selected.has(t);
+  });
+  selectionStatus();
+};
+let menuAnchor, menuEvents;
+function closeMenu(focus = false) {
+  if (!menuAnchor) return;
+  menuEvents.abort();
+  $('options').hidden = true;
+  menuAnchor.setAttribute('aria-expanded', 'false');
+  if (focus) menuAnchor.focus({ preventScroll: true });
+  menuAnchor = null;
+}
+function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem) {
+  const same = menuAnchor === anchor;
+  closeMenu();
+  if (same) return;
+  menuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
+  const d = $('options'),
+    r = anchor.getBoundingClientRect();
+  $('which').hidden = !caption;
+  $('which').textContent = caption;
+  $('fill').textContent = fill;
+  $('trash').textContent = remove;
+  $('fill').onclick = () => {
+    closeMenu(true);
+    restoreItem();
+  };
+  $('trash').onclick = () => {
+    closeMenu(true);
+    deleteItem();
+  };
+  d.hidden = false;
+  const w = d.offsetWidth,
+    h = d.offsetHeight;
+  d.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+  d.style.top = Math.max(8, r.bottom + h + 12 > innerHeight ? r.top - h - 4 : r.bottom + 4) + 'px';
+  menuEvents = new AbortController();
+  const opts = { capture: true, signal: menuEvents.signal };
+  const dismiss = () => closeMenu();
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!anchor.contains(e.target) && !d.contains(e.target)) dismiss();
+    },
+    opts,
+  );
+  document.addEventListener('scroll', dismiss, opts);
+  window.addEventListener('resize', dismiss, opts);
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Tab') {
+        closeMenu(true);
+        return;
+      }
+      if (!['Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.key === 'Escape') return closeMenu(true);
+      const first = e.key === 'Home' || (e.key !== 'End' && document.activeElement !== $('fill'));
+      $(first ? 'fill' : 'trash').focus({ preventScroll: true });
+    },
+    opts,
+  );
+  $('fill').focus({ preventScroll: true });
+}
+function lineMenu(id, anchor) {
+  const items = lines[id - 1].takes,
+    t = items[0];
+  showMenu(
+    anchor,
+    '',
+    '填回最新一条',
+    () => {
+      current = id;
+      line().draft = snapshot(t);
+      loadEditor();
+      script.focus();
+      notify('已填入最新一条的台词、参考和种子');
+    },
+    '删除整句（' + items.length + ' 条）',
+    () => confirmRemoval(items.slice(), false, true),
+  );
+}
+function more(t, anchor) {
+  showMenu(
+    anchor,
+    '种子 ' + t.seed,
+    '填回编辑器',
+    () => {
+      if (library) page(false);
+      restore(t);
+    },
+    '删除这条录音',
+    () => confirmRemoval([t], false),
+  );
+}
+let removed = [];
+function confirmRemoval(items, clean, whole = false) {
+  if (!whole) items = items.filter((t) => !active.has(t) && !pending.has(t));
+  if (!items.length) return notify('没有可清理的记录');
+  const dialog = $('confirmDelete'),
+    special = items.filter((t) => t.star).length;
+  $('question').textContent = (clean ? '清理' : '删除') + ' ' + items.length + ' 条生成记录？';
+  $('details').textContent = clean
+    ? '范围为当前筛选结果，包含折叠的台词。保留所有收藏。'
+    : '其中收藏 ' + special + ' 条。删除后也会从生成记录中移除。';
+  if (whole) {
+    const running = items.filter((t) => active.has(t) || pending.has(t)).length;
+    $('question').textContent = '删除整句的 ' + items.length + ' 条记录？';
+    $('details').textContent =
+      '「' +
+      plain(items[0].text) +
+      '」的所有轮次和角色，包括筛选外的记录。含 ' +
+      special +
+      ' 条收藏。' +
+      (running ? '将取消 ' + running + ' 个未完成任务。撤销后可重试。' : '');
+  }
+  $('commitDelete').onclick = () => {
+    dialog.close();
+    const gone = new Set(items);
+    if (gone.has(playing)) halt();
+    if (whole) dropTasks(items);
+    if (gone.has(newest)) {
+      $('jump').hidden = true;
+      newest = null;
+    }
+    removed = items;
+    for (const id of new Set(items.map((t) => t.line))) {
+      const l = lines[id - 1];
+      l.maxRound = Math.max(l.maxRound || 0, l.takes[0].round);
+      l.lastText = plain(l.takes[0].text);
+      l.takes = l.takes.filter((t) => !gone.has(t));
+      indexLine(l);
+    }
+    all = all.filter((t) => !gone.has(t));
+    selected.clear();
+    showBook();
+    showTakes(true);
+    persist(items, true);
+    $('undo').hidden = false;
+    notify('已删除 ' + items.length + ' 条 · 刷新前可撤销本次删除');
+  };
+  dialog.showModal();
+}
+$('cancelDelete').onclick = () => $('confirmDelete').close();
+$('cleanup').onclick = () =>
+  confirmRemoval(
+    matched.filter((t) => !t.star),
+    true,
+  );
+$('remove').onclick = () => confirmRemoval([...selected], false);
+$('undo').onclick = () => {
+  for (const t of removed) {
+    lines[t.line - 1].takes.push(t);
+  }
+  persist(removed);
+  removed = [];
+  indexAll();
+  $('undo').hidden = true;
+  selected.clear();
+  showBook();
+  filters();
+};
+
+async function archive(items) {
+  const enc = new TextEncoder(),
+    parts = [],
+    dirs = [],
+    manifest = [];
+  let offset = 0;
+  const table = Uint32Array.from({ length: 256 }, (_, i) => {
+    for (let k = 0; k < 8; k++) i = (i >>> 1) ^ (i & 1 ? 0xedb88320 : 0);
+    return i;
+  });
+  function payload(bytes) {
+    let c = -1;
+    for (const v of bytes) c = table[(c ^ v) & 255] ^ (c >>> 8);
+    return { blob: new Blob([bytes]), crc: ~c };
+  }
+  function add(name, { blob, crc }) {
+    const filename = enc.encode(name),
+      head = new Uint8Array(30),
+      dir = new Uint8Array(46);
+    const h = new DataView(head.buffer),
+      c = new DataView(dir.buffer);
+    h.setUint32(0, 0x04034b50, true);
+    h.setUint16(4, 20, true);
+    h.setUint16(12, 33, true);
+    h.setUint32(14, crc, true);
+    h.setUint32(18, blob.size, true);
+    h.setUint32(22, blob.size, true);
+    h.setUint16(26, filename.length, true);
+    c.setUint32(0, 0x02014b50, true);
+    c.setUint16(4, 20, true);
+    dir.set(head.subarray(4), 6);
+    c.setUint32(42, offset, true);
+    parts.push(head, filename, blob);
+    dirs.push(dir, filename);
+    offset += 30 + filename.length + blob.size;
+  }
+  for (let i = 0; i < items.length; i++) {
+    const t = items[i],
+      file = pad(t.line) + '-' + t.round + variant(t) + '-' + t.seed + '.wav';
+    add(file, payload(new Uint8Array(await t.audio.arrayBuffer())));
+    if (items.length >= 65535 || offset > 4200000000) throw Error('请分批导出');
+    manifest.push({
+      file,
+      actor: t.actor,
+      text: t.text,
+      seed: t.seed,
+      round: t.round,
+      variant: variant(t),
+      references: t.refs.map(refName),
+    });
+    if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+  }
+  add('takes.json', payload(enc.encode(JSON.stringify(manifest, null, 2))));
+  const end = new DataView(new ArrayBuffer(22)),
+    dir = new Blob(dirs);
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, items.length + 1, true);
+  end.setUint16(10, items.length + 1, true);
+  end.setUint32(12, dir.size, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, dir, end], { type: 'application/zip' });
+}
+$('pack').onclick = async () => {
+  const b = $('pack');
+  if (b.classList.contains('busy')) return;
+  b.classList.add('busy');
+  try {
+    const payload = await archive([...selected]),
+      a = el('a');
+    a.href = URL.createObjectURL(payload);
+    a.download = 'fd3-takes.zip';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  } catch {
+    notify('导出失败，请分批重试');
+  } finally {
+    b.classList.remove('busy');
+  }
+};
+
+async function init() {
+  $('generate').disabled = $('warmup').disabled = true;
+  await status();
+  try {
+    const { items } = await referenceAPI({ action: 'catalog' }, lang);
+    for (const item of items) addRef(item);
+  } catch (e) {
+    notify(e.message);
+  }
+  shelf.translate();
+  try {
+    storage = await openHistory();
+    loadTakes(storage.records);
+    storage.records = null;
+    $('saveState').textContent = '本地记录';
+    $('saveState').title = '生成记录保存在此浏览器的当前地址，端口变化后请从旧地址导出';
+  } catch (e) {
+    console.error(e);
+    $('saveState').textContent = '仅本页保留';
+  }
+  for (const t of all) addActor(t.actor);
+  counts();
+  showBook();
+  loadEditor();
+  filters();
+  $('generate').disabled = $('warmup').disabled = false;
+  setInterval(() => {
+    if (!document.hidden) status();
+  }, 6000);
+}
+init();

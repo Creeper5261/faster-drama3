@@ -119,7 +119,7 @@ test('reference cues preserve inline events and default to speaker zero', () => 
 
 test('localized scoped cues wrap only selected words', () => {
   const zh = (_, cn) => cn;
-  for (const [word, tag] of [['耳语','whisper'],['放慢','slow'],['重读','emphasis']]) {
+  for (const [word, tag] of [['耳语','whisper'],['放慢','slow'],['强调','emphasis']]) {
     const open = '<' + tag + '>';
     assert.ok(suggestions('<' + word, 3, zh).includes(open));
     const edit = cueEdit('我说今天', 2, 4, open);
