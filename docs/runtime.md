@@ -47,7 +47,31 @@ A reference adds encoded audio and its transcript to the prompt. The first use c
 
 For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident single session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
 
-Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device.
+Call `Session.cuda()` before `encode_wav_bytes()` or pass inline references to a running CUDA pool. A managed pool registers named voices on its CPU owner so registration can run while the GPU is busy or suspended.
+
+```python
+from pathlib import Path
+from time import perf_counter
+from faster_drama3 import cuda_pool
+
+audio = Path("reference.wav").read_bytes()
+with cuda_pool("drama3.gguf", positions=512, vram_mib=4096, compact_tower=True) as pool:
+    for text in ["Is the train here yet?", "I can see it now."]:
+        packets = []
+        start = perf_counter()
+
+        def receive(pcm):
+            if not packets:
+                print("First PCM (ms)", round((perf_counter() - start) * 1000))
+            packets.append(pcm)
+
+        pool.speak(text, receive, references=[(audio, "This is my reference line.")],
+                   seed=17, max_frames=192)
+```
+
+Replace the transcript with the words spoken in your WAV. This measures from an in-memory request to the first packet. The second call can reuse both the encoded audio and the reference prefix.
+
+Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets.
 
 ## Plan for the prompt as well as the output
 

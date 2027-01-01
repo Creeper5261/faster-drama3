@@ -8,6 +8,7 @@ import random
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -24,17 +25,48 @@ def pcm(count, rate=44100, channels=1):
     return buf.getvalue()
 
 
+def check_reuse(model, clips):
+    # Compare with a cache-disabled run from CPU reference codes. Each
+    # cached request overwrites idle history before restoring its prefix.
+    with tempfile.TemporaryDirectory() as tmp:
+        def speak(name, codes, step):
+            path = Path(tmp) / f"{step}.trace"
+            model.set_references([(name, codes)])
+            pcm = []
+            finish = model.speak("A short test.", pcm.append, seed=901, max_frames=8, trace_path=path)
+            lines = path.read_text().splitlines()
+            reused = next(int(s.split()[3]) for s in lines if s.startswith("schedule "))
+            books = [s.split()[2:12] for s in lines if s.startswith("frame ")]
+            if not books or not pcm or any(len(row) != 10 for row in books):
+                raise AssertionError("empty or incomplete synthesis")
+            return reused, (books, finish, pcm)
+
+        model.reset_cache(0)
+        baseline = [speak(name, cpu, name) for name, _, cpu in clips]
+        if any(rows for rows, _ in baseline):
+            raise AssertionError("unexpected cache hit in control")
+        model.reset_cache(512)
+        for step, i in enumerate((0, 1, 0)):
+            name, wav, cpu = clips[i]
+            codes = model.encode_wav_bytes(wav)
+            reused, output = speak(name, codes, step)
+            if codes != cpu or output != baseline[i][1] or bool(reused) != (step == 2):
+                raise AssertionError(f"cache or output mismatch on {name}, reused {reused}")
+            print("switch", name, "reused", reused, "frames", len(output[0]), "packets", len(output[2]))
+
+
 def run(args):
     inputs = [("short", pcm(191)), *((p.name, p.read_bytes()) for p in args.wav)]
     inputs.extend([
         ("partial", pcm(2048 + 1)),
         ("stereo", pcm(16371, 16000, 2)),
-        ("tile-end", pcm(22 * 2048)),
-        ("next-tile", pcm(22 * 2048 + 1)),
         ("boundary", pcm(192 * 2048)),
         ("fallback", pcm(192 * 2048 + 1)),
     ])
-    # Encode the same first WAV cold and after an unrelated, longer clip.
+    # Exercise both sides of the waveform tile boundary in the switching test.
+    tiles = [("tile-end", pcm(22 * 2048)), ("next-tile", pcm(22 * 2048 + 1))]
+    tile_start = len(inputs)
+    inputs.extend(tiles)
     inputs.append(inputs[0])
     with Session(args.model) as model:
         expected = [model.encode_wav_bytes(w) for _, w in inputs]
@@ -56,9 +88,13 @@ def run(args):
             print(name, "frames", len(cpu[0]), "ms", round(elapsed, 2), "match", gpu == cpu)
             if gpu != cpu:
                 failures.append(name)
-        print("expected", *backends)
         if failures:
             raise AssertionError(f"reference codes differ for {failures}")
+        if not resident:
+            clips = [(name, wav, cpu) for (name, wav), cpu in zip(tiles, expected[tile_start:])]
+            check_reuse(model, clips)
+            backends.extend(["history"] * 3)
+        print("expected", *backends)
 
 
 if __name__ == "__main__":
@@ -86,4 +122,7 @@ if __name__ == "__main__":
         expected = next(line.split()[1:] for line in result.stdout.splitlines()
                         if line.startswith("expected "))
         if not expected or actual != expected:
-            raise AssertionError(f"unexpected reference dispatch: {actual}")
+            raise AssertionError(
+                f"unexpected reference dispatch: {actual}, expected {expected}. "
+                "A full expert bank needs 1280 MiB extra for the resident encoder."
+            )
