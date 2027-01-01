@@ -25,27 +25,30 @@ __global__ void project(const float* x, const float* w, const float* bias, float
     int tid=threadIdx.x, i=tid/16, j=tid%16;
     int row=blockIdx.y*64, col=blockIdx.x*64;
     float acc[4][4]={};
-    for (int p=0;p<in*taps;p+=16) {
-        int c=(p+j)%in;
-        int tap=(p+j)/in;
+    // Encoder channel counts are multiples of 16. Keep a tile within
+    // one tap so neither the input nor the tap needs an integer divide.
+    for (int tap=0;tap<taps;++tap) {
         int delta=linear ? 0 : step-1-tap*dilation;
-        #pragma unroll
-        for (int t=0;t<64;t+=16) {
-            int r=row+i+t, o=col+i+t;
-            int src=r*step+delta;
-            a[j][i+t]=(r<rows && src>=0) ? x[src*in+c] : 0.f;
-            b[j][i+t]=w[linear ? o*in+p+j : (o*in+c)*taps+taps-1-tap];
-        }
-        __syncthreads();
-        #pragma unroll
-        for (int k=0;k<16;++k) {
+        for (int p=0;p<in;p+=16) {
+            int c=p+j;
             #pragma unroll
-            for (int r=0;r<4;++r)
+            for (int t=0;t<64;t+=16) {
+                int r=row+i+t, o=col+i+t;
+                int src=r*step+delta;
+                a[j][i+t]=(r<rows && src>=0) ? x[src*in+c] : 0.f;
+                b[j][i+t]=w[linear ? o*in+c : (o*in+c)*taps+taps-1-tap];
+            }
+            __syncthreads();
+            #pragma unroll
+            for (int k=0;k<16;++k) {
                 #pragma unroll
-                for (int u=0;u<4;++u)
-                    acc[r][u]=__fmaf_rn(a[k][i+16*r],b[k][j+16*u],acc[r][u]);
+                for (int r=0;r<4;++r)
+                    #pragma unroll
+                    for (int u=0;u<4;++u)
+                        acc[r][u]=__fmaf_rn(a[k][i+16*r],b[k][j+16*u],acc[r][u]);
+            }
+            __syncthreads();
         }
-        __syncthreads();
     }
     for (int r=0;r<4;++r) if (row+i+16*r<rows) {
         for (int u=0;u<4;++u) {
@@ -74,32 +77,35 @@ __global__ void add(float* x,const float* y,int n,const float* scale=nullptr,
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i<n) x[i]=scale ? __fmaf_rn(scale[i%width],y[i]+(bias ? bias[i%width] : 0.f),x[i]) : x[i]+y[i];
 }
-__global__ void normalize(const float* x,float* y,const float* gain,const float* bias,int rows) {
-    int row=blockIdx.x*blockDim.x+threadIdx.x;
-    if (row>=rows) return;
-    float mean=0.f;
-    if (bias) {
-        for (int c=0;c<width;++c) mean+=x[c*rows+row];
-        mean/=width;
-    }
-    float power=0.f;
-    for (int c=0;c<width;++c) {
-        float v=x[c*rows+row]-mean;
-        power+=__fmul_rn(v,v);
-    }
-    float scale=1.f/sqrtf(power/width+(bias ? 1.e-6f : 1.e-5f));
-    for (int c=0;c<width;++c) {
-        float v=x[c*rows+row]-mean;
-        y[row*width+c]=bias ? v*(gain[c]*scale)+bias[c] : (v*scale)*gain[c];
-    }
-}
-__global__ void transpose(const float* x,float* y,int rows) {
-    __shared__ float v[32][33];
-    int c=blockIdx.x*32+threadIdx.x, t=blockIdx.y*32+threadIdx.y;
-    for (int i=0;i<32;i+=8) if (t+i<rows) v[threadIdx.y+i][threadIdx.x]=x[(t+i)*width+c];
+// Fetch a full row cooperatively. Keep the reference encoder's serial
+// FP32 sums in channel order, even when the result overwrites the input.
+__global__ void normalize(const float* x,float* y,const float* gain,const float* bias) {
+    __shared__ float values[width],mean,scale;
+    x+=blockIdx.x*width;
+    y+=blockIdx.x*width;
+    for (int i=threadIdx.x;i<width;i+=blockDim.x) values[i]=x[i];
     __syncthreads();
-    c=blockIdx.x*32+threadIdx.y; t=blockIdx.y*32+threadIdx.x;
-    for (int i=0;i<32;i+=8) if (t<rows) y[(c+i)*rows+t]=v[threadIdx.x][threadIdx.y+i];
+    if (!threadIdx.x) {
+        float m=0.f;
+        if (bias) {
+            #pragma unroll 16
+            for (int c=0;c<width;++c) m+=values[c];
+            m/=width;
+        }
+        float power=0.f;
+        #pragma unroll 16
+        for (int c=0;c<width;++c) {
+            float v=values[c]-m;
+            power+=__fmul_rn(v,v);
+        }
+        mean=m;
+        scale=1.f/sqrtf(power/width+(bias ? 1.e-6f : 1.e-5f));
+    }
+    __syncthreads();
+    for (int i=threadIdx.x;i<width;i+=blockDim.x) {
+        float v=values[i]-mean;
+        y[i]=bias ? v*(gain[i]*scale)+bias[i] : (v*scale)*gain[i];
+    }
 }
 __global__ void rotate(float* qkv,const float* rot) {
     int t=blockIdx.y,j=blockIdx.x*256+threadIdx.x;
@@ -224,10 +230,8 @@ struct CudaReference::Impl {
             x,weight(p+".weight",in*out),nullptr,y,rows,in,out,1,1,1);
     }
     void norm(const string& p,const float* x,float* y,int rows,bool center=false) {
-        auto tmp=c.get();
-        transpose<<<dim3(32,(rows+31)/32),dim3(32,8),0,s>>>(x,tmp,rows);
-        normalize<<<(rows+31)/32,32,0,s>>>(tmp,y,weight(p+".weight",width),
-                                          center?weight(p+".bias",width):nullptr,rows);
+        normalize<<<rows,128,0,s>>>(x,y,weight(p+".weight",width),
+                                    center?weight(p+".bias",width):nullptr);
     }
     void transformer(const string& name,int rows,int layers,int window) {
         auto rot=weight(name+".freqs_cis",rows*64,true);
