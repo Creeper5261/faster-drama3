@@ -175,17 +175,25 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
     if(source) source+=offset;
     if(add) add+=offset;
     if(source && !lane && !blockIdx.x) *pos=*time;
-    float v=0;
-    for(int i=lane;i<width;i+=256) {
-        if(source) x[i]=source[i];
-        if(add) x[i]+=add[i];
-        v+=x[i]*x[i];
+    // One block owns the entire row. Fetch the gain with the residual
+    // and keep all eight lane values live through the RMS reduction.
+    float v=0, values[width/256], gain[width/256];
+    #pragma unroll
+    for (int j=0;j<width/256;++j) {
+        int i=lane+j*256;
+        float a=source ? source[i] : x[i];
+        if (add) a+=add[i];
+        if (source || add) x[i]=a;
+        values[j]=a;
+        gain[j]=1+scale[i];
+        v+=a*a;
     }
     v=sum(v);
     if(lane%32==0) s[lane/32]=v;
     __syncthreads();
     v=rsqrtf(sum(lane%32<8?s[lane%32]:0.f)/width+1.e-6f);
-    for(int i=lane;i<width;i+=256) out[i]=x[i]*v*(1+scale[i]);
+    #pragma unroll
+    for (int j=0;j<width/256;++j) out[lane+j*256]=values[j]*v*gain[j];
 }
 constexpr int history_rows=4;
 // Recurrence stays serial in time. One CTA owns a whole normalized
