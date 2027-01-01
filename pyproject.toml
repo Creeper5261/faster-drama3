@@ -20,7 +20,7 @@ fd3 = "faster_drama3.__main__:main"
 fd3-server = "faster_drama3.server:main"
 
 [project.optional-dependencies]
-asr = ["sherpa-onnx>=1.12,<2", "numpy>=1.23", "soundfile>=0.13.1"]
+asr = ["sherpa-onnx>=1.12,<2", "soxr>=1.0", "numpy>=1.23", "soundfile>=0.13.1"]
 bench = ["numpy>=1.23", "scipy>=1.9"]
 server = ["numpy>=1.23", "soundfile>=0.13.1", "soxr>=1.0"]
 

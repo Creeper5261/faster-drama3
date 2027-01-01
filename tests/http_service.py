@@ -896,10 +896,10 @@ with Server(Engine()) as server:
     def test_reference_input_guard_and_empty_recognition(self):
         from faster_drama3 import _asr
 
-        def recording(samples):
+        def recording(samples, rate=16000):
             output = io.BytesIO()
             with wave.open(output, "wb") as wav:
-                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.setparams((1, 2, rate, 0, "NONE", ""))
                 wav.writeframes(samples)
             return output.getvalue()
 
@@ -926,6 +926,19 @@ with Server(Engine()) as server:
             factory.assert_called_once()
             weights.assert_called_once()
             self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
+            # Send the full recording at model rate in one OfflineStream call.
+            import numpy as np
+            import soxr
+            stream.accept_waveform.reset_mock()
+            factory.return_value.decode_stream.reset_mock()
+            wav = recording(np.arange(110250, dtype="<i2").tobytes(), 44100)
+            transcribe(wav)
+            stream.accept_waveform.assert_called_once()
+            rate, samples = stream.accept_waveform.call_args.args
+            self.assertEqual((rate, len(samples)), (16000, 40000))
+            audio, source_rate = _asr.reference_samples(wav)
+            np.testing.assert_allclose(samples, soxr.resample(audio, source_rate, 16000), atol=1e-6)
+            factory.return_value.decode_stream.assert_called_once_with(stream)
 
     def test_legacy_pcm_and_finish(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as conn:

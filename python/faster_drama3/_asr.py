@@ -53,7 +53,13 @@ class Transcriber:
             except (OSError, ValueError, RuntimeError) as exc:
                 raise RuntimeError("Could not load SenseVoiceSmall") from exc
         stream = self.recognizer.create_stream()
-        stream.accept_waveform(rate, samples)
+        # SenseVoice consumes 16 kHz. Bound the number of samples crossing
+        # the Python binding and avoid iterating NumPy scalars under the GIL.
+        # OfflineStream requires exactly one submission per recording.
+        if rate != 16000:
+            import soxr
+            samples = soxr.resample(samples, rate, 16000)
+        stream.accept_waveform(16000, samples.tolist())
         self.recognizer.decode_stream(stream)
         text = stream.result.text.strip()
         return text if any(char.isalnum() for char in text) else ""
