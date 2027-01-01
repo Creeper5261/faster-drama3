@@ -21,6 +21,12 @@
 #include "experts.hpp"
 #include "placement.hpp"
 #include <cuda_runtime_api.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #ifdef __linux__
 #include <sys/utsname.h>
 #include <string_view>
@@ -464,17 +470,25 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     engine->cost=cost;
     // Keep full expert residency ahead of the experimental WAV encoder.
     // Count its reservation once across forks, even before the first WAV.
+#ifdef _WIN32
+    // The server and the DLL can use different CRT environment snapshots.
+    char ref[16]{};
+    const auto length=GetEnvironmentVariableA("FD3_CUDA_REFERENCE",ref,sizeof(ref));
+    const std::string_view mode(ref,length<sizeof(ref) ? length : 0);
+#else
     const char* ref=std::getenv("FD3_CUDA_REFERENCE");
-    if (ref && std::string_view(ref)=="1" && pool->slots==256 &&
+    const std::string_view mode=ref ? ref : "";
+#endif
+    if (mode=="1" && pool->slots==256 &&
         CudaReference::reservation<=limit-pool->total) {
         engine->encoder=std::make_shared<ReferenceEncoder>();
         engine->reference_bytes=CudaReference::reservation;
         engine->cost.fixed+=engine->reference_bytes;
         pool->total+=engine->reference_bytes;
-    } else if (ref && std::string_view(ref)=="1" && !feedback && plan.sessions==1 &&
-               pool->slots<256 && n>=384) {
-        // One exclusive lane, no KV leases. Its 30 recurrent layers and
-        // 10 attention histories at 384 positions already cover 77 MiB.
+    } else if ((mode=="1" || mode=="stream") && !feedback && pool->slots<256 && n>=384) {
+        // Each fork owns its history. The exclusive operation guard on
+        // that handle keeps its 30 recurrent and 10 attention states idle
+        // during encoding, even while another lane decodes. No KV leases.
         engine->stream_reference=true;
     }
     engine->cost.requires_bank=requires_bank;
@@ -490,7 +504,8 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
 
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
     : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
-      session_limit(source.session_limit), encoder(source.encoder), reference_bytes(source.reference_bytes),
+      session_limit(source.session_limit), encoder(source.encoder), stream_reference(source.stream_reference),
+      reference_bytes(source.reference_bytes),
       compact(source.compact), flags(source.flags), cost(source.cost) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");

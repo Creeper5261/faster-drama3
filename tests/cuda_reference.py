@@ -1,6 +1,7 @@
 """Run with a real model and a CUDA build. Supply WAV paths optionally."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import io
 import os
 from pathlib import Path
@@ -85,6 +86,40 @@ def check_reuse(model, clips):
         print("verified multi-reference, cancellation, retry, reset and eviction")
 
 
+def check_siblings(model_path, budget, tiles, expected):
+    # A fork shares weights and the prepared instruction, never the 77 MiB
+    # borrowed from its own idle history. Race different recordings and
+    # then swap lanes so each restores a prefix produced by its sibling.
+    with Session(model_path) as first, tempfile.TemporaryDirectory() as tmp:
+        plan = first.cuda(positions=512, compact_tower=True, vram_mib=budget, sessions=2)
+        first.speak("Prepare the voices.", lambda _: None, max_frames=16, seed=17)
+        with first.fork() as second, ThreadPoolExecutor(max_workers=2) as workers:
+            def render(lane, i, stage):
+                codes = expected[i] if stage == "control" else lane.encode_wav_bytes(tiles[i][1])
+                assert codes == expected[i], "concurrent reference encoder changed codes"
+                lane.set_references([(tiles[i][0], codes)])
+                packets = []
+                path = Path(tmp) / f"{stage}-{i}.trace"
+                end = lane.speak("A short test.", packets.append, seed=901, max_frames=8, trace_path=path)
+                lines = path.read_text().splitlines()
+                books = [line.split()[2:12] for line in lines if line.startswith("frame ")]
+                assert books and packets and all(len(row) == 10 for row in books)
+                assert any(line.startswith("icl_header reused=") for line in lines) == (stage == "cold")
+                reused = next(int(line.split()[3]) for line in lines if line.startswith("schedule "))
+                assert bool(reused) == (stage == "swap")
+                return books, end, packets
+
+            first.reset_cache(0)
+            control = [render(first, i, "control") for i in range(2)]
+            first.reset_cache(512)
+            second.warmup_icl()
+            for label, lanes in (("cold", (first, second)), ("swap", (second, first))):
+                futures = [workers.submit(render, lane, i, label) for i, lane in enumerate(lanes)]
+                assert [f.result() for f in futures] == control, "cross-lane generation mismatch"
+            print("verified concurrent encoding and cross-lane reuse", plan)
+            return ["resident" if plan.slots == 256 else "history"] * 4
+
+
 def run(args):
     inputs = [("short", pcm(191)), *((p.name, p.read_bytes()) for p in args.wav)]
     inputs.extend([
@@ -124,7 +159,9 @@ def run(args):
             clips = [(name, wav, cpu) for (name, wav), cpu in zip(tiles, expected[tile_start:])]
             check_reuse(model, clips)
             backends.extend(["history"] * 3)
-        print("expected", *backends)
+    if args.siblings:
+        backends.extend(check_siblings(args.model, args.vram_mib, tiles, expected[tile_start:]))
+    print("expected", *backends)
 
 
 if __name__ == "__main__":
@@ -132,6 +169,7 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("wav", type=Path, nargs="*")
     parser.add_argument("--vram-mib", type=int, default=22528)
+    parser.add_argument("--siblings", action="store_true", help="Also verify two concurrent CUDA lanes")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:

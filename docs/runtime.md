@@ -45,7 +45,7 @@ The [CLI](../src/main.cpp) and [Python bindings](../python/faster_drama3/_native
 
 A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. After expert calibration, partial CUDA plans run this prefix in pairs of causal tiles. The GPU handles resident ranks while CPU workers compute the rest. Both paths merge the eight results in router order. Feedback scheduling and the opt-in SSD cache retain their own policies. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
 
-For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident single session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
+For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Each fork borrows its own history, including during concurrent encoding. Set `FD3_CUDA_REFERENCE=stream` to allow only this path without reserving a resident encoder. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
 
 Call `Session.cuda()` before `encode_wav_bytes()` or pass inline references to a running CUDA pool. A managed pool registers named voices on its CPU owner so registration can run while the GPU is busy or suspended.
 
@@ -95,7 +95,7 @@ If the host has room for all routed weights, use `session.warmup_icl(prefault=Tr
 
 The trace reports `icl_header reused=N` separately from reuse of the complete voice prefix. Time startup separately from the first WAV request.
 
-Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets.
+Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets. Add `--siblings` to test simultaneous encodes and cross-session prefix reuse.
 
 ## Plan for the prompt as well as the output
 
