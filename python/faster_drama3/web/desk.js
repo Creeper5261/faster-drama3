@@ -6,6 +6,7 @@ import { cueEdit, directionEdit, cueEditor, library as referenceAPI } from './st
 import { save } from './wav.js';
 import { Player } from './player.js';
 import { SpeechEngine, waveform } from './speech-engine.js';
+import { VoiceWarmup } from './voice-warmup.js';
 import { logger } from './timing.js';
 const logPerf = logger(notify);
 import { openHistory } from './history.js';
@@ -496,6 +497,7 @@ function edited() {
   $('clearVoice').textContent = d.refs.length ? '清空参考' : '默认音色';
   document.querySelectorAll('.clip-row').forEach(sync);
   $('version').textContent = '';
+  selectVoiceWarmup();
 }
 function toggleRef(id) {
   const d = draft();
@@ -516,7 +518,7 @@ const shelf = recordings($, lang, {
   asr: () => asr,
   busy: () => false,
   finish: () => {},
-  describe: () => {},
+  describe: selectVoiceWarmup,
   listening: (id) => {
     inspected = id;
     halt();
@@ -632,10 +634,26 @@ function stopLive() {
 let workspaceLoaded = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
+const autoVoice = new VoiceWarmup({
+  ready: () => workspaceLoaded && serviceState?.ready && !voiceWarming && !pending.size && !active.size,
+  changed: paintService,
+  failed: (error) => notify('音色预热失败。' + error.message),
+  async resolve() {
+    if (serviceState.residency?.idle_s === 0) return null;
+    const task = prepare();
+    return task.refs.length ? { references: await engine.references(task) } : {};
+  },
+});
+function selectVoiceWarmup() {
+  const refs = draft().refs.map((id) => [id, refDB.get(id)?.dataset.transcript]);
+  if (refs.some(([, text]) => !text)) autoVoice.select(null);
+  else autoVoice.select(refs.length ? JSON.stringify(refs) : 'default');
+}
 function paintService() {
+  autoVoice.resume();
   const s = serviceState;
   const starting = s?.warmup?.phase === 'warming';
-  const warming = starting || voiceWarming;
+  const warming = starting || voiceWarming || (!!s?.ready && autoVoice.pending);
   const disabled = !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
@@ -648,7 +666,8 @@ function paintService() {
   if (!policy.disabled) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
   const mode = $('mode');
   const phase = s?.residency?.phase;
-  if (warming) mode.textContent = '预热中';
+  if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
+  else if (warming) mode.textContent = '预热中';
   else if (!s?.ready) mode.textContent = '引擎未连接';
   else if (phase === 'restoring') mode.textContent = '正在恢复显存';
   else if (phase === 'releasing') mode.textContent = '正在释放显存';
@@ -1093,6 +1112,7 @@ function pump() {
       });
   }
   queueLabel();
+  if (autoVoice.pending) paintService();
 }
 function jobRow(t, info) {
   const row = el('div', 'take');

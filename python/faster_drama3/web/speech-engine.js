@@ -57,6 +57,11 @@ export class SpeechEngine {
     }
     return this.refs.get(id);
   }
+  async references(task) {
+    const refs = await Promise.all(task.refs.map((id) => this.ref(id)));
+    if (refs.some((r, i) => r.transcript !== task.transcripts[i])) throw Error('参考原话已修改，请重新提交');
+    return refs;
+  }
   async run(task, signal, onChunk, warm = false) {
     const body = {
       input: task.text,
@@ -67,11 +72,7 @@ export class SpeechEngine {
       sample_rate: rate,
     };
     if (warm) body.max_frames = 8;
-    if (task.refs.length) {
-      body.references = await Promise.all(task.refs.map((id) => this.ref(id)));
-      if (body.references.some((r, i) => r.transcript !== task.transcripts[i]))
-        throw Error('参考原话已修改，请重新提交');
-    }
+    if (task.refs.length) body.references = await this.references(task);
     signal.throwIfAborted();
     const r = await requestAudio(body, signal);
     let count = 0;
