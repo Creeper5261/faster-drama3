@@ -253,7 +253,8 @@ with Server(Engine()) as server:
                     self.assertEqual(headers["Retry-After"], "1")
                     for verb, path in (("POST", SPEECH), ("POST", "/preview/residency"),
                                        ("PUT", VOICES + "/tester"), ("DELETE", VOICES + "/tester")):
-                        code, headers, problem = request(port, verb, path, RAW)
+                        payload = dict(RAW, references=[{"audio": "x" * 512000}]) if path == SPEECH else RAW
+                        code, headers, problem = request(port, verb, path, payload)
                         self.assertEqual((code, headers["Retry-After"], problem["error"]["code"]),
                                          (503, "1", "warming_up"))
                 self.assertFalse(self.engine.calls)

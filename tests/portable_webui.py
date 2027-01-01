@@ -232,11 +232,27 @@ class Portable(unittest.TestCase):
                 def open_window(*args):
                     self.assertEqual(address.exists(), not early)
                 show.side_effect = open_window
+                event.return_value.is_set.return_value = False
                 event.return_value.wait.side_effect = lambda _: address.read_text() == "50201"
                 launch.serve([], address, options)
                 self.assertIn("--preview-startup", popen.call_args.args[0])
                 show.assert_called_once_with(50201, True)
                 self.assertFalse(address.exists())
+
+    def test_closing_owner_during_warmup_does_not_publish(self):
+        address = self.root / "port"
+        child = Mock()
+        stopping = Event()
+        child.stdout.readline.side_effect = [b'{"port":50201,"ready":false}', b'{"port":50201,"ready":true}']
+        options = SimpleNamespace(exit_on_stdin_eof=False, browser=True)
+        with patch.object(launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0, create=True), \
+                patch.object(launch.subprocess, "Popen", return_value=child), \
+                patch.object(launch, "Event", return_value=stopping), \
+                patch.object(launch, "show", side_effect=lambda *_: stopping.set()):
+            launch.serve([], address, options)
+        child.stdin.close.assert_called_once()
+        self.assertFalse(address.with_suffix(".tmp").exists())
+        self.assertFalse(address.exists())
 
     def test_shutdown_grace_and_bounded_recovery(self):
         child = Mock()
