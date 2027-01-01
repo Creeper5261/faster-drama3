@@ -25,10 +25,9 @@ def pcm(count, rate=44100, channels=1):
 
 
 def run(args):
-    inputs = [(p.name, p.read_bytes()) for p in args.wav]
+    inputs = [("short", pcm(191)), *((p.name, p.read_bytes()) for p in args.wav)]
     inputs.extend([
         ("partial", pcm(2048 + 1)),
-        ("short", pcm(191)),
         ("stereo", pcm(16371, 16000, 2)),
         ("tile-end", pcm(22 * 2048)),
         ("next-tile", pcm(22 * 2048 + 1)),

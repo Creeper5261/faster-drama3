@@ -43,7 +43,7 @@ Each routed expert uses 3.1875 MiB in Q8_0 versus 1.6875 MiB in Q4_K. With a fix
 
 The [CLI](../src/main.cpp) and [Python bindings](../python/faster_drama3/_native.py) call the same [C API](../include/fd3.h). The server manages request admission and voice selection. The native session builds the prompt, runs the backbone and Tower, and decodes audio into PCM packets.
 
-A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
+A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. After expert calibration, partial CUDA plans run this prefix in pairs of causal tiles. The GPU handles resident ranks while CPU workers compute the rest. Both paths merge the eight results in router order. Feedback scheduling and the opt-in SSD cache retain their own policies. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
 
 For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident single session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
 

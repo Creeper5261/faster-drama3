@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "experts.hpp"
 #ifdef FD3_SSD_LAB
 #include "ssd_cache.hpp"
@@ -547,6 +548,17 @@ void Experts::rank_experts(std::span<const uint32_t> counts) {
 }
 
 bool Experts::frozen() const { return impl_->frozen; }
+bool Experts::mixed_prefix() const {
+    const auto& h=*impl_;
+    if (!h.frozen || h.feedback || h.capacity==256) return false;
+#ifdef FD3_SSD_LAB
+    if (h.disk) {
+        const char* value=std::getenv("FD3_SSD_PREFIX");
+        return value && value[0]=='1' && !value[1];
+    }
+#endif
+    return true;
+}
 
 bool Experts::resident(int layer) const {
     auto& h=*impl_;

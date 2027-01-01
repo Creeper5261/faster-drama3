@@ -55,6 +55,7 @@ public:
     int release(int position,std::ostream*);
     void freeze_hot();
     bool frozen() const;
+    bool mixed_prefix() const;
     bool resident(int layer) const;
     // Copy the frozen table once. The bank itself belongs to the shared model.
     struct ResidentBank { const unsigned char* data; bool q8; };
