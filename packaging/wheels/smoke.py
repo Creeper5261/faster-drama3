@@ -81,6 +81,8 @@ def smoke(model, folder, reference):
             origin = f"http://127.0.0.1:{port}"
             with urlopen(origin + "/", timeout=5) as page:
                 assert b"/preview.js" in page.read()
+            with urlopen(origin + "/voice-warmup.js", timeout=5) as warmup:
+                assert b"export class VoiceWarmup" in warmup.read()
             with urlopen(origin + "/preview.js", timeout=5) as module:
                 assert module.headers.get_content_type() == "text/javascript"
             data = dict(model="drama-3", input=TEXT, voice="default", response_format="wav", seed=17, max_frames=192)
