@@ -359,7 +359,10 @@ $('warmup').onclick = () => {
 $('transcribe').onclick = () => preview('transcribe');
 let recording = 0;
 let hadRecording = false;
-transcript.addEventListener('input', () => selectVoiceWarmup(500));
+transcript.addEventListener('input', () => {
+  if (!job && autoVoice.pending) status.textContent = '';
+  selectVoiceWarmup(500);
+});
 wav.onchange = () => {
   status.textContent = '';
   if (hadRecording) transcript.value = '';
