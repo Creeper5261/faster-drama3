@@ -105,32 +105,109 @@ export function recordings($, t, hooks) {
       timer = setTimeout(refresh, 5000);
     }
   }
+  const tags = $('clip-tags'), note = $('clip-note'), stars = $('stars-only');
+  const cache = new WeakMap();
+  let starredOnly = false, visible = [], frame = 0, start = -1;
+  const height = 54;
+  const space = document.createElement('div');
+  space.className = 'clip-space';
+  const empty = document.createElement('small');
+  list.append(space, empty);
+
+  function info(opt) {
+    const data = opt.dataset, previous = cache.get(opt);
+    if (previous && previous.raw === data.transcript) return previous;
+    const {words, mood} = parseCue(data.transcript);
+    const label = [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
+    const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
+    const result = {words, label, key, raw:data.transcript};
+    cache.set(opt, result);
+    return result;
+  }
+  function paintStar(button, opt) {
+    const on = !!opt.dataset.starred;
+    button.setAttribute('aria-pressed', String(on));
+    button.title = button.ariaLabel = on ? t('Remove favorite', '取消收藏') : t('Favorite', '收藏参考');
+  }
+  async function favorite(opt, button) {
+    button.disabled = true;
+    try {
+      const starred = !opt.dataset.starred;
+      await library({action:'metadata', id:opt.value.slice(1), starred}, t);
+      opt.dataset.starred = starred ? '1' : '';
+      if (starredOnly || !button.isConnected) render();
+      else paintStar(button, opt);
+    } catch (err) { message.textContent = err.message; }
+    finally { button.disabled = false; }
+  }
+  function row(opt) {
+    const entry = document.createElement('div'), play = document.createElement('button');
+    const star = document.createElement('button'), label = document.createElement('span');
+    const {words, label: title} = info(opt);
+    entry.className = 'clip-row';
+    entry.opt = opt;
+    play.type = star.type = 'button';
+    play.className = 'clip-play';
+    play.title = [opt.dataset.name, title, words, opt.dataset.note].filter(Boolean).join('\n');
+    play.setAttribute('aria-pressed', String(active === opt));
+    const pending = opt.dataset.failed ? t('Click to retry', '未识别，点击重试') : t('Click to prioritize', '点击优先转写');
+    label.textContent = words || pending;
+    play.append(title, label);
+    play.onclick = () => listen(opt);
+    star.className = 'clip-star';
+    paintStar(star, opt);
+    star.onclick = () => favorite(opt, star);
+    entry.append(play, star);
+    return entry;
+  }
+  function draw() {
+    frame = 0;
+    const top = Math.max(0, Math.floor(list.scrollTop / height) - 5);
+    if (top === start) return;
+    start = top;
+    const end = Math.min(visible.length, top + Math.ceil(list.clientHeight / height) + 10);
+    const mounted = new Map([...space.children].map(el => [el.opt, el]));
+    let prev = null;
+    for (let i = top; i < end; i++) {
+      const opt = visible[i];
+      if (mounted.has(opt)) { prev = mounted.get(opt); mounted.delete(opt); continue; }
+      const el = row(opt);
+      el.style.top = i * height + 'px';
+      space.insertBefore(el, prev ? prev.nextSibling : space.firstChild);
+      prev = el;
+    }
+    for (const el of mounted.values()) el.remove();
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+  list.addEventListener('scroll', schedule, {passive:true});
+  new ResizeObserver(() => { start = -1; schedule(); }).observe(list);
   function render() {
-    const q = search.value.trim().toLowerCase();
-    const scroll = list.scrollTop;
-    list.replaceChildren();
+    const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const all = options();
-    $('total').textContent = all.length + t(' clips', ' 条');
+    visible = all.filter(opt => (!starredOnly || opt.dataset.starred) && q.every(w => info(opt).key.includes(w)));
+    $('total').textContent = (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
     const waiting = all.filter(o => !o.dataset.transcript && !o.dataset.failed);
     $('queue-info').textContent = waiting.length ? t('Transcribing · ', '后台转写中 · 剩余 ') + waiting.length : '';
     if (hooks.asr() && waiting.length && !timer) timer = setTimeout(refresh, 1800);
-    for (const opt of all) {
-      const {name, transcript, failed} = opt.dataset;
-      if (!(name + ' ' + transcript).toLowerCase().includes(q)) continue;
-      const button = document.createElement('button');
-      button.type = 'button';
-      const label = document.createElement('span');
-      label.textContent = name;
-      const pendingLabel = failed ? t('Click to retry', '未识别，点击重试') : t('Click to prioritize', '点击优先转写');
-      button.append('▶  ' + (transcript ? transcript.slice(0, 36) : pendingLabel), label);
-      button.setAttribute('aria-pressed', String(active === opt));
-      button.onclick = () => listen(opt);
-      list.append(button);
-    }
-    list.scrollTop = scroll;
-    if (!list.childElementCount) list.textContent = all.length ? t('No matches', '未找到录音') : t('Upload a folder to preview clips here.', '上传文件夹后，点击录音即可试听。');
+    empty.textContent = visible.length ? '' : all.length ? t('No matches', '未找到录音') : t('Import a folder to listen.', '上传文件夹后，点击录音即可试听。');
+    space.style.height = visible.length * height + 'px';
+    space.replaceChildren();
+    start = -1;
+    schedule();
   }
-  search.oninput = render;
+  function filter() {
+    list.scrollTop = 0;
+    render();
+  }
+  search.oninput = e => { if (!e.isComposing) filter(); };
+  search.addEventListener('compositionend', filter);
+  stars.onclick = () => {
+    starredOnly = !starredOnly;
+    stars.setAttribute('aria-pressed', String(starredOnly));
+    filter();
+  };
   function reset() {
     active = null;
     pending?.abort();
@@ -151,7 +228,9 @@ export function recordings($, t, hooks) {
   async function listen(opt) {
     reset();
     active = opt;
-    render();
+    for (const entry of space.children) entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
+    tags.value = opt.dataset.tags;
+    note.value = opt.dataset.note;
     pending = new AbortController();
     const {signal} = pending;
     try {
@@ -189,6 +268,17 @@ export function recordings($, t, hooks) {
     message.textContent = '';
     try {
       list.inert = panel.inert = true;
+      const values = {tags:tags.value.trim(), note:note.value.trim()};
+      if (values.tags !== opt.dataset.tags || values.note !== opt.dataset.note) {
+        await library({action:'metadata', id, ...values}, t);
+        Object.assign(opt.dataset, values);
+        cache.delete(opt);
+        render();
+      }
+      if (!changed && action === 'save') {
+        message.textContent = t('Saved', '已保存');
+        return;
+      }
       if (!words.value.trim()) throw new Error(t('Enter words or wait for transcription.', '请填写原话或等待转写完成。'));
       if (changed) {
         if (!words.value.trim() || /<\|/.test(words.value) || /[\[\]<>]/.test(direction())) {
@@ -214,7 +304,7 @@ export function recordings($, t, hooks) {
     $(id).onclick = () => apply(action);
   }
 
-  for (const input of [mood, search]) input.onkeydown = event => {
+  for (const input of [mood, search, tags, note]) input.onkeydown = event => {
     if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
   };
   pick.onclick = () => folder.click();
@@ -252,8 +342,8 @@ export function recordings($, t, hooks) {
         if (!transcript && !hooks.asr()) throw new Error(t('Add a matching .txt file', '请添加同名 .txt 或启用转写'));
         const samples = await decodeMono(file, 30, t);
         const audio = await hooks.read(wavFile(samples, 44100));
-        const item = await library(transcript ? {action:'save', name, audio, transcript}
-          : {action:'enqueue', name, audio}, t);
+        const item = await library({name, audio, filename:file.name,
+          ...(transcript ? {action:'save', transcript} : {action:'enqueue'})}, t);
         hooks.add({...item, transcript: transcript || ''});
         names.add(name);
         done++;
@@ -278,10 +368,13 @@ export function recordings($, t, hooks) {
   return {
     reset, render,
     translate() {
-      search.placeholder = t('Search by transcript or name', '搜索台词、文件夹或录音名称');
-      mood.placeholder = t('Cue, e.g. calm', '语气，例如 俏皮（选填）');
+      search.placeholder = t('File, transcript, tags or notes', '搜索文件名、原话、标签、备注');
+      stars.textContent = t('Favorites', '只看收藏');
+      tags.ariaLabel = tags.placeholder = t('Tags, e.g. lively', '标签，如 活泼 快语速');
+      note.ariaLabel = note.placeholder = t('Private note', '备注（仅自己看）');
+      mood.placeholder = t('Model cue, e.g. calm', '模型语气，如 俏皮');
       $('cue-tip').textContent = t('Use the same number for the same speaker. Using a clip also saves edits.',
-        '同一角色用同一编号，其他角色换编号。使用参考时会保存修改。');
+        '同一角色用同一编号。标签和备注仅用于查找，不参与生成。');
       words.ariaLabel = t('Spoken words', '录音原话');
       $('folder-tip').textContent = t('Up to 30 s each. Matching .txt or .lab first. ', '每段最长 30 秒，优先读取同名 .txt 或 .lab。') +
         (hooks.asr() ? t('Once uploaded, clips transcribe in the background.', '上传后后台转写，点击录音优先处理。') : t('Transcription off.', '未启用转写。'));

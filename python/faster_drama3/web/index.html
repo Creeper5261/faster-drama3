@@ -47,7 +47,10 @@
           <small id="folder-tip"></small>
           <div class="meta" id="queue-info" role="status"></div>
           <details hidden id="skipped"><summary data-label="skipped">Skipped files</summary><ul></ul></details>
-          <input id="find-clip" type="search" autocomplete="off">
+          <div class="line">
+            <input id="find-clip" type="search" autocomplete="off">
+            <button type="button" id="stars-only" aria-pressed="false">Favorites</button>
+          </div>
           <div id="clip-list"></div>
           <div id="inspect" hidden>
             <strong id="clip-name"></strong>
@@ -57,6 +60,10 @@
             <div class="line">
               <label for="role" data-label="role">Speaker</label><select id="role"></select>
               <input id="mood" maxlength="80">
+            </div>
+            <div class="line">
+              <input id="clip-tags" maxlength="160">
+              <input id="clip-note" maxlength="512">
               <button type="button" id="update-clip" data-label="updateClip">Save changes</button>
             </div>
             <div class="line">

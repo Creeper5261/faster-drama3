@@ -326,7 +326,17 @@ with Server(Engine()) as server:
 
                 self.assertEqual(call(action="list")[2], {"items": [rec]})
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
-                extra = call(**(save | {"name": "other"}))[2]["id"]
+                info = dict(action="metadata", id=rec["id"])
+                for bad in (dict(starred=1), dict(tags="x"*161, note=""), dict(tags="", note=[])):
+                    self.assertEqual(call(**info, **bad)[0], 400)
+                self.assertEqual(call(**info, starred=True)[0], 200)
+                self.assertEqual(call(**info, tags="轻快", note="开头有笑声")[0], 200)
+                catalog = call(action="catalog")[2]["items"][0]
+                self.assertEqual((catalog["starred"], catalog["tags"], catalog["note"]), (True, "轻快", "开头有笑声"))
+                self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                self.assertEqual(call(**(save | {"name": "other", "filename": "../a.wav"}))[0], 400)
+                extra = call(**(save | {"name": "other", "filename": "test.wav"}))[2]["id"]
+                self.assertEqual(call(action="catalog")[2]["items"][0]["filename"], "test.wav")
                 def combine(ids):
                     return call(action="combine", id=rec["id"], clips=ids)[0]
                 self.assertEqual(combine([extra]), 200)

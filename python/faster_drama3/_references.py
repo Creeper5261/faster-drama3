@@ -24,7 +24,11 @@ def _saved_reference(body):
             raise ValueError
     except ValueError as exc:
         raise Problem("Expected a speech WAV of up to 30 seconds", "audio") from exc
-    return uuid4().hex, name.strip(), wav, text
+    filename = body.get("filename", "")
+    if (not isinstance(filename, str) or len(filename) > 255 or not filename.isprintable()
+            or "/" in filename or "\\" in filename):
+        raise Problem("Invalid filename", "filename")
+    return uuid4().hex, name.strip(), wav, text, filename
 
 
 def _query(db, action, item):
@@ -40,12 +44,31 @@ def _query(db, action, item):
         id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
         priority INTEGER DEFAULT 0, failed INTEGER DEFAULT 0
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS clip_metadata (
+        id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0
+    )""")
+    if action == "metadata":
+        key, values = item
+        if not db.execute("SELECT 1 FROM recordings WHERE id=?", (key,)).fetchone():
+            raise Problem("Recording no longer available", status=404, code="reference_missing")
+        db.execute("INSERT OR IGNORE INTO clip_metadata(id) VALUES (?)", (key,))
+        if "starred" in values:
+            db.execute("UPDATE clip_metadata SET starred=? WHERE id=?", (values["starred"], key))
+        else:
+            db.execute("UPDATE clip_metadata SET tags=?, note=? WHERE id=?",
+                       (values["tags"], values["note"], key))
+        return values
     if action == "catalog":
-        return {"items": [dict(id=i, name=n, transcript=text, failed=bool(failed), extra=count)
-                          for i, n, text, failed, count in db.execute("""
+        return {"items": [dict(id=i, name=n, transcript=text, failed=bool(failed), extra=count,
+                               filename=filename or "", tags=tags or "", note=note or "", starred=bool(star))
+                          for i, n, text, failed, count, filename, tags, note, star in db.execute("""
             SELECT r.id, r.name, r.transcript, p.failed,
-                   (SELECT count(*) FROM companions c WHERE c.owner=r.id)
-            FROM recordings r LEFT JOIN pending p ON p.id=r.id ORDER BY r.rowid DESC""")]}
+                   (SELECT count(*) FROM companions c WHERE c.owner=r.id),
+                   m.filename, m.tags, m.note, m.starred
+            FROM recordings r LEFT JOIN pending p ON p.id=r.id
+            LEFT JOIN clip_metadata m ON m.id=r.id ORDER BY r.rowid DESC""")]}
     if action == "next":
         return db.execute("""SELECT r.id, r.wav FROM pending p JOIN recordings r ON p.id=r.id
                              WHERE p.failed=0 ORDER BY p.priority DESC, p.rowid LIMIT 1""").fetchone()
@@ -73,10 +96,12 @@ def _query(db, action, item):
             raise Problem("Recording no longer available", status=404, code="reference_missing") from exc
         return {"clips": clips}
     if action in ("save", "enqueue"):
-        db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item)
+        db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item[:4])
+        if item[4]:
+            db.execute("INSERT INTO clip_metadata(id, filename) VALUES (?, ?)", (item[0], item[4]))
         if action == "enqueue":
             db.execute("INSERT INTO pending(id) VALUES (?)", (item[0],))
-        return {"id": item[0], "name": item[1]}
+        return {"id": item[0], "name": item[1], **({"filename": item[4]} if item[4] else {})}
     if action == "edit":
         text, key = item
         if db.execute("UPDATE recordings SET transcript=? WHERE id=?", (text, key)).rowcount:
@@ -105,8 +130,8 @@ def _query(db, action, item):
 def references(directory, body):
     action = body.get("action")
     item = None
-    if (action == "save" and set(body) == {"action", "name", "audio", "transcript"}
-            or action == "enqueue" and set(body) == {"action", "name", "audio"}):
+    if (action == "save" and set(body) - {"filename"} == {"action", "name", "audio", "transcript"}
+            or action == "enqueue" and set(body) - {"filename"} == {"action", "name", "audio"}):
         try:
             item = _saved_reference(body)
         except (ImportError, OSError) as exc:
@@ -119,10 +144,22 @@ def references(directory, body):
             raise Problem("Invalid reference combination")
         item = owner, clips
     elif (action in ("read", "remove", "priority") and set(body) == {"action", "id"}
+          or action == "metadata" and set(body) in ({"action", "id", "tags", "note"}, {"action", "id", "starred"})
           or action == "edit" and set(body) == {"action", "id", "transcript"}):
         item = body["id"]
         if not isinstance(item, str) or len(item) != 32 or not item.isascii():
             raise Problem("Invalid recording ID", "id")
+        if action == "metadata":
+            if "starred" in body:
+                if not isinstance(body["starred"], bool):
+                    raise Problem("Expected boolean", "starred")
+                item = item, {"starred": body["starred"]}
+            else:
+                for field, limit in (("tags", 160), ("note", 512)):
+                    value = body[field]
+                    if not isinstance(value, str) or len(value) > limit or not value.isprintable():
+                        raise Problem("Invalid clip metadata", field)
+                item = item, {"tags": body["tags"].strip(), "note": body["note"].strip()}
         if action == "edit":
             item = _text(body["transcript"], "transcript"), item
     elif action not in ("list", "catalog") or set(body) != {"action"}:

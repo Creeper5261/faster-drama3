@@ -502,8 +502,20 @@ button.primary, button.stop { padding: 10px 22px; }
 #library #role { width: auto; }
 #library #mood { min-width: 110px; flex: 1; }
 #clip-list, #skipped ul { max-height: 155px; overflow: auto; }
-#clip-list button { text-align: left; width: 100%; border: 0; background: transparent; }
-#clip-list button:hover, #clip-list button[aria-pressed=true] { background: var(--sunken); color: var(--accent); }
+#library #find-clip { flex: 1; min-width: 110px; }
+#library #clip-tags, #library #clip-note { flex: 1 1 110px; min-width: 0; }
+#library #stars-only, #clip-list button { border: 0; background: transparent; border-radius: 0; }
+#library #stars-only[aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -1px; }
+#clip-list { overflow-anchor: none; overscroll-behavior: contain; }
+.clip-space { position: relative; }
+.clip-row { display: flex; position: absolute; inset-inline: 0; height: 54px; align-items: center; }
+.clip-row:hover { background: var(--sunken); }
+#library .clip-play { flex: 1; display: block; min-width: 0; white-space: nowrap; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; padding: 5px 10px; }
+.clip-play[aria-pressed=true] { box-shadow: inset 2px 0 var(--accent); color: var(--accent); }
+.clip-star { padding: 5px 8px; color: var(--muted); }
+.clip-star::before { content: "☆"; font-size: 19px; }
+.clip-star[aria-pressed=true]::before { content: "★"; color: #cb9124; }
 #library { overflow-wrap: anywhere; }
 #library button { white-space: normal; }
 #inspect { padding-top: 8px; }
@@ -522,7 +534,7 @@ main { grid-template-columns: minmax(294px, 1fr) minmax(440px, 1.65fr) minmax(29
 #library:has(#inspect:not([hidden])) #clip-list { max-height: 21vh; }
 #clip-list button { line-height: 1.45; font-size: .88rem; }
 #clip-list button span { display: block; color: var(--muted); font-size: .78rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#library button[aria-pressed=true] { border-left: 3px solid var(--accent); }
+
 #examples .directions span { width: 100%; font-weight: 600; }
 #examples .directions button { font-size: .85rem; }
 #examples .more-directions { gap: 14px; }

@@ -406,7 +406,7 @@ async function preview(action) {
       }
       if (!transcript.value.trim()) throw new Error(t('Enter the transcript.', '请填写录音里的原话。'));
       if (action === 'remember') {
-        const item = await library({action: 'save', name: voiceName.value, audio, transcript: transcript.value}, t, signal);
+        const item = await library({action: 'save', name: voiceName.value, filename: wav.files[0]?.name || '', audio, transcript: transcript.value}, t, signal);
         addFavorite({...item, transcript: transcript.value}, true);
         saved = {audio, transcript: transcript.value};
         selected = remembered = [];
@@ -591,6 +591,10 @@ function showVoice() {
 function addFavorite(item, select = false) {
   const option = new Option(item.name, '#' + item.id);
   option.dataset.name = item.name;
+  option.dataset.filename = item.filename || '';
+  option.dataset.tags = item.tags || '';
+  option.dataset.note = item.note || '';
+  option.dataset.starred = item.starred ? '1' : '';
   option.dataset.transcript = item.transcript || '';
   option.dataset.failed = item.failed ? '1' : '';
   describe(option, item.extra || 0);
