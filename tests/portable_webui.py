@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
@@ -202,6 +203,27 @@ class Portable(unittest.TestCase):
                 launch.prepare(self.folder, source)
             self.network.assert_called_once()
             self.assertFalse((self.folder / self.q4.file).exists())
+
+    def test_editor_opens_once_and_publishes_only_after_warmup(self):
+        address = self.root / "port"
+        options = SimpleNamespace(exit_on_stdin_eof=False, browser=True)
+        for early in (False, True):
+            child = Mock()
+            messages = [b'{"port":50201,"ready":true}']
+            if early:
+                messages.insert(0, b'{"port":50201,"ready":false}')
+            child.stdout.readline.side_effect = messages
+            with patch.object(launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0, create=True), \
+                    patch.object(launch.subprocess, "Popen", return_value=child) as popen, \
+                    patch.object(launch, "Event") as event, patch.object(launch, "show") as show:
+                def open_window(*args):
+                    self.assertEqual(address.exists(), not early)
+                show.side_effect = open_window
+                event.return_value.wait.side_effect = lambda _: address.read_text() == "50201"
+                launch.serve([], address, options)
+                self.assertIn("--preview-startup", popen.call_args.args[0])
+                show.assert_called_once_with(50201, True)
+                self.assertFalse(address.exists())
 
     def test_shutdown_grace_and_bounded_recovery(self):
         child = Mock()

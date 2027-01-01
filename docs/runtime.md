@@ -71,6 +71,14 @@ with cuda_pool("drama3.gguf", positions=512, vram_mib=4096, compact_tower=True) 
 
 Replace the transcript with the words spoken in your WAV. This measures from an in-memory request to the first packet. The second call can reuse both the encoded audio and the reference prefix.
 
+### Service startup
+
+The Windows bundle starts one stream by default. Run `启动配音.cmd --sessions 2` to share the model between two streams. You can edit text during startup. The Generate button becomes available when the service is ready. The separate Warm up button still runs a short sample for the selected voice.
+
+After calibration, `fd3-server` prepares the shared ICL instruction once across all CUDA sessions. The default `--icl-warmup auto` can also touch mapped Q4_K expert and encoder weights when the host has enough spare RAM. The pages are reclaimable. Use `--icl-warmup prefix` to skip the page walk or `--icl-warmup off` to keep only normal calibration. CPU, release-after-use, and caches smaller than 132 MiB skip this step. Preparation needs no reference or target text. The service defaults to streamed CUDA reference encoding on supported plans. Set `FD3_CUDA_REFERENCE=0` to use CPU encoding.
+
+During startup, the preview can read `/health` with HTTP 503, `ready: false` and `warmup.phase: "warming"`. Premature synthesis requests receive `warming_up` with `Retry-After: 1`. Wait for HTTP 200 and `ready: true`. The final `warmup.mode` reports `prefault`, `prefix` or `off`. Its `elapsed_ms` excludes model loading and ordinary expert calibration. A standalone server still prints its first stdout line when ready.
+
 ### Warm up before a voice arrives
 
 A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. Prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.

@@ -65,11 +65,12 @@ function translate() {
 
 function renderEngine() {
   const phase = health?.residency?.phase;
+  const warming = health?.warmup?.phase === 'warming';
   const idle = health?.residency?.idle_s;
   const cuda = health?.placement?.device === 'cuda';
   const fixed = $('fixed-policy');
   policy.hidden = !cuda || !health.idle_control;
-  policy.disabled = !!job;
+  policy.disabled = !!job || warming;
   if (job !== 'policy') policy.value = idle == null ? 'resident' : 'idle';
   fixed.hidden = !cuda || health.idle_control;
   fixed.textContent = idle == null ? t('Keep in VRAM', '常驻显存')
@@ -77,9 +78,13 @@ function renderEngine() {
     : t('Release after ' + idle + ' s idle', '空闲 ' + idle + ' 秒释放');
   const offline = health === null || health?.ready === false;
   $('warmup').disabled = !health?.ready || idle === 0 || !!job;
-  $('speak-start').disabled = !!job || offline;
+  const generate = $('speak-start');
+  generate.disabled = !!job || !health?.ready;
+  generate.textContent = warming ? t('Warming up…', '预热中') : t('Generate & play', '生成并播放');
+  generate.setAttribute('aria-busy', String(warming));
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
+  else if (warming) label = t('Warming up…', '预热中');
   else if (offline) {
     state = 'offline';
     label = t('Engine offline', '引擎未连接');
@@ -114,7 +119,8 @@ async function refreshEngine() {
     clearTimeout(timeout);
     if (pending === probe) {
       renderEngine();
-      if (!document.hidden) refreshTimer = setTimeout(refreshEngine, 5000);
+      if (!document.hidden) refreshTimer = setTimeout(refreshEngine,
+        health?.warmup?.phase === 'warming' ? 250 : 5000);
     }
   }
 }
@@ -205,7 +211,7 @@ async function transcribe(audio, signal) {
 }
 
 async function preview(action) {
-  if (job) return;
+  if (job || (action !== 'transcribe' && !health?.ready)) return;
   clearTimeout(noticeTimer);
   const speak = action === 'speak';
   const warmup = action === 'warmup';
