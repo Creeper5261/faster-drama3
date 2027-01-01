@@ -72,47 +72,46 @@ def exercise(port):
         q("#clearVoice").click()
         q("#text").fill("甲：不要。\n乙：要。")
         q("#detectRoles").click()
-        expect(q("#voiceWarning")).to_be_visible()
-        q("#scriptBox").fill("")
-        q("#txtFile").set_input_files({"name":"剧本.txt", "mimeType":"text/plain",
+        expect(q("#bPaste")).to_have_value("甲：不要。\n乙：要。")
+        q("#bFile").set_input_files({"name":"剧本.txt", "mimeType":"text/plain",
                                       "buffer":"小雨：好。\n林晓：好。".encode("gb18030")})
-        expect(q("#scriptBox")).to_have_value("小雨：好。\n林晓：好。")
-        expect(q("#voiceWarning")).to_be_hidden()
+        expect(q("#bPreview")).to_contain_text("小雨")
         page.keyboard.press("Escape")
+        q("#studio").click()
         q("#engineSettings").click()
         q("#temperature").fill("0.8")
         q("#top_k").fill("42")
         q("#savePrefs").click()
         expect(q("#settings")).to_be_hidden()
-        q("#openScript").click()
-        q("#scriptBox").fill("小雨：")
-        expect(q("#scriptForm .primary")).to_be_disabled()
-        q("#scriptBox").fill("小雨：回来吧。\n林晓: 好。\n小雨：[开心]回来吧。")
-        q("#copies").fill("1.5")
-        expect(q("#scriptForm .primary")).to_be_disabled()
-        q("#copies").fill("2")
-        page.keyboard.press("Escape")
-        q("#openScript").click()
-        expect(q("#copies")).to_have_value("2")
-        q("#copies").fill("1")
-        q("#scriptForm .primary").click()
-        expect(q(".wave")).to_have_count(3)
+        q("#booksTab").click()
+        q("#bNew").click()
+        q("#bPaste").fill("小雨：回来吧。\n林晓: 好。\n小雨：[开心]回来吧。")
+        q("#bParse").click()
+        q("#bCreate").click()
+        q("#bSaveCast").click()
+        q("#bRun").click()
+        expect(q("#bCount")).to_contain_text("已选 3 / 3")
         assert [c["references"][0]["transcript"] for c in calls] == ["小雨", "林晓", "小雨"], calls
         assert [c["seed"] for c in calls] == [17, 18, 19]
+        q("#studio").click()
+        q("#text").fill("回来吧。")
+        q("#generate").click()
+        expect(q(".wave")).to_have_count(1)
+        q("#generate").click()
+        expect(q(".wave")).to_have_count(2)
         page.reload()
-        expect(q(".wave")).to_have_count(3)
-        expect(q(".takeID")).to_have_text(["001", "002", "003"])
+        expect(q(".wave")).to_have_count(2)
         q("#manage").click()
         q("#checkAll").check()
         with page.expect_download() as merged:
             q("#mergeAudio").click()
         with wave.open(str(merged.value.path()), "rb") as audio:
-            assert audio.readframes(audio.getnframes()) == PCM * 3
+            assert audio.readframes(audio.getnframes()) == PCM * 2
         with page.expect_download() as dl:
             q("#pack").click()
         with ZipFile(dl.value.path()) as archive:
             records = json.loads(archive.read("takes.json"))
-            assert [r["scriptLine"] for r in records] == [1, 2, 3]
+            assert len(records) == 2
             assert all(r["sampling"]["top_k"] == 42 for r in records)
         q("#manage").click()
         q("#text").fill("尚未提交的修改")
@@ -124,12 +123,8 @@ def exercise(port):
         q("#again").click()
         expect(q("#jobs")).to_have_text("")
         expect(q("#text")).to_have_value("尚未提交的修改")
-        expect(q(".takeID")).to_have_text(["001", "001", "001", "001", "002", "003"])
-        q("#manage").click()
-        q("#checkAll").check()
-        q("#mergeAudio").click()
-        expect(q("#toast")).to_contain_text("请只选一个")
-        assert len(calls) == 6, calls
+        expect(q(".wave")).to_have_count(5)
+        assert len(calls) == 8, calls
         assert all(c["temperature"] == 0.8 and c["top_k"] == 42 and c["input"] == "回来吧。" for c in calls[3:])
         assert not errors, errors
         browser.close()

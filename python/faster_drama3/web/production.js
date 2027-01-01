@@ -37,7 +37,7 @@ export function showSampling(s) {
   for (const [k,v] of Object.entries(s || presets[1])) if ($(k)) $(k).value = v;
 }
 
-export function production({ selector, preferences, save, pause, state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
+export function production({ importDialogue, preferences, save, pause, state, reset, busy, draft, notify }) {
   document.querySelectorAll('[data-dismiss]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   const device = $('device'),
     lanes = $('lanes'),
@@ -181,102 +181,9 @@ export function production({ selector, preferences, save, pause, state, reset, b
     if ($('style').selectedIndex < 3) fill(presets[$('style').selectedIndex]);
   };
   keys.forEach((k) => ($(k).oninput = () => ($('style').selectedIndex = 3)));
-  const box = $('scriptBox'),
-    roles = $('roles'),
-    choices = new Map();
-  let parsed = [],
-    lastSubmitted = null;
-  const copies = $('copies');
-  const selected = new Map(),
-    namesakes = new Map();
-  function summary() {
-    const total = parsed.length * +copies.value;
-    const missing = parsed.findIndex((r) => !r.text.replace(/\[[^\]]*\]|<[^>]*>/g, '').trim());
-    const error = !parsed.length
-      ? '请填写台词'
-      : missing >= 0
-        ? '第 ' + (missing + 1) + ' 句缺少台词'
-        : !copies.validity.valid
-          ? '每句生成数量须为 1 到 20 的整数'
-          : total > 1000
-            ? '每次最多提交 1000 条'
-            : new Set(parsed.map((r) => r.role)).size > 32
-              ? '每次最多 32 个角色'
-              : '';
-    $('scriptSummary').textContent =
-      error || parsed.length + ' 句 × 每句 ' + copies.value + ' 条，共 ' + total + ' 条';
-    const voices = [...choices.values()].map((l) => resolve(l.querySelector('button').value).refs.join());
-    $('voiceWarning').hidden = !!error || new Set(voices).size === voices.length;
-    $('voiceWarning').textContent = '有角色会使用同一个声音';
-    $('scriptForm').querySelector('.primary').disabled = !!error;
-  }
-  function resolve(id) {
-    if (id === '*') return { refs: draft().refs, preset: draft().preset };
-    if (id.startsWith('@')) {
-      const p = bank.get(id.slice(1));
-      return { refs: p.refs, preset: p.id, sampling: p.sampling || draft().sampling };
-    }
-    return { refs: id ? [id] : [], preset: undefined };
-  }
-  function parse() {
-    parsed = parseLines(box.value);
-    const names = new Set(parsed.map((row) => row.role));
-    const selectors = [];
-    for (const name of names) {
-      let label = choices.get(name);
-      if (!label) {
-        label = document.createElement('label');
-        const select = document.createElement('button');
-        select.type = 'button';
-        select.className = 'trunc';
-        const title = document.createElement('span');
-        title.textContent = name || '未标角色';
-        label.append(title, select);
-        const value = selected.get(name) ?? namesakes.get(name) ?? (draft().refs.length ? '*' : '');
-        select.value = value;
-        const voice = value === '*' ? '配音页当前参考' : value.startsWith('@') ? '预设 · '+bank.get(value.slice(1)).name :
-          value ? clipLabel(refDB.get(value).dataset) : '默认音色';
-        selector(select, {label:voice}, item => {
-          select.value = item.preset ? '@'+item.preset : item.label==='配音页当前参考' ? '*' : item.refs[0] || '';
-          selected.set(name, select.value);
-          summary();
-        });
-        choices.set(name, label);
-      }
-      selectors.push(label);
-      if (selectors.length === 32) break;
-    }
-    for (const key of choices.keys()) if (!names.has(key)) choices.delete(key);
-    roles.replaceChildren(...selectors);
-    summary();
-  }
-  function openScript(force = false) {
-    choices.clear();
-    namesakes.clear();
-    for (const [id, ref] of refDB) {
-      if (ref.dataset.transcript) namesakes.set(ref.dataset.name, id);
-    }
-    for (const p of bank.values()) namesakes.set(p.name, '@' + p.id);
-    if (
-      force &&
-      box.value.trim() &&
-      box.value !== lastSubmitted &&
-      box.value !== draft().text &&
-      !confirm('用编辑器里的台词替换当前剧本？')
-    )
-      return;
-    if (force || !box.value || lastSubmitted === box.value) {
-      box.value = draft().text || box.value;
-      copies.value = count();
-    }
-    lastSubmitted = null;
-    parse();
-    $('scriptDialog').showModal();
-  }
-  $('openScript').onclick = () => openScript();
   const hint = $('detectRoles'),
     editor = $('text');
-  hint.onclick = () => openScript(true);
+  hint.onclick = () => importDialogue(editor.value);
   let timer;
   function recognize() {
     hint.hidden = true;
@@ -286,84 +193,12 @@ export function production({ selector, preferences, save, pause, state, reset, b
       const rows = parseLines(editor.value);
       const n = new Set(rows.map((r) => r.role).filter(Boolean)).size;
       if (!n || rows.length < 2) return;
-      hint.textContent = '识别到 ' + n + ' 个角色、' + rows.length + ' 句　分配声音 ›';
+      hint.textContent = '识别到 ' + n + ' 个角色、' + rows.length + ' 句　导入批量配音 ›';
       hint.hidden = false;
     }, 130);
   }
   editor.addEventListener('input', recognize);
   editor.addEventListener('draft-change', recognize);
-  $('importText').onclick = () => $('txtFile').click();
-  async function importFile(file) {
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      notify('请导入 2 MiB 以内的 TXT');
-      return;
-    }
-    try {
-      const data = await file.arrayBuffer();
-      let text;
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(data);
-      } catch {
-        text = new TextDecoder('gb18030', { fatal: true }).decode(data);
-      }
-      if (
-        box.value.trim() &&
-        box.value !== draft().text &&
-        box.value !== lastSubmitted &&
-        !confirm('用文件替换当前剧本？')
-      )
-        return;
-      box.value = text;
-      parse();
-    } catch {
-      notify('无法读取，请另存为 UTF-8 文本');
-    }
-  }
-  $('txtFile').onchange = (e) => {
-    importFile(e.target.files[0]);
-    e.target.value = '';
-  };
-  document.addEventListener(
-    'drop',
-    (e) => {
-      if (document.body.classList.contains('inBook')) return;
-      const files = e.dataTransfer.files;
-      if (files.length !== 1 || !files[0].name.toLowerCase().endsWith('.txt')) return;
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      if (!$('scriptDialog').open) {
-        if (document.querySelector('dialog[open]')) return;
-        openScript();
-      }
-      importFile(files[0]);
-    },
-    true,
-  );
-  box.oninput = parse;
-  $('copies').oninput = summary;
-  $('scriptForm').onsubmit = (e) => {
-    e.preventDefault();
-    try {
-      if (!parsed.length) throw Error('请填写台词');
-      if (parsed.length * +$('copies').value > 1000) throw Error('每次最多提交 1000 条');
-      const items = parsed.map(({ role, text }, index) => {
-        if (!choices.has(role)) throw Error('每次最多 32 个角色');
-        const selected = choices.get(role).querySelector('button').value;
-        return {
-          text,
-          role,
-          scriptLine: index + 1,
-          ...resolve(selected),
-        };
-      });
-      submit(items, +$('copies').value);
-      lastSubmitted = box.value;
-      $('scriptDialog').close();
-    } catch (err) {
-      $('scriptSummary').textContent = err.message;
-    }
-  };
 }
 
 export function voicePicker({ bank, refDB, draft, edit, clipLabel, choose, request, notify, edited, button }) {

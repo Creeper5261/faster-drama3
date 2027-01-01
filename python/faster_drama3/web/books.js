@@ -110,6 +110,7 @@ export function books(h) {
   function invalidate() {
     clearTimeout(typing);
     worker?.terminate();
+    worker = null;
     preview = null;
     $('Create').disabled = true;
     $('Preview').replaceChildren();
@@ -129,12 +130,14 @@ export function books(h) {
     };
     for (const k of ['Text', 'Role', 'Name', 'Mood']) config[k.toLowerCase()] = $('Field' + k).value.trim();
     $('Summary').textContent = '正在解析…';
-    worker = new Worker('/book-parser.js', { type: 'module' });
-    worker.onerror = () => {
+    const parser = worker = new Worker('/book-parser.js', { type: 'module' });
+    parser.onerror = () => {
+      if (worker !== parser) return;
       $('Summary').textContent = '无法加载解析器，请刷新页面';
     };
-    worker.onmessage = ({ data }) => {
-      worker.terminate();
+    parser.onmessage = ({ data }) => {
+      if (worker !== parser) return;
+      parser.terminate();
       if (data.error) {
         $('Fields').hidden = false;
         $('Summary').textContent = data.error;
@@ -152,12 +155,14 @@ export function books(h) {
           .slice(0, 20)
           .map((r, i) => node('div', pad(i) + '　' + role(r) + '　' + r.text.slice(0, 220))),
       );
-      $('Create').disabled = false;
+      $('Create').disabled = loading;
     };
     worker.postMessage({ file, text: $('Paste').value, format, opts: config });
   }
   $('Import').onclose = () => {
+    clearTimeout(typing);
     worker?.terminate();
+    worker = null;
   };
 
   $('Paste').oninput = () => {
@@ -250,21 +255,23 @@ export function books(h) {
   }
   function assign() {
     const cast = new Map(opts.cast);
+    const overwrite = $('Overwrite');
+    const count = Object.keys(opts.manual || {}).length;
+    overwrite.checked = true;
+    $('Overrides').textContent = count ? '（' + count + ' 句）' : '';
+    overwrite.onchange = () => {
+      $('Policy').textContent = overwrite.checked
+        ? '保存后，全稿每句都按角色分配的声音生成。已有录音保留。'
+        : '手动换声的句子沿用各自的声音，其余句子按角色分配。';
+    };
+    overwrite.onchange();
     $('CastMsg').textContent = '';
     $('Cast').replaceChildren(
       ...roles.map((name) => {
         const label = node('label', name);
         const sel = node('button','');
         sel.className = 'trunc';
-        selector(sel, cast.get(name), (v) => {
-          const prev = cast.get(name);
-          if(prev.refs.length < 2) return cast.set(name,v);
-          const ids = [...new Set([...prev.refs,...v.refs])];
-          if(ids.length>16) throw Error('最多 16 条参考');
-          v.refs = ids;
-          v.label = ids.length+' 段参考';
-          cast.set(name,v);
-        });
+        selector(sel, cast.get(name), (v) => cast.set(name, v));
         label.append(sel);
         return label;
       }),
@@ -272,18 +279,24 @@ export function books(h) {
     $('Assign').showModal();
     $('SaveCast').onclick = async () => {
       try {
-        await persist({ ...opts, cast: [...cast] });
+        if ($('SaveCast').disabled) return;
+        $('SaveCast').disabled = true;
+        $('Assign').inert = true;
+        await persist({ ...opts, cast: [...cast], manual: overwrite.checked ? {} : opts.manual });
         $('Assign').close();
         view();
       } catch (e) {
         $('CastMsg').textContent = e.message;
+      } finally {
+        $('Assign').inert = false;
+        $('SaveCast').disabled = false;
       }
     };
   }
   click('Voices', assign);
   click('Create', async () => {
     if (!preview) return;
-    if (loading) throw Error('正在加载上次台词本，请稍后再试');
+    if (loading) throw Error('正在加载上次配音项目，请稍后再试');
     $('Create').disabled = true;
     try {
       const names = [...new Set(preview.map(role))];
@@ -308,7 +321,7 @@ export function books(h) {
             ? { label: '配音页当前参考', refs: [...h.draft().refs], sampling: h.draft().sampling }
             : { label: '默认音色', refs: [] }),
       ]);
-      let name = $('Name').value.trim() || '台词本 ' + new Date().toLocaleString();
+      let name = $('Name').value.trim() || '配音项目 ' + new Date().toLocaleString();
       const used = new Set([...$('Project').options].map((o) => o.text));
       const base = name;
       for (let i = 2; used.has(name); i++) name = base + ' (' + i + ')';
@@ -318,7 +331,7 @@ export function books(h) {
       clearSource();
       await projects(id);
       if (names.length > 1) assign();
-      else message('已导入 ' + rows.length + ' 句，可在下方选择声音');
+      else message('已导入 ' + rows.length + ' 句，可从左侧选择声音');
     } catch (e) {
       $('Summary').textContent = e.message;
     } finally {
@@ -488,32 +501,33 @@ export function books(h) {
   }
   click('Prev', () => go(visible[visible.indexOf(current) - 1]));
   click('Next', () => go(visible[visible.indexOf(current) + 1]));
-  function voice(name) {
-    return opts.cast.find(([key]) => key === name)[1];
+  function voice(n) {
+    return opts.manual?.[n] ?? opts.cast.find(([key]) => key === role(rows[n]))[1];
   }
   function syncRefs() {
-    h.syncRefs(rows[current] ? voice(role(rows[current])).refs : []);
+    h.syncRefs(rows[current] ? voice(current).refs : []);
   }
   let saving = Promise.resolve(), writes = 0;
   function refreshVoice() {
     if (!rows[current]) return;
-    const v = voice(role(rows[current]));
+    const v = voice(current);
     const refs = v.refs;
     const label = refs.length > 1 ? refs.length + ' 段参考' :
       refs.length ? (h.refDB.has(refs[0]) ? h.label(h.refDB.get(refs[0]).dataset) : '参考已移除') : '默认音色';
     setVoiceLabel($('Voice'),label);
-    $('Voice').title = '查看本角色已选的参考，点左侧录音可更换或追加';
+    $('Manual').hidden = !opts.manual?.[current];
+    $('Voice').title = '查看本句参考，点左侧录音单独为这一句换声';
     $('Clear').hidden = !refs.length;
     syncRefs();
   }
   async function setRefs(ids, preset) {
     if (!book || loading || opts.job || generation || !visible.length) return message('请先选择可编辑的台词');
     if(ids.length>16) return message('最多选择 16 条参考');
-    const cast = new Map(opts.cast), name = role(rows[current]);
+    const n = current;
     const label = ids.map(id=>h.refDB.has(id) ? h.label(h.refDB.get(id).dataset) : '参考已移除').join(' + ') || '默认音色';
-    cast.set(name,{label,refs:ids,sampling:preset?.sampling});
-    const prior = opts.cast;
-    opts.cast = [...cast];
+    const prior = opts.manual;
+    opts.manual = {...prior, [n]:{label,refs:ids,sampling:preset?.sampling,preset:preset?.id}};
+    if (preset?.inherit) delete opts.manual[n];
     const settings = {...opts};
     refreshVoice();
     writes++;
@@ -522,9 +536,9 @@ export function books(h) {
     saving = pending.catch(()=>{});
     try {
       await pending;
-      message('已更新「'+name+'」的声音，已有录音保留');
+      message('第 '+(n+1)+' 句'+(preset?.inherit?'已恢复角色声音':'已单独设置声音'));
     } catch(err) {
-      if (opts.cast === settings.cast) {opts.cast = prior;refreshVoice()}
+      if (opts.manual === settings.manual) {opts.manual = prior;refreshVoice()}
       throw err;
     } finally {
       writes--;
@@ -678,13 +692,15 @@ export function books(h) {
   function lock() {
     const busy = generation || loading || writes > 0,
       job = opts.job;
-    $('New').disabled = generation || writes > 0;
+    $('New').disabled = loading || generation || writes > 0;
+    if ($('Import').open && preview) $('Create').disabled = loading;
     $('Clear').disabled = busy || !!job;
     $('Project').disabled = busy;
     $('Order').disabled = !book || loading;
     $('Start').disabled = !book || loading;
     for (const id of ['Voices', 'Voice', 'Text', 'Edit', 'Copies', 'Scope', 'To', 'One'])
       $(id).disabled = busy || !book || !!job;
+    $('Listen').disabled = !book || loading || !visible.length;
     $('Export').disabled = !book || loading;
     $('Run').disabled = busy || !book;
     $('Controls').hidden = !visible.length && !busy && !job;
@@ -708,7 +724,7 @@ export function books(h) {
   };
   function taskFor(n, end) {
     const r = rows[n],
-      v = voice(role(r));
+      v = voice(n);
     if (end == null) return { ...v, text: r.text, voice: voiceName(v) };
     if (end < n || end >= rows.length) throw Error('结束行号超出范围');
     const speakers = [],
@@ -719,17 +735,18 @@ export function books(h) {
       if (drafts.has(book + ':' + i)) throw Error('请先保存第 ' + (i + 1) + ' 句修改');
       const row = rows[i],
         name = role(row),
-        sel = voice(name);
-      if (!map.has(name)) {
+        sel = voice(i),
+        identity = JSON.stringify([name, sel.refs]);
+      if (!map.has(identity)) {
         if (!sel.refs.length) throw Error('请先给「' + name + '」分配参考录音');
-        map.set(name, map.size);
+        map.set(identity, map.size);
         for (const key of sel.refs) {
           if (refs.includes(key)) throw Error('请为不同角色分配不同录音');
           refs.push(key);
-          speakers.push(map.get(name));
+          speakers.push(map.get(identity));
         }
       }
-      parts.push('<|speaker:' + map.get(name) + '|>' + row.text.replace(/<\|speaker:\d+\|>/g, ''));
+      parts.push('<|speaker:' + map.get(identity) + '|>' + row.text.replace(/<\|speaker:\d+\|>/g, ''));
     }
     if (refs.length > 16) throw Error('参考超过 16 条，请缩短范围');
     return {
@@ -899,12 +916,21 @@ export function books(h) {
       if (!book && !loading) await projects();
       paint(true);
     }),
+    importDialogue(text) {
+      if (generation) return message('请先暂停生成');
+      if ((file || $('Paste').value.trim()) && !confirm('用当前台词替换导入预览？')) return;
+      clearSource();
+      $('Paste').value = text;
+      showImport();
+      parse();
+    },
     close: stopAudio,
-    selector, refreshVoice, refreshTakes:()=>takes().catch(report),
+    refreshVoice, refreshTakes:()=>takes().catch(report),
     setRefs:guard(setRefs),
-    get selectionKey(){return rows[current] && book+':'+role(rows[current])},
-    get selection(){return rows[current] && voice(role(rows[current]))},
-    get refs(){return rows[current] ? voice(role(rows[current])).refs : []},
+    get inherited(){return !opts.manual?.[current]},
+    get selectionKey(){return rows[current] && book+':'+current},
+    get selection(){return rows[current] && voice(current)},
+    get refs(){return rows[current] ? voice(current).refs : []},
     get running() {
       return generation;
     },

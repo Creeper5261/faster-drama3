@@ -6,7 +6,7 @@
   --paper: #fff;
   --side: #f8f9fa;
   --ink: #222529;
-  --muted: #70757b;
+  --muted: #616972;
   --line: #e7e9eb;
   --hover: #f1f3f5;
   --accent: #2162aa;
@@ -276,7 +276,8 @@ main {
 }
 .uploads {
   justify-content: flex-start;
-  gap: 22px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .uploads button {
   flex: none;
@@ -763,12 +764,6 @@ textarea::placeholder {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   width: 69px;
-}
-body.dark #generate:hover {
-  background: #42464c;
-}
-body.dark #generate:active {
-  background: #2d3035;
 }
 #generate {
   height: 35px;
@@ -1479,8 +1474,7 @@ a:hover,
   max-height: 90dvh;
   padding: 20px;
 }
-.prefs form,
-#roles {
+.prefs form {
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -1498,8 +1492,7 @@ a:hover,
   white-space: nowrap;
 }
 .prefs input,
-.prefs select,
-#scriptBox {
+.prefs select {
   border: 1px solid var(--line);
   min-width: 0;
   width: 100%;
@@ -1515,25 +1508,12 @@ a:hover,
   color: var(--inverse);
   border-radius: 5px;
 }
-#roles {
-  max-height: 32dvh;
-  overflow: auto;
-}
-#scriptDialog {
-  width: min(560px, 95vw);
-}
-#scriptBox {
-  resize: vertical;
-  line-height: 1.65;
-}
 #engineSettings,
-#openScript,
 #sampling {
   color: var(--muted);
 }
 #resume,
 #engineSettings:hover,
-#openScript:hover,
 #sampling:hover {
   color: var(--accent);
 }
@@ -1711,9 +1691,7 @@ a:hover,
   align-self: flex-start;
   font-size: 13px;
 }
-#voiceWarning {
-  color: var(--accent);
-}
+
 #bulk {
   flex-wrap: wrap;
 }
@@ -1787,10 +1765,10 @@ body.inBook main > #side ~ .stack { display:none }
 #bEmpty { margin:auto; text-align:center;line-height:2.2;color:var(--muted) }
 #bText { resize:vertical; min-height:90px; font-size:17px;line-height:1.65 }
 #bTo { width:84px }
-#bBatch { border-top:1px solid var(--line); padding-top:16px }
+#bBatch { border:1px solid var(--line) }
 #bTakes .row { border-bottom:1px solid var(--line); padding:7px 0 }
 #bPlayer { width:100%; height:36px }
-#books .primary { background:var(--solid);color:var(--inverse);padding:0 18px;border-radius:5px }
+#books #bRun { margin-inline-start: auto }
 #bStatus:empty, #bHint:empty {display:none}
 #bStatus, #bSummary, #bRange { overflow-wrap:anywhere }
 #bGap { width:100px }
@@ -1835,11 +1813,11 @@ body.inBook { height:100dvh; overflow:hidden }
 #bOptions {max-height:50vh;overflow:auto}
 #bOptions button {width:100%;display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;height:auto;padding:8px}
 #bOptions button:hover {background:var(--hover)}
-#bCast label,#roles label {grid-template-columns:minmax(0,26%) minmax(0,1fr);gap:10px}
+#bCast label {grid-template-columns:minmax(0,26%) minmax(0,1fr);gap:10px}
 button.voiceLabel {justify-content:flex-start;text-align:left;min-width:0}
 .voiceLabel span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .voiceLabel::after {content:'▾';flex:none}
-#bCast .voiceLabel::after,#roles .voiceLabel::after {margin-left:auto}
+#bCast .voiceLabel::after {margin-left:auto}
 #books { min-width:0 }
 #books aside,#bWork {padding:14px;gap:10px}
 #books .head {flex-wrap:wrap;height:auto}
@@ -1904,3 +1882,71 @@ body.editPreset main > :is(.stack:not(#side),#books),body.editPreset #guide {dis
 #presetFields input {width:90px;margin-left:6px}
 
 html:has(head[data-trace]) #diagnostics {display:flex}
+
+#identity small a { color: inherit; text-decoration: none }
+#identity small a:hover { color: var(--accent); text-decoration: underline }
+.bookActions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end }
+#bAssign .castPolicy { display:flex; align-items:center; gap:6px; cursor:pointer }
+#bOverwrite { width:auto }
+#bOverrides { color:var(--muted) }
+
+/* Primary action, secondary actions and editing surfaces. */
+:root {
+  --action: #1662cc;
+  --action-hover: #104eab;
+  --action-text: #fff;
+  --soft: #eaf2fd;
+  --field: #f7f9fc;
+  --edge: #d5dce6;
+}
+body.dark {
+  --action: #8bbdff;
+  --action-hover: #a5ccff;
+  --action-text: #0c2039;
+  --soft: #233348;
+  --field: #202328;
+  --edge: #3a414c;
+}
+body :is(#generate, #books #bRun, .prefs button.primary, button.cuePrimary) {
+  background: var(--action);
+  color: var(--action-text);
+  font-weight: 600;
+  padding-inline: 17px;
+  min-height: 33px;
+  border-radius: 6px;
+}
+body :is(#generate, #books #bRun, .prefs button.primary, button.cuePrimary):enabled:hover {
+  background: var(--action-hover);
+}
+#books #bOne, #bChoose, #books #bNew, #detectRoles, #bExport, #bVoices, #bListen, #pick-folder, #fileBtn {
+  color: var(--accent);
+  background: var(--soft);
+  padding-inline: 10px;
+  border-radius: 5px;
+}
+:is(#bOne,#bChoose,#bExport,#bVoices,#bListen,#bNew,#detectRoles,#pick-folder,#fileBtn):enabled:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+#books .bookActions { gap: 6px }
+.bookActions button { color: var(--ink) }
+:is(#addLine,#clearVoice,#bClear,#cleanup,.danger):enabled:hover { color: #d44343 }
+.bookActions button:enabled:hover { color: var(--accent) }
+#text, #books #bText, #bImport #bPaste {
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  padding: 10px 13px;
+  color: var(--ink);
+}
+#text:focus, #books #bText:focus, #bImport #bPaste:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+#text::placeholder, #bPaste::placeholder { color: var(--muted); font-size: 15px }
+#counts button.active, #nav button.active { color: var(--accent) }
+#nav button.active { border-bottom-color:var(--accent) }
+#generate { min-width: 85px }
+#books #bBatch { padding: 10px 12px; border-radius: 7px; background: var(--field) }
+#bEmpty strong { font-size: 18px; color: var(--ink) }
+#bImport #bName { width: auto }
+#books #bList button.active { background: var(--soft) }

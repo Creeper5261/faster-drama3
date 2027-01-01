@@ -336,7 +336,7 @@ function listView(id, height, make) {
       headers.clear();
       root.replaceChildren();
       const out = document.createDocumentFragment();
-      if (!data.length) out.append(el('div', 'empty', library ? '暂无匹配的收藏' : '暂无匹配项'));
+      if (!data.length) out.append(el('div', 'empty', library ? '暂无匹配的收藏' : all.length ? '暂无匹配项' : '生成后，在这里试听、收藏或下载录音'));
       else if (data[0].kind) {
         for (const g of data) headers.set(g.items[0].line, g);
         for (let i = 0, end; i < data.length; i = end) {
@@ -574,7 +574,7 @@ function changeRefs(ids, preset, remember = true) {
   if (ids.length > 16) return notify('最多选取 16 条参考，已保留当前选择');
   if (remember && (!inBook() || editingPreset || project.selectionKey)) {
     const prev = inBook() ? project.selection : draft();
-    undoRefs.push({key:selectionKey(), refs:[...selectedRefs()], preset:prev?.preset, sampling:prev?.sampling});
+    undoRefs.push({key:selectionKey(), inherit:inBook() && !editingPreset && project.inherited, refs:[...selectedRefs()], preset:prev?.preset, sampling:prev?.sampling});
     if (undoRefs.length > 60) undoRefs.shift();
   }
   if (editingPreset) {
@@ -888,7 +888,7 @@ function paintService() {
   generate.setAttribute('aria-busy', String(warming));
   const auto = preferences.warm !== 'off' && s?.placement?.device !== 'cpu' && s?.residency?.idle_s !== 0;
   $('warmup').disabled = auto || disabled || s?.residency?.idle_s === 0;
-  $('warmup').title = auto ? '已开启自动预热，选择参考后会在空闲时准备，无需点击。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
+  $('warmup').title = auto ? '已开启自动预热，空闲时准备所选参考。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
   $('warmup').textContent = voiceWarming ? '预热中' : auto ? '自动预热' : '预热';
   const policy = $('residency');
   policy.hidden = starting || !s?.idle_control;
@@ -896,7 +896,7 @@ function paintService() {
   if (!$('settings').open) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
   const mode = $('mode');
   const phase = s?.residency?.phase;
-  if (bookBusy) mode.textContent = '台词本生成中';
+  if (bookBusy) mode.textContent = '批量生成中';
   else if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
   else if (autoVoice.running) mode.textContent = '正在准备参考音频';
   else if (warming) mode.textContent = '预热中';
@@ -1621,15 +1621,14 @@ $('generate').onclick = () => {
 };
 
 production({
-  selector: (...args) => project.selector(...args),
+  importDialogue(text) {
+    if ($('booksTab').disabled) return notify('正在加载批量配音');
+    $('booksTab').click();
+    project.importDialogue(text);
+  },
   state: () => serviceState,
   draft,
-  bank,
-  clipLabel,
-  count: () => count,
-  refDB,
   notify,
-  submit,
   preferences,
   async save(values) {
     if (serviceState?.idle_control && (serviceState.residency?.idle_s == null) !== values.resident) {
@@ -1703,7 +1702,7 @@ document.addEventListener('keydown', (e) => {
       draft().sampling = op.sampling;
       showSampling(op.sampling);
     }
-    changeRefs(op.refs,{id:op.preset,sampling:op.sampling},false);
+    changeRefs(op.refs,{id:op.preset,sampling:op.sampling,inherit:op.inherit},false);
     return;
   }
   if (editingPreset) {
@@ -2191,36 +2190,35 @@ async function init() {
 init();
 
 const explanations = {
-  studio:'返回单句配音，台词本生成任务会继续',booksTab:'在右侧打开台词本，导入文稿、分配角色并按顺序试听',savedTab:'只查看收藏的配音，可批量下载',
+  studio:'返回单句配音，批量任务继续运行',booksTab:'导入文稿、分配角色并按顺序试听',savedTab:'只查看收藏的配音，可批量下载',
   engineSettings:'设置生成数量、种子、预热、参考转写和下载文件名',theme:'切换深色或浅色外观',
   'pick-folder':'导入整个目录的录音和同名文本，可在下方按目录筛选',fileBtn:'导入单条录音，保存后归入未归类',
   'pick-notes':'先选 JSONL 对照表，再上传录音目录，自动匹配每条原话','stars-only':'切换全部参考和收藏的参考，保留搜索条件',
-  'stop-folder':'停止导入剩余录音，保留已导入的录音',openScript:'粘贴多句台词，按角色分配参考并加入配音队列',
+  'stop-folder':'停止导入剩余录音，保留已导入的录音',detectRoles:'将编辑框中的多角色台词带入批量配音预览',
   addLine:'清空编辑框，保留之前的生成记录',saveMix:'保存当前组合，下次选择首条参考时一起载入',
   clearVoice:'移除当前配音的参考，保留原始录音',savePreset:'保存当前的参考组合，可选择一起保存采样参数',
-  random:'换一个随机种子，不会立刻生成',generate:'用当前台词和声音生成所选条数，结果显示在下方',
-  resume:'重新提交未完成的配音，已完成的不会重复生成',jump:'滚动到最新结果',scriptOrder:'按剧本中台词出现的顺序整理勾选的录音',
+  random:'换一个随机种子',generate:'用当前台词和声音生成所选条数，结果显示在下方',
+  resume:'重新提交未完成的配音',jump:'滚动到最新结果',scriptOrder:'按剧本中台词出现的顺序整理勾选的录音',
   mergeAudio:'把勾选的录音按顺序合为一个 WAV 文件',pack:'把勾选的录音分别打包为 ZIP',remove:'删除勾选的生成记录',undo:'撤销上一次删除',
-  cleanup:'清理未收藏的生成记录，不影响参考音频',manage:'切换批量勾选模式，下载或删除多条生成记录',
-  bNew:'新建独立台词本，选择文件或粘贴内容，不覆盖当前稿件',bChoose:'打开文稿、表格或字幕，自动识别格式并预览',
-  bParse:'按当前分段方式和字段映射重新解析，不会提交生成',bCreate:'将预览中的所有台词保存到本地，再分配角色声音',
-  bVoices:'按角色统一分配参考，已有录音不会变化',bSaveCast:'保存角色声音，之后同角色台词使用这套参考',
+  cleanup:'清理未收藏的生成记录',manage:'切换批量勾选模式，下载或删除多条生成记录',
+  bNew:'选择文件或粘贴台词，新建独立配音项目',bChoose:'打开文稿、表格或字幕，自动识别格式并预览',
+  bParse:'按当前分段方式和字段映射重新解析',bCreate:'将预览中的所有台词保存到本地，再分配角色声音',
+  bVoices:'按角色分配声音，选择是否覆盖逐句设置',bSaveCast:'保存角色声音和覆盖选择，用于后续生成',
   bExport:'导出已选录音、合并音频与字幕，跳过未生成的句子',bDownload:'下载 ZIP，句间停顿会计入合并音频和字幕时间',
-  bClear:'清空本角色当前的参考组合，不删除录音或已生成的台词',
+  bClear:'将当前句切换为默认音色',
   bPrev:'转到筛选结果的上一句，未保存修改临时保留',bNext:'转到筛选结果的下一句，未保存修改临时保留',
   bEdit:'保存当前句修改，原录音保留为修改前版本',bOne:'只生成当前句，条数由左侧数量决定',bOrder:'切换逐句编辑和按原稿顺序听稿，点击有录音的句子开始连听',
   bStart:'从筛选结果第一句开始连听，跳过没有已选录音的句子',bListen:'从当前句开始按顺序播放已选录音',
-  bAuto:'批量完成后按本次任务顺序连听每句已选录音，不播放落选版本',
+  bAuto:'批量完成后按本次任务顺序连听每句已选录音',
   bRun:'按选定范围生成，每句取所选条数。暂停后可继续',bPause:'本轮生成完成后暂停，保留进度',bCancel:'结束本次队列，保留已完成的录音',
-  fill:'将这条录音的台词和设置填回编辑器，不立即生成',again:'用这条录音的原设置重新生成',trash:'删除这条录音',unstarAll:'取消这组录音的收藏',
+  fill:'将这条录音的台词和设置填回编辑器',again:'用这条录音的原设置重新生成',trash:'删除这条录音',unstarAll:'取消这组录音的收藏',
   folderModels:'打开存放模型的本地目录',scanModels:'重新检查模型目录里可用的模型',savePrefs:'保存偏好和当前配音采样参数，模型切换需另点重新加载引擎',
-  importText:'读取 TXT 填入批量配音，不会立即生成',
-  'update-clip':'保存这条参考的原话、标签和备注。整理标签不会送给模型','use-clip':'选中两条以上时只追加，保留已有组合','append-clip':'把这条录音加到当前参考组合',
+  'update-clip':'保存这条参考的原话、标签和备注，标签用于搜索和筛选','use-clip':'选中两条以上时只追加，保留已有组合','append-clip':'把这条录音加到当前参考组合',
   singleAsr:'识别这条参考录音中的原话，完成后可校对',
   transcribe:'自动识别上传录音的原话',saveClip:'把录音和原话保存到本地参考列表',
   warmMode:'智能模式在空闲时准备最近选过的参考。只预热当前参考会取消上一个选择的预热。',
   seedPolicy:'一次生成多条时种子依次递增，这里决定下一次从哪个种子开始',customCount:'每次生成 1 到 20 条，共用当前参考，种子依次递增',
-  bFmt:'默认自动识别。预览不对时再手动指定文件格式',directory:'按录音所在目录筛选，单独上传的录音在未归类中',
+  bFmt:'自动识别或手动指定文件格式',directory:'按录音所在目录筛选，单独上传的录音在未归类中',
   audioKey:'标注文件每行中存放音频路径的字段名',textKey:'标注文件每行中存放录音原话的字段名',
   positions:'一次推理能容纳的提示、参考和生成音频的总位置数，长稿会分段'
 };
@@ -2235,7 +2233,7 @@ function explainControl(e) {
   if (b.title) return;
   const text = b.textContent.trim();
   const help = {
-    '添加标签':'创建新标签，保存后在对应分组显示','管理标签':b.closest('#refpanel')?'整理参考音频的分类标签，不影响朗读':'管理可插入台词的语气、动作和局部效果',
+    '添加标签':'创建新标签，保存后在对应分组显示','管理标签':b.closest('#refpanel')?'整理参考音频的分类标签，用于搜索和筛选':'管理可插入台词的语气、动作和局部效果',
     '保存':'保存本窗口的修改','关闭':'关闭当前窗口','取消':'放弃本次操作并返回','删除':'删除当前选项','编辑':'修改当前选项的名称或内容',
     '生成与播放':'设置试听、生成条数、种子和采样参数','推理引擎':'管理显存、预热、并行和模型','参考与导出':'设置自动转写、标注匹配与下载文件名',
     '重新加载引擎':'重新加载所选模型并应用显存、并行与上下文设置','只看本句':'只显示当前台词的生成结果','按台词分组':'把相同台词的多次生成放在一起',
