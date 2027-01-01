@@ -129,9 +129,10 @@ export function cueEdit(value, start, end, tag) {
   return {start, end, token: tag + words + '</' + tag.slice(1), cursor: cursor + words.length};
 }
 
-export function cueEditor(text, menu, guide, t, palette) {
+export function cueEditor(text, menu, guide, t, palette, onExample) {
   const meanings = document.getElementById('meanings');
   function explain() {
+    if (!guide) return;
     const tags = new Set(text.value.match(/<[^<>\n]+>|\[[^\[\]\n]+\]/g) || []);
     const labels = [];
     for (const tag of tags) {
@@ -227,6 +228,7 @@ export function cueEditor(text, menu, guide, t, palette) {
     }
   };
   hide();
+  if (!guide) return;
   const rows = [
     ...effects.map(([tag,en,zh,a,b,c,d,e,f]) => [t(en,zh), tag, t(c,d), t(e,f), t(a,b)]),
     [t('Free text', '自由写'), t('[just woke up, barely awake]', '[刚睡醒，迷迷糊糊地问]'), '', t('What time is it?', '几点了？')],
@@ -241,7 +243,7 @@ export function cueEditor(text, menu, guide, t, palette) {
     const name = document.createElement('button');
     name.type = 'button';
     name.textContent = label + t(':', '：');
-    name.onclick = () => insert(tag);
+    name.onclick = () => (onExample || insert)(tag);
     row.insertCell().append(name);
     const b = document.createElement('button');
     b.type = 'button';

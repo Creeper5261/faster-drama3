@@ -58,11 +58,12 @@ export function books(h) {
   }
   function clearSource() {
     invalidate();
+    $('Fmt').options[0].text = '自动识别';
     file = null;
     for (const id of ['Name', 'Path', 'FieldName', 'FieldRole', 'FieldMood', 'FieldText', 'Paste'])
       $(id).value = '';
     $('Paste').placeholder = $('Paste').defaultPlaceholder;
-    $('Fmt').value = 'txt';
+    $('Fmt').value = 'auto';
     $('Split').value = 'line';
     $('Split').disabled = false;
     $('Single').checked = false;
@@ -70,6 +71,7 @@ export function books(h) {
     $('Fields').hidden = true;
     $('Summary').textContent = '';
   }
+  let typing;
   $('Paste').defaultPlaceholder = $('Paste').placeholder;
   clearSource();
   function drop(f) {
@@ -83,7 +85,6 @@ export function books(h) {
     $('Name').value = f.name.replace(/\.[^.]+$/, '');
     $('Paste').value = '';
     $('Paste').placeholder = '已选择 ' + f.name + '，粘贴文本可替换文件';
-    $('Fmt').value = ext;
     parse();
   }
   for (const fmt of formats) $('Fmt').add(new Option(fmt.toUpperCase(), fmt));
@@ -107,6 +108,7 @@ export function books(h) {
     true,
   );
   function invalidate() {
+    clearTimeout(typing);
     worker?.terminate();
     preview = null;
     $('Create').disabled = true;
@@ -134,9 +136,13 @@ export function books(h) {
     worker.onmessage = ({ data }) => {
       worker.terminate();
       if (data.error) {
+        $('Fields').hidden = false;
         $('Summary').textContent = data.error;
         return;
       }
+      $('Fields').hidden = !['json','jsonl','tsv','csv'].includes(data.format);
+      $('Split').disabled = ['srt','vtt','ass'].includes(data.format);
+      $('Fmt').options[0].text = format === 'auto' ? '自动识别 · ' + data.format.toUpperCase() : '自动识别';
       preview = data.rows;
       const names = new Set(preview.map(role));
       $('Summary').textContent =
@@ -153,6 +159,7 @@ export function books(h) {
   $('Import').onclose = () => {
     worker?.terminate();
   };
+
   $('Paste').oninput = () => {
     if (file) {
       const text = $('Paste').value;
@@ -161,35 +168,80 @@ export function books(h) {
     }
     invalidate();
   };
-  $('Paste').onpaste = () => setTimeout(parse, 0);
+  $('Paste').addEventListener('input', () => {clearTimeout(typing);typing = setTimeout(parse,250)});
   for (const id of ['Fmt', 'Split', 'Single']) $(id).onchange = parse;
   $('Fields').oninput = invalidate;
   click('Parse', parse);
+  for (let i=1;i<=20;i++) if(![1,3,5].includes(i)) $('Copies').add(new Option(i+' 条',i),i-1);
   const voiceName = (v) => v?.label || '默认音色';
   function choices() {
     const result = [{ label: '默认音色', refs: [] }];
     if (h.draft().refs.length)
       result.push({ label: '配音页当前参考', refs: [...h.draft().refs], sampling: h.draft().sampling });
     for (const p of h.bank.values())
-      result.push({ label: '预设 · ' + p.name, refs: p.refs, sampling: p.sampling });
+      result.push({ label: '预设 · ' + p.name, preset:p.id, refs: p.refs, sampling: p.sampling });
     for (const [id, opt] of h.refDB)
       if (opt.dataset.transcript) result.push({ label: h.label(opt.dataset), refs: [id] });
     return result;
   }
   function selector(el, v, update) {
-    el.replaceChildren(new Option(voiceName(v), '0'));
-    let values = [v];
-    function expand() {
-      if (values.length > 1) return;
-      values = [
-        v,
-        ...choices().filter((item) => item.label !== v.label || item.refs.join() !== v.refs.join()),
-      ];
-      el.replaceChildren(...values.map((item, i) => new Option(voiceName(item), i)));
-    }
-    el.onfocus = el.onpointerdown = expand;
-    if ((h.refDB.size < 50 && roles.length < 30) || (el.id === 'bVoice' && h.refDB.size < 100)) expand();
-    el.onchange = () => update(values[+el.value]);
+    el.textContent = voiceName(v) + ' ▾';
+    el.title = '更换这个角色后续生成的声音，已有录音保留';
+    el.onclick = () => {
+      const picker = $('Picker'), find = $('Find'), groups = new Map();
+      find.value = '';
+      for (const item of choices()) {
+        const group = item.label.includes(' · ') ? item.label.split(' · ')[0] : '';
+        if (!groups.has(group)) groups.set(group,[]);
+        groups.get(group).push(item);
+      }
+      function render() {
+        const q = find.value.trim().toLowerCase();
+        const root = $('Options');
+        root.replaceChildren();
+        for (const [name, group] of groups) {
+          const items = q ? group.filter(item => (item.label + ' ' + (h.refDB.get(item.refs[0])?.dataset.filename || '')).toLowerCase().includes(q)) : group;
+          if (!items.length) continue;
+          const section = name ? node('details','') : node('div','');
+          if (name) section.append(node('summary',name+' · '+items.length));
+          const body = node('div','');
+          section.append(body);
+          root.append(section);
+          let offset = 0;
+          function more() {
+            for (const item of items.slice(offset,offset+40)) {
+              const btn = node('button',item.label);
+              if (item.refs.length === 1) {
+                const data=h.refDB.get(item.refs[0])?.dataset;
+                if(data) btn.append(node('small',data.filename || data.name.split('/').pop()));
+              }
+              btn.onclick = guard(async () => {
+                picker.close();
+                await update(item);
+                el.textContent = item.label + ' ▾';
+              });
+              body.append(btn);
+            }
+            offset += 40;
+            if(offset < items.length) {
+              const next = node('button','显示更多');
+              next.onclick = () => {next.remove();more()};
+              body.append(next);
+            }
+          }
+          if(!name) more();
+          else {
+            section.ontoggle = () => {if(section.open && !offset) more()};
+            if(q && root.childElementCount <= 3) section.open = true;
+          }
+        }
+        if(!root.children.length) root.textContent = '没有匹配的声音';
+      }
+      find.oninput = render;
+      render();
+      picker.showModal();
+      find.focus();
+    };
   }
   function assign() {
     const cast = new Map(opts.cast);
@@ -197,7 +249,8 @@ export function books(h) {
     $('Cast').replaceChildren(
       ...roles.map((name) => {
         const label = node('label', name);
-        const sel = document.createElement('select');
+        const sel = node('button','');
+        sel.className = 'trunc';
         selector(sel, cast.get(name), (v) => cast.set(name, v));
         label.append(sel);
         return label;
@@ -225,7 +278,7 @@ export function books(h) {
       const auto = new Map(
         [...h.bank.values()].map((p) => [
           p.name,
-          { label: '预设 · ' + p.name, refs: p.refs, sampling: p.sampling },
+          { label: '预设 · ' + p.name, preset:p.id, refs: p.refs, sampling: p.sampling },
         ]),
       );
       const named = new Map();
@@ -265,7 +318,7 @@ export function books(h) {
   }
   const drafts = new Map();
   const draftKey = () => book + ':' + current;
-  $('Text').oninput = () => {
+  function trackDraft() {
     if ($('Text').value === rows[current].text) drafts.delete(draftKey());
     else drafts.set(draftKey(), $('Text').value);
     $('Edit').textContent = drafts.has(draftKey()) ? '保存修改 · 未保存' : '保存修改';
@@ -274,6 +327,7 @@ export function books(h) {
       draftMark.textContent =
         draftMark.textContent.replace(/　未保存$/, '') + (drafts.has(draftKey()) ? '　未保存' : '');
   };
+  $('Text').addEventListener('input',trackDraft);
   window.addEventListener('beforeunload', (e) => {
     if (drafts.size) {
       e.preventDefault();
@@ -310,7 +364,7 @@ export function books(h) {
       $('Missing').checked = false;
       done = rows.reduce((n, r) => n + Number(!!r.pick), 0);
       current = opts.index || 0;
-      $('Copies').value = opts.job?.copies || 1;
+      $('Copies').value = opts.job?.copies || h.defaults();
       $('Scope').value = opts.job?.scope || 'missing';
       $('Scope').onchange();
       $('Empty').hidden = true;
@@ -351,7 +405,10 @@ export function books(h) {
         ),
         node('span', r.text),
       );
-      btn.onclick = () => go(n);
+      if(ordered) {
+        btn.firstChild.textContent += r.pick ? '　▶ 点击从此句连听' : '　未生成';
+        btn.onclick = guard(() => {go(n);if(r.pick) return listen(false)});
+      } else btn.onclick = () => go(n);
       els.push(btn);
     }
     space.replaceChildren(...els);
@@ -421,7 +478,21 @@ export function books(h) {
   function voice(name) {
     return opts.cast.find(([key]) => key === name)[1];
   }
+  function syncRefs() {
+    h.syncRefs(rows[current] ? voice(role(rows[current])).refs : []);
+  }
+  async function setRefs(ids) {
+    if (!book || loading || opts.job || generation || !visible.length) return message('请先选择可编辑的台词');
+    if(ids.length>16) return message('最多选择 16 条参考');
+    const cast = new Map(opts.cast), name = role(rows[current]);
+    const label = ids.map(id=>h.label(h.refDB.get(id).dataset)).join(' + ') || '默认音色';
+    cast.set(name,{label,refs:ids});
+    await persist({...opts,cast:[...cast]});
+    view();
+    message('已更新「'+name+'」的声音，已有录音保留');
+  }
   function view() {
+    syncRefs();
     const r = rows[current],
       name = role(r);
     $('Position').textContent = pad(current) + ' / ' + rows.length + '　' + (r.chapter || '');
@@ -433,11 +504,12 @@ export function books(h) {
         const cast = new Map(opts.cast);
         cast.set(name, v);
         await persist({ ...opts, cast: [...cast] });
+        syncRefs();
         message('已更新「' + name + '」的声音，已有录音保留');
       }),
     );
     $('Text').value = drafts.get(draftKey()) ?? r.text;
-    $('Text').oninput();
+    trackDraft();
     $('Time').textContent =
       r.end != null ? (r.start / 1000).toFixed(2) + ' – ' + (r.end / 1000).toFixed(2) + ' 秒' : '';
     $('To').min = current + 1;
@@ -478,6 +550,9 @@ export function books(h) {
     url = null;
     player.removeAttribute('src');
     $('Listen').textContent = '连续试听';
+    $('Start').textContent = '从头连听';
+    $('Start').title = '从当前列表的第一句开始，跳过还没录音的台词';
+    $('Listen').title = '从当前句开始按顺序播放已选录音';
   }
   async function play(n, take, id) {
     const blob = await audio(n, take);
@@ -486,17 +561,29 @@ export function books(h) {
     player.src = url = URL.createObjectURL(blob);
     await player.play();
   }
-  click('Listen', async () => {
+  let ordered = false;
+  $('Order').disabled = $('Start').disabled = true;
+  click('Order', () => {
+    ordered = !ordered;
+    $('Order').textContent = ordered ? '返回逐句编辑' : '顺序听稿';
+    document.getElementById('books').classList.toggle('ordered',ordered);
+    paint(true);
+  });
+  click('Start', () => listen(true));
+  click('Listen', () => listen(false));
+  async function listen(fromStart, selected) {
     const was = $('Listen').textContent === '停止试听';
     stopAudio();
-    if (was) return;
-    const remaining = visible.slice(Math.max(0, visible.indexOf(current)));
+    if (was && !selected) return;
+    const remaining = selected || visible.slice(fromStart ? 0 : Math.max(0, visible.indexOf(current)));
     const seq = remaining.filter((i) => rows[i].pick);
     if (seq.length < remaining.length)
       message('连续试听将跳过 ' + (remaining.length - seq.length) + ' 句未选录音的台词');
     if (!seq.length) throw Error('从本句往后没有已选版本');
     const id = playId;
     $('Listen').textContent = '停止试听';
+    $('Start').textContent = '停止试听';
+    $('Start').title = $('Listen').title = '停止整段连听，停留在当前句';
     let cursor = 0;
     const next = async () => {
       if (id !== playId) return;
@@ -514,7 +601,7 @@ export function books(h) {
     };
     player.onended = next;
     await next();
-  });
+  }
   async function takes() {
     const ticket = ++renderId,
       n = current,
@@ -575,6 +662,8 @@ export function books(h) {
       job = opts.job;
     $('New').disabled = generation;
     $('Project').disabled = busy;
+    $('Order').disabled = !book || loading;
+    $('Start').disabled = !book || loading;
     for (const id of ['Voices', 'Voice', 'Text', 'Edit', 'Copies', 'Scope', 'To', 'One'])
       $(id).disabled = busy || !book || !!job;
     $('Export').disabled = !book || loading;
@@ -585,7 +674,7 @@ export function books(h) {
       $('Scope').value = job.scope || 'missing';
       $('Copies').value = job.copies;
     }
-    $('Run').textContent = job ? '继续生成' : '批量生成';
+    $('Run').textContent = generation ? '生成中' : job ? '继续生成' : '批量生成';
     $('Pause').hidden = !generation;
     $('Cancel').hidden = generation || !job;
     $('Progress').textContent = job ? job.pos + ' / ' + job.total + ' 条' : '';
@@ -593,6 +682,7 @@ export function books(h) {
   $('Scope').onchange = () => {
     const c = $('Scope').value === 'continuous';
     $('ToLabel').hidden = !c;
+    $('Auto').parentElement.hidden = c;
     $('Hint').textContent = c
       ? '按原稿顺序合成一段，需给不同角色分配不同录音。成品保存在起始句，可单独下载。'
       : '';
@@ -663,7 +753,7 @@ export function books(h) {
       copies,
       pos: 0,
       total: ids.length * copies,
-      seed: crypto.getRandomValues(new Uint32Array(1))[0],
+      seed: h.draft().seed,
     };
   }
   async function run(one) {
@@ -686,6 +776,7 @@ export function books(h) {
     h.begin();
     generation = true;
     stop = false;
+    if (!opts.job) h.advanceSeed(job.total);
     opts.job = job;
     lock();
     message('正在生成');
@@ -722,12 +813,18 @@ export function books(h) {
       }
       if (job.pos === job.total) {
         opts.job = null;
+        const autoplay = $('Auto').checked && !document.getElementById('books').hidden && job.end == null;
+        if (autoplay && $('Missing').checked) {
+          $('Missing').checked = false;
+          filter();
+        }
         message(
           '已完成 ' +
             job.total +
             ' 条' +
             (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
         );
+        if (autoplay) await listen(true,job.ids).catch(report);
       } else message('已暂停，进度已保存');
     } catch (e) {
       message('第 ' + (job.ids[Math.floor(job.pos / job.copies)] + 1) + ' 句已暂停 · ' + e.message);
@@ -784,6 +881,9 @@ export function books(h) {
       paint(true);
     }),
     close: stopAudio,
+    selector,
+    setRefs:guard(setRefs),
+    get refs(){return rows[current] ? voice(role(rows[current])).refs : []},
     get running() {
       return generation;
     },

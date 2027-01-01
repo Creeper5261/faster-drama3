@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseBook } from '../python/faster_drama3/web/book-parser.js';
+import { parseBook, detectFormat } from '../python/faster_drama3/web/book-parser.js';
 
 test('plain text, paragraphs and markdown preserve distinct speakers and local cues', () => {
   for (const split of ['whole', 'paragraph', 'smart', 'line']) {
@@ -44,4 +44,13 @@ test('subtitle timing, speaker parsing, entities and invalid blocks', () => {
   const srt = '1\n00:00:01,010 --> 00:00:02,200\n你好';
   assert.equal(parseBook(srt, 'srt')[0].start, 1010);
   assert.throws(() => parseBook(srt + '\n\n2\nbroken\n世界', 'srt'), /第 2 段/);
+});
+
+test('auto-detect pasted scripts without treating emotion tags as JSON', () => {
+  assert.equal(detectFormat('[开心]你好。'), 'txt');
+  assert.equal(detectFormat('角色,台词\n小林,你好。'), 'csv');
+  assert.equal(detectFormat('{"text":"hi"}\n{"text":"bye"}'), 'jsonl');
+  assert.equal(detectFormat('1\n00:00:01,000 --> 00:00:02,000\nHi'), 'srt');
+  assert.equal(detectFormat('# Chapter\nHi'), 'md');
+  assert.equal(detectFormat('a,b','notes.cvs'), 'csv');
 });

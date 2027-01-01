@@ -35,12 +35,13 @@ def exercise(port):
         expect(editor).to_have_value("<emphasis>今天</emphasis>是个好日子。")
 
         # The editor remains usable while previously submitted requests run.
-        page.locator("#counts").get_by_text("3 版").click()
+        page.locator("#counts").get_by_text("3 条").click()
         for text in ("你好呀。", "明天见！", "[开心]你好呀。"):
             editor.fill(text)
             generate.click()
         expect(page.locator("#takeCount")).to_have_text("2 句 · 9 条")
         expect(page.locator("#jobs")).to_have_text("", timeout=120000)
+        expect(page.locator("#contextUse")).to_contain_text("剩余")
         expect(page.locator(".wave")).to_have_count(6)
         page.locator(".groupStar").first.click()
         page.reload()

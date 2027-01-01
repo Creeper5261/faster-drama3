@@ -1825,8 +1825,8 @@ a:hover,
 #settings > .row:last-child { border-top:1px solid var(--line); padding-top:14px }
 
 /* Scripts use one scroll surface per pane, independent of the free-form editor. */
-body.inBook main { display:none }
-#books { flex:1; min-height:0; display:grid; grid-template-columns:clamp(280px,29vw,405px) minmax(0,1fr) }
+body.inBook main > #side + .stack { display:none }
+#books { flex:1; min-height:0; display:grid; grid-template-columns:clamp(230px,20vw,340px) minmax(0,1fr) }
 #books aside, #bWork { display:flex; flex-direction:column; gap:12px; padding:18px 22px; min-height:0; min-width:0 }
 #books aside { background:var(--side); border-right:1px solid var(--line) }
 #bWork { overflow:auto; padding:22px clamp(18px,4vw,68px) }
@@ -1890,3 +1890,52 @@ body.inBook { height:100dvh; overflow:hidden }
 
 #traceStats {white-space:pre-line}
 .wrapRow {flex-wrap:wrap}
+
+#mode,#diagnostics,#saveState:not(.error) { display:none }
+#clipFilters { gap:12px; min-width:0 }
+#clipFilters select { flex:1; min-width:0; max-width:50%; font-size:13px; background:transparent; color:var(--muted);border:0 }
+#clipFilters option {background:var(--paper)}
+.clip-edit {font-size:12px;color:var(--muted)}
+#customCount { width:56px; padding:4px }
+#counts {align-items:center;color:var(--muted);font-size:13px}
+#warmup:disabled {pointer-events:auto;cursor:help}
+#bPicker[open] {display:grid;gap:12px;grid-template-columns:minmax(0,1fr);width:min(520px,92vw)}
+#bPicker summary {padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer}
+#bOptions {max-height:50vh;overflow:auto}
+#bOptions button {width:100%;display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;height:auto;padding:8px}
+#bOptions button:hover {background:var(--hover)}
+#bCast button {max-width:68%}
+#books { min-width:0 }
+#books aside,#bWork {padding:14px;gap:10px}
+#books .head {flex-wrap:wrap;height:auto}
+#books.ordered {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+#books.ordered #bWork {max-height:175px;overflow:auto}
+#books.ordered #bControls>:not(#bPlayer):not(#bBatch), #books.ordered #bWork>.head {display:none}
+#books.ordered #bBatch {padding-top:0;border:none}
+#books.ordered #bList button {padding-inline:15px}
+#books.ordered #bList span {white-space:nowrap}
+#books.ordered #bList small {color:var(--accent)}
+#books.ordered #bOrder {color:var(--accent)}
+@media(max-width:990px) {
+  #books:not(.ordered) {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(210px,38%) minmax(0,1fr)}
+  #books aside,#bWork {padding:8px 12px;gap:4px}
+  #books aside>.row {flex-wrap:nowrap}
+  #books #bList {min-height:52px}
+}
+@media(max-width:860px), (max-height:610px) {
+  body.inBook main {display:block!important;overflow:auto}
+  body.inBook #side {height:440px}
+  body.inBook #books {height:max(740px,95dvh)}
+}
+
+#bOptions button small {display:block}
+#roles button {max-width:65%}
+#customCount:not([hidden]) {border-bottom:1px solid var(--accent)}
+#general strong {padding-top:12px;border-top:1px solid var(--line)}
+
+#bSuggest {display:flex;flex-wrap:wrap;gap:8px;color:var(--muted)}
+#bSuggest .current {color:var(--accent)}
+@media(min-width:991px) and (max-width:1150px) {
+  body.inBook main {grid-template-columns:310px minmax(0,1fr)}
+  #books aside,#bWork {padding:9px;gap:7px}
+}

@@ -324,7 +324,7 @@ class Pool:
             return finish
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
-              cancelled=None, client_id=None, complete=False, **settings):
+              cancelled=None, client_id=None, complete=False, _context=None, **settings):
         """Use one lane. With complete=True, plan long takes and buffer until EOS.
 
         Explicit frame limits and trace files always use a single pass.
@@ -354,8 +354,8 @@ class Pool:
             from ._audio import available_frames, render_file
             if complete:
                 return render_file(lane, text, receive, settings, cancelled=cancelled,
-                                   use_first=voice == "default" and not references)
-            spare = available_frames(lane, text)
+                                   use_first=voice == "default" and not references, context=_context)
+            spare = available_frames(lane, text, _context)
             if cancelled and cancelled():
                 return Finish.CANCELLED
             if spare < 1:

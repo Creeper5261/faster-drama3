@@ -497,8 +497,9 @@ function addRef(item) {
   refDB.set(item.id, opt);
   $('favorites').append(opt);
 }
-function sync(entry) {
-  const on = draft().refs.includes(entry.opt.value.slice(1));
+function inBook() {return !$('books').hidden}
+function sync(entry, refs) {
+  const on = (Array.isArray(refs) ? refs : inBook() ? project.refs : draft().refs).includes(entry.opt.value.slice(1));
   entry.classList.toggle('chosen', on);
   const b = entry.lastChild;
   b.setAttribute('aria-pressed', on);
@@ -548,6 +549,10 @@ function edited() {
   selectVoiceWarmup();
 }
 function toggleRef(id) {
+  if(inBook()) {
+    const refs = project.refs;
+    return project.setRefs(refs.includes(id) ? refs.filter(x=>x!==id) : [...refs,id]);
+  }
   const d = draft();
   if (d.refs.includes(id)) d.refs = d.refs.filter((k) => k !== id);
   else if (d.refs.length < 16) d.refs.push(id);
@@ -568,6 +573,7 @@ async function use(opt) {
   try {
     const clips = Number(opt.dataset.extra) ? (await referenceAPI({ action: 'read', id }, lang)).clips : [];
     if (ticket !== choosing || d !== draft()) return;
+    if(inBook()) return project.setRefs([id,...(clips||[])]);
     delete d.preset;
     d.refs = [id, ...(clips || [])];
     edited();
@@ -603,6 +609,13 @@ const shelf = recordings($, lang, {
   },
   async choose(value, action, tag) {
     const id = value.slice(1);
+    if(inBook()) {
+      if(action==='use') await use(refDB.get(id));
+      else if(!project.refs.includes(id)) await project.setRefs([...project.refs,id]);
+      $('inspect').close();
+      if(action==='insert') insert(tag);
+      return;
+    }
     if (action === 'use') {
       const clips = Number(refDB.get(id)?.dataset.extra)
         ? (await referenceAPI({ action: 'read', id }, lang)).clips
@@ -745,8 +758,10 @@ function paintService() {
   generate.disabled = disabled;
   generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
   generate.setAttribute('aria-busy', String(warming));
-  $('warmup').disabled = disabled || s?.residency?.idle_s === 0;
-  $('warmup').textContent = voiceWarming ? '预热中' : '预热';
+  const auto = preferences.warm !== 'off' && s?.placement?.device !== 'cpu' && s?.residency?.idle_s !== 0;
+  $('warmup').disabled = auto || disabled || s?.residency?.idle_s === 0;
+  $('warmup').title = auto ? '已开启自动预热，选择参考后会在空闲时准备，无需点击。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
+  $('warmup').textContent = voiceWarming ? '预热中' : auto ? '自动预热' : '预热';
   const policy = $('residency');
   policy.hidden = starting || !s?.idle_control;
   $('idleLabel').hidden = policy.hidden;
@@ -834,7 +849,7 @@ function bindFilter(field, refresh) {
   };
 }
 function saveAudio(t) {
-  const fields = {line:pad(t.line), take:t.round + variant(t), seed:t.seed, speaker:t.actor, text:t.text};
+  const fields = {line:pad(t.line), take:t.round + '-' + t.n, seed:t.seed, speaker:t.actor, text:t.text};
   const name = preferences.naming.replace(/\{(\w+)\}/g, (raw, k) => Object.hasOwn(fields, k) ? fields[k] : raw);
   save(t.audio, name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,160) + '.wav');
 }
@@ -847,18 +862,18 @@ function takeRow(t) {
   row.classList.add('take');
 
   const top = el('div', 'trunc take-label');
-  top.append(el('b', '', t.actor), el('small', 'variant', t.round + variant(t)));
+  top.append(el('b', '', t.actor), el('small', 'variant', stamp(t)));
   if (t.scriptLine) top.prepend(el('small', 'takeID', pad(t.scriptLine)));
   if (scope === 1 && !library) {
     const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g);
-    if (tags) top.append(el('small', 'tone', tags.join(' ')));
     info.append(top);
+    if (tags) {
+      const labels=el('div','meta trunc',tags.join(' '));
+      labels.title=tags.join(' ');
+      info.append(labels);
+    }
   } else info.append(top, el('div', 'meta', t.text));
-  info.title =
-    '第 ' +
-    t.round +
-    ' 轮 · ' +
-    variant(t) +
+  info.title = stamp(t) +
     '\n' +
     t.text +
     '\n' +
@@ -899,7 +914,7 @@ function takeRow(t) {
   }
   if (library) top.prepend(el('small', 'takeID', pad(t.line)));
   row.append(
-    ib(playing === t ? 'pause' : 'play', '播放第 ' + t.round + ' 轮 ' + variant(t), () => play(t), 'play'),
+    ib(playing === t ? 'pause' : 'play', '播放 ' + stamp(t), () => play(t), 'play'),
     info,
     wrap,
     el('small', 'duration', t.duration.toFixed(1) + ' s'),
@@ -1113,7 +1128,7 @@ function restore(t) {
     results.set(line().takes, false, t);
   }
   showBook(false, true);
-  $('version').textContent = '已填入 ' + t.round + variant(t);
+  $('version').textContent = '已填入 ' + stamp(t);
 }
 $('seed').oninput = () => {
   draft().seed = Number($('seed').value) >>> 0;
@@ -1307,17 +1322,35 @@ function jumpToLatest() {
 }
 $('jump').onclick = jumpToLatest;
 
-function counts() {
+function stamp(t) {
+  const d = new Date(t.time);
+  const p = n => String(n).padStart(2,'0');
+  return p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+' · 第'+t.n+'条';
+}
+function counts(custom = ![1,3,5].includes(count)) {
+  $('countUnit').hidden = $('customCount').hidden = !custom;
   $('counts').replaceChildren(
-    ...[1, 3, 5].map((n) =>
-      button(n + ' 版', count === n ? 'active' : '', () => {
+    '一次生成', ...[1, 3, 5].map((n) =>
+      button(n + ' 条', !custom && count === n ? 'active' : '', () => {
         count = n;
         counts();
         paintService();
       }),
     ),
+    button('自定义',custom?'active':'',()=>{
+      count = +$('customCount').value;
+      counts(true);
+      $('customCount').focus();
+      paintService();
+    }),
   );
 }
+$('customCount').oninput = () => {
+  if ($('customCount').value && $('customCount').validity.valid) {
+    count = +$('customCount').value;
+    paintService();
+  }
+};
 function submit(items, copies, source = null) {
   if ($('generate').disabled) throw Error('请等引擎就绪后再生成');
   if (!source && !$('seed').reportValidity()) throw Error('请检查种子');
@@ -1435,6 +1468,7 @@ function submit(items, copies, source = null) {
 $('generate').onclick = () => {
   update();
   try {
+    if (!$('customCount').hidden && !$('customCount').reportValidity()) return;
     submit([draft()], count);
   } catch (e) {
     notify(e.message);
@@ -1442,6 +1476,7 @@ $('generate').onclick = () => {
 };
 
 production({
+  selector: (...args) => project.selector(...args),
   state: () => serviceState,
   draft,
   bank,
@@ -1480,6 +1515,8 @@ production({
   },
 });
 function insert(tag) {
+  const script = $(inBook() ? 'bText' : 'text');
+  if (script.disabled || !script.getClientRects().length) return notify('请先选中可编辑的台词');
   const a = script.selectionStart,
     b = script.selectionEnd;
   const partial = a === b && script.value.slice(0, a).match(/(\[|<)[^\[\]<>\n]*$/)?.[1] === tag[0];
@@ -1505,7 +1542,8 @@ const refPalette = cuePalette($('refpanel'), null, notify, {
   },
 });
 const palette = cuePalette($('moods'), insert, notify);
-cueEditor(script, $('completion'), $('eg'), lang, palette);
+cueEditor(script, $('completion'), $('eg'), lang, palette, insert);
+cueEditor($('bText'), $('bSuggest'), null, lang, palette);
 script.addEventListener('input', update);
 document.addEventListener('keydown', (e) => {
   if (!$('options').hidden || document.querySelector('dialog[open]')) return;
@@ -1544,6 +1582,15 @@ function manage(on) {
   selectionStatus();
 }
 const project = books({
+  defaults:()=>preferences.copies,
+  syncRefs(ids) {
+    if(inBook()) document.querySelectorAll('.clip-row').forEach(el=>sync(el,ids));
+  },
+  advanceSeed(size) {
+    if(preferences.seed==='fixed') return;
+    draft().seed = preferences.seed==='random' ? crypto.getRandomValues(new Uint32Array(1))[0] : (draft().seed+size)>>>0;
+    $('seed').value=draft().seed;
+  },
   draft, refDB, bank, label:clipLabel, encode:readWav, state:()=>serviceState,
   begin(){
     if (!serviceState?.ready || voiceWarming || pending.size || active.size || resizing || batchLanes)
@@ -1574,15 +1621,19 @@ const project = books({
 });
 $('booksTab').onclick=()=>{
   halt();stopLive();
+  document.body.classList.remove('library');
   document.body.classList.add('inBook');
   $('books').hidden=false;
   for(const name of ['studio','savedTab','booksTab'])$(name).classList.toggle('active',name==='booksTab');
   project.open();
+  document.querySelectorAll('.clip-row').forEach(sync);
 };
 function page(fav) {
   project.close();
   document.body.classList.remove('inBook');
   $('books').hidden=true;
+  document.querySelectorAll('.clip-use').forEach(b=>b.title='使用 '+b.closest('.clip-row').opt.dataset.name);
+  document.querySelectorAll('.clip-row').forEach(sync);
   $('booksTab').classList.remove('active');
   halt();
   library = fav;
@@ -1953,6 +2004,7 @@ async function init() {
     $('saveState').title = '生成记录保存在此浏览器的当前地址，端口变化后请从旧地址导出';
   } catch (e) {
     console.error(e);
+    $('saveState').classList.add('error');
     $('saveState').textContent = '仅本页保留';
   }
   for (const t of all) {
@@ -1969,3 +2021,70 @@ async function init() {
   paintService();
 }
 init();
+
+const explanations = {
+  studio:'返回单句配音，台词本生成任务会继续',booksTab:'在右侧打开台词本，导入文稿、分配角色并按顺序试听',savedTab:'只查看收藏的配音，可批量下载',
+  engineSettings:'设置生成数量、种子、预热、参考转写和下载文件名',theme:'切换深色或浅色外观',
+  'pick-folder':'导入整个目录的录音和同名文本，可在下方按目录筛选',fileBtn:'导入单条录音，保存后归入未归类',
+  'pick-notes':'先选 JSONL 对照表，再上传录音目录，自动匹配每条原话','stars-only':'切换全部参考和收藏的参考，保留搜索条件',
+  'stop-folder':'停止导入剩余录音，保留已导入的录音',openScript:'粘贴多句台词，按角色分配参考并加入配音队列',
+  addLine:'清空编辑框，保留之前的生成记录',saveMix:'保存当前组合，下次选择首条参考时一起载入',
+  clearVoice:'移除当前配音的参考，保留原始录音',savePreset:'保存当前的参考组合，可选择一起保存采样参数',
+  random:'换一个随机种子，不会立刻生成',generate:'用当前台词和声音生成所选条数，结果显示在下方',
+  resume:'重新提交未完成的配音，已完成的不会重复生成',jump:'滚动到最新结果',scriptOrder:'按剧本中台词出现的顺序整理勾选的录音',
+  mergeAudio:'把勾选的录音按顺序合为一个 WAV 文件',pack:'把勾选的录音分别打包为 ZIP',remove:'删除勾选的生成记录',undo:'撤销上一次删除',
+  cleanup:'清理未收藏的生成记录，不影响参考音频',manage:'切换批量勾选模式，下载或删除多条生成记录',
+  bNew:'新建独立台词本，选择文件或粘贴内容，不覆盖当前稿件',bChoose:'打开文稿、表格或字幕，自动识别格式并预览',
+  bParse:'按当前分段方式和字段映射重新解析，不会提交生成',bCreate:'将预览中的所有台词保存到本地，再分配角色声音',
+  bVoices:'按角色统一分配参考，已有录音不会变化',bSaveCast:'保存角色声音，之后同角色台词使用这套参考',
+  bExport:'导出已选录音、合并音频与字幕，跳过未生成的句子',bDownload:'下载 ZIP，句间停顿会计入合并音频和字幕时间',
+  bPrev:'转到筛选结果的上一句，未保存修改临时保留',bNext:'转到筛选结果的下一句，未保存修改临时保留',
+  bEdit:'保存当前句修改，原录音保留为修改前版本',bOne:'只生成当前句，条数由左侧数量决定',bOrder:'切换逐句编辑和按原稿顺序听稿，点击有录音的句子开始连听',
+  bStart:'从筛选结果第一句开始连听，跳过没有已选录音的句子',bListen:'从当前句开始按顺序播放已选录音',
+  bAuto:'批量完成后按本次任务顺序连听每句已选录音，不播放落选版本',
+  bRun:'按选定范围生成，每句取所选条数。暂停后可继续',bPause:'本轮生成完成后暂停，保留进度',bCancel:'结束本次队列，保留已完成的录音',
+  fill:'将这条录音的台词和设置填回编辑器，不立即生成',again:'用这条录音的原设置重新生成',trash:'删除这条录音',unstarAll:'取消这组录音的收藏',
+  folderModels:'打开存放模型的本地目录',scanModels:'重新检查模型目录里可用的模型',savePrefs:'保存偏好和当前配音采样参数，模型切换需另点重新加载引擎',
+  voiceUpload:'选择本机录音作为参考',importText:'读取 TXT 填入批量配音，不会立即生成',
+  'update-clip':'保存这条参考的原话、标签和备注。整理标签不会送给模型','use-clip':'用这条录音替换当前参考','append-clip':'把这条录音加到当前参考组合',
+  'insert-cue':'追加参考，并在当前光标处插入说话人标记',singleAsr:'识别这条参考录音中的原话，完成后可校对',
+  transcribe:'自动识别上传录音的原话',saveClip:'把录音和原话保存到本地参考列表',
+  warmMode:'智能模式在空闲时准备最近选过的参考。只预热当前参考会取消上一个选择的预热。',
+  seedPolicy:'一次生成多条时种子依次递增，这里决定下一次从哪个种子开始',customCount:'每次生成 1 到 20 条，共用当前参考，种子依次递增',
+  bFmt:'默认自动识别。预览不对时再手动指定文件格式',directory:'按录音所在目录筛选，单独上传的录音在未归类中',
+  audioKey:'标注文件每行中存放音频路径的字段名',textKey:'标注文件每行中存放录音原话的字段名',
+  positions:'一次推理能容纳的提示、参考和生成音频的总位置数，长稿会分段'
+};
+for(const [id, help] of Object.entries(explanations)) {
+  const el = $(id);
+  if(el) el.title=help;
+}
+// Delegation also covers virtual rows and lazily created menus.
+function explainControl(e) {
+  const b=e.target.closest('button,summary,select,input[type=checkbox]');
+  if(!b) return;
+  if (b.matches('.clip-use') && inBook()) {
+    const scope = inBook() ? '替换当前角色的参考，影响这个角色后续生成的所有台词' : '用这条录音替换当前配音参考';
+    b.title = scope + ' · ' + b.closest('.clip-row').opt.dataset.name;
+    return;
+  }
+  if (b.title) return;
+  const text = b.textContent.trim();
+  const help = {
+    '添加标签':'创建新标签，保存后在对应分组显示','管理标签':b.closest('#refpanel')?'整理参考音频的分类标签，不影响朗读':'管理可插入台词的语气、动作和局部效果',
+    '保存':'保存本窗口的修改','关闭':'关闭当前窗口','取消':'放弃本次操作并返回','删除':'删除当前选项','编辑':'修改当前选项的名称或内容',
+    '生成与播放':'设置试听、生成条数、种子和采样参数','推理引擎':'管理显存、预热、并行和模型','参考与导出':'设置自动转写、标注匹配与下载文件名',
+    '重新加载引擎':'重新加载所选模型并应用显存、并行与上下文设置','只看本句':'只显示当前台词的生成结果','按台词分组':'把相同台词的多次生成放在一起',
+    '自定义':'输入每次生成的条数，范围 1 到 20','☆ 选用':'将这条设为本句的连听和导出录音','★ 已选':'连听和导出使用这条录音','下载':'下载这一条 WAV 文件',
+    '▶ 试听':'只播放这一条录音','恢复默认':'恢复内置分组和标签，保存后生效'
+  };
+  b.title=help[text] || (b.closest('#counts')?'用相同台词一次生成 '+text+'，每条种子递增':
+    b.closest('#bOptions')?'为当前角色选择这条参考':
+    b.closest('#bList')?'切到这句台词，查看录音并编辑':
+    b.closest('#moods')?'在当前台词中插入「'+text+'」':
+    b.matches('summary')?'展开或收起'+text:
+    b.matches('.fold')?'展开或收起这句台词的全部录音':
+    b.getAttribute('aria-label') || (b.matches('select')?'选择'+(b.closest('label')?.firstChild.textContent || '选项'):text));
+}
+document.addEventListener('pointerover',explainControl);
+document.addEventListener('focusin',explainControl);

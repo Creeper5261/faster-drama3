@@ -33,10 +33,11 @@ function preset(s = presets[1]) {
 }
 
 export function showSampling(s) {
-  $('sampling').textContent = ['变化较小', '表现变化', '变化较大'][preset(s)] || '自定义采样';
+  $('style').selectedIndex = preset(s) < 0 ? 3 : preset(s);
+  for (const [k,v] of Object.entries(s || presets[1])) if ($(k)) $(k).value = v;
 }
 
-export function production({ preferences, save, pause, state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
+export function production({ selector, preferences, save, pause, state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
   document.querySelectorAll('[data-dismiss]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   const device = $('device'),
     lanes = $('lanes'),
@@ -72,7 +73,7 @@ export function production({ preferences, save, pause, state, reset, busy, draft
     }[$('warmMode').value];
   };
   $('naming').oninput = () => {
-    const example = {speaker:'小雨', text:'你好', seed:17, line:'01', take:'1A'};
+    const example = {speaker:'小雨', text:'你好', seed:17, line:'01', take:'1-1'};
     $('exampleName').textContent = '预览　' + $('naming').value.replace(/\{(\w+)\}/g,
       (raw, k) => Object.hasOwn(example,k) ? example[k] : raw) + '.wav';
   };
@@ -84,10 +85,18 @@ export function production({ preferences, save, pause, state, reset, busy, draft
       if (values[key] === '') return void ($('prefStatus').textContent = '请填写参考与导出中的字段');
     }
     values.resident = $('idleLabel').hidden ? preferences.resident : $('residency').value === 'resident';
+    const invalid = keys.find(k => !$(k).validity.valid);
+    if (invalid) {
+      page('general');
+      $(invalid).reportValidity();
+      return;
+    }
+    const sampling = Object.fromEntries(keys.map(k => [k, +$(k).value]));
     values.copies = +values.copies;
     $('savePrefs').disabled = true;
     try {
       await save(values);
+      draft().sampling = sampling;
       $('settings').close();
       notify('偏好已保存');
     } catch (err) {
@@ -113,34 +122,13 @@ export function production({ preferences, save, pause, state, reset, busy, draft
       $('modelHint').textContent = '找到 ' + result.models.length + ' 个可用模型';
     } catch (e) { $('modelHint').textContent = e.message; }
   };
-  $('parseArgs').onclick = () => {
-    const text = $('cliArgs').value.trim().replace(/^fd3-server(?:\.exe)?\s+/, '');
-    const tokens = text.split(/\s+/);
-    const pairs = new Map();
-    for (let i=0; i<tokens.length; i+=2) {
-      const key = tokens[i], raw = tokens[i+1] || '';
-      const vram = key === '--vram' || key === '--vram-mib';
-      const n = Number.parseInt(raw,10) * (/[Gg]$/.test(raw) ? 1024 : 1);
-      if (!(vram ? /^\d+[gGmM]?$/.test(raw) && n <= 131072 :
-          /^\d+$/.test(raw) && (key === '--sessions' ? [1,2,4,8].includes(n) :
-            key === '--positions' && n >= 1 && n <= 12288)))
-        return void ($('argError').textContent = '不支持的参数或数值：' + key);
-      pairs.set(vram ? 'cap' : key === '--sessions' ? 'lanes' : 'positions', n);
-    }
-    for (const [id, n] of pairs) {
-      if (id === 'cap') budget.value = [0,4096,6144].includes(n) ? n : -1;
-      $(id).value = n;
-    }
-    explain();
-    page('compute');
-    $('argError').textContent = '';
-  };
   $('engineSettings').onclick = () => {
     for (const [key, id] of Object.entries(fields)) {
       const el = $(id);
       if (el.type === 'checkbox') el.checked = preferences[key];
       else el.value = preferences[key];
     }
+    showSampling(draft().sampling);
     $('warmMode').onchange();
     $('naming').oninput();
     $('prefStatus').textContent = '';
@@ -148,7 +136,7 @@ export function production({ preferences, save, pause, state, reset, busy, draft
     page('general');
     const w = state()?.workspace;
     $('engineForm').hidden = !w;
-    $('parseArgs').disabled = !w;
+
     $('settings').showModal();
     if (!w) return;
     models(w.models, w.model);
@@ -189,23 +177,10 @@ export function production({ preferences, save, pause, state, reset, busy, draft
 
   const keys = Object.keys(presets[1]);
   const fill = (params) => keys.forEach((k) => ($(k).value = params[k]));
-  $('sampling').onclick = () => {
-    const s = draft().sampling;
-    $('style').selectedIndex = preset(s) < 0 ? 3 : preset(s);
-    fill(s || presets[1]);
-    $('variation').showModal();
-  };
   $('style').onchange = () => {
     if ($('style').selectedIndex < 3) fill(presets[$('style').selectedIndex]);
   };
   keys.forEach((k) => ($(k).oninput = () => ($('style').selectedIndex = 3)));
-  $('samplingForm').onsubmit = (e) => {
-    e.preventDefault();
-    draft().sampling = Object.fromEntries(keys.map((k) => [k, +$(k).value]));
-    showSampling(draft().sampling);
-    $('variation').close();
-  };
-
   const box = $('scriptBox'),
     roles = $('roles'),
     choices = new Map();
@@ -229,8 +204,8 @@ export function production({ preferences, save, pause, state, reset, busy, draft
               ? '每次最多 32 个角色'
               : '';
     $('scriptSummary').textContent =
-      error || parsed.length + ' 句 × 每句 ' + copies.value + ' 版，共 ' + total + ' 条';
-    const voices = [...choices.values()].map((l) => resolve(l.querySelector('select').value).refs.join());
+      error || parsed.length + ' 句 × 每句 ' + copies.value + ' 条，共 ' + total + ' 条';
+    const voices = [...choices.values()].map((l) => resolve(l.querySelector('button').value).refs.join());
     $('voiceWarning').hidden = !!error || new Set(voices).size === voices.length;
     $('voiceWarning').textContent = '有角色会使用同一个声音';
     $('scriptForm').querySelector('.primary').disabled = !!error;
@@ -251,35 +226,21 @@ export function production({ preferences, save, pause, state, reset, busy, draft
       let label = choices.get(name);
       if (!label) {
         label = document.createElement('label');
-        const select = document.createElement('select');
+        const select = document.createElement('button');
+        select.type = 'button';
+        select.className = 'trunc';
         const title = document.createElement('span');
         title.textContent = name || '未标角色';
         label.append(title, select);
-        select.add(new Option('默认音色', ''));
-        if (draft().refs.length) select.add(new Option('编辑器已选参考', '*', true, true));
-        for (const p of bank.values()) select.add(new Option('预设 · ' + p.name, '@' + p.id));
-        const id = selected.get(name) ?? namesakes.get(name);
-        if (refDB.get(id)?.dataset.transcript) select.add(new Option(clipLabel(refDB.get(id).dataset), id));
-        if (id !== undefined && [...select.options].some((o) => o.value === id)) select.value = id;
-        // Only the active selector needs the complete recording catalog.
-        select.onfocus = () => {
-          const current = select.value;
-          const options = [...select.options].filter(
-            (o) => !o.value || o.value === '*' || o.value.startsWith('@'),
-          );
-          for (const [key, ref] of refDB) {
-            const opt = new Option(clipLabel(ref.dataset), key);
-            opt.disabled = !ref.dataset.transcript;
-            options.push(opt);
-          }
-          select.replaceChildren(...options);
-          select.value = current;
-          select.onfocus = null;
-        };
-        select.onchange = () => {
+        const value = selected.get(name) ?? namesakes.get(name) ?? (draft().refs.length ? '*' : '');
+        select.value = value;
+        const voice = value === '*' ? '配音页当前参考' : value.startsWith('@') ? '预设 · '+bank.get(value.slice(1)).name :
+          value ? clipLabel(refDB.get(value).dataset) : '默认音色';
+        selector(select, {label:voice}, item => {
+          select.value = item.preset ? '@'+item.preset : item.label==='配音页当前参考' ? '*' : item.refs[0] || '';
           selected.set(name, select.value);
           summary();
-        };
+        });
         choices.set(name, label);
       }
       selectors.push(label);
@@ -388,7 +349,7 @@ export function production({ preferences, save, pause, state, reset, busy, draft
       if (parsed.length * +$('copies').value > 1000) throw Error('每次最多提交 1000 条');
       const items = parsed.map(({ role, text }, index) => {
         if (!choices.has(role)) throw Error('每次最多 32 个角色');
-        const selected = choices.get(role).querySelector('select').value;
+        const selected = choices.get(role).querySelector('button').value;
         return {
           text,
           role,

@@ -91,7 +91,7 @@ export function cuePalette(panel, insert, notify, refs = null) {
     picker = el('div', 'referencePicker');
   if (ref) {
     filter.ariaLabel = '按参考标签筛选';
-    document.getElementById('find-clip').parentElement.after(filter);
+    document.getElementById('clipFilters').append(filter);
     filter.onchange = () => refs.filter(filter.value);
     const input = document.getElementById('clip-tags');
     input.parentElement.before(picker);

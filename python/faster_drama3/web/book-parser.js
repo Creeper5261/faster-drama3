@@ -182,6 +182,23 @@ function split(text, mode, limit) {
   if (s.trim()) out.push(s.trim());
   return out;
 }
+export function detectFormat(source, filename = '') {
+  const ext = filename.toLowerCase().split('.').pop().replace(/^cvs$/, 'csv');
+  const sample = source.slice(0, 8192).trim();
+  if (/^WEBVTT\b/.test(sample)) return 'vtt';
+  if (/^\[Events\]|^Dialogue:\s*\d+,/im.test(sample)) return 'ass';
+  if (/^\d+:\d\d(?::\d\d)?[.,]\d+\s*-->/m.test(sample)) return 'srt';
+  if (/^[{[]/.test(sample) && (/^\{\s*"|^\[\s*["{]/.test(sample))) {
+    if (/^\{.*\}\s*\n\s*\{/.test(sample)) return 'jsonl';
+    return ext === 'jsonl' ? ext : 'json';
+  }
+  if (['csv','tsv','json','jsonl','md','vtt','srt','ass'].includes(ext)) return ext;
+  const header = sample.split('\n',1)[0];
+  if (header.includes('\t')) return 'tsv';
+  if (header.includes(',') && /(?:^|,)\s*["']?(?:text|line|台词|内容|文本|dialogue|speaker|角色)["']?\s*(?:,|$)/i.test(header)) return 'csv';
+  return /^#{1,6}\s|^\*\*[^*]+\*\*[：:]/m.test(sample) ? 'md' : 'txt';
+}
+
 export function parseBook(source, format = 'txt', opts = {}) {
   const src = source
     .replace(/^\uFEFF/, '')
@@ -271,7 +288,8 @@ if (typeof self !== 'undefined' && typeof document === 'undefined')
           text = new TextDecoder('gb18030', { fatal: true }).decode(bytes);
         }
       }
-      self.postMessage({ rows: parseBook(text, format, opts) });
+      const detected = format === 'auto' ? detectFormat(text, file?.name) : format;
+      self.postMessage({ format: detected, rows: parseBook(text, detected, opts) });
     } catch (e) {
       self.postMessage({ error: e.message });
     }

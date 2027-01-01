@@ -48,9 +48,12 @@ def reference_samples(wav):
     return samples, rate
 
 
-def available_frames(lane, text):
+def available_frames(lane, text, context=None):
     try:
-        return min(_MAX_FRAMES, lane.placement.positions - lane.prompt_rows(text))
+        used = lane.prompt_rows(text)
+        if context is not None:
+            context(lane.placement.positions, used)
+        return min(_MAX_FRAMES, lane.placement.positions - used)
     except Error as exc:
         # The native tokenizer reports its own capacity limit before returning a count.
         if str(exc) == "prompt exceeds 8192 rows":
@@ -123,7 +126,7 @@ def _split_body(text, visible, target):
     return [text[:mid.start()], text[mid.end():]]
 
 
-def render_file(lane, text, sink, settings, *, use_first, cancelled):
+def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None):
     """Keep tentative PCM private until the entire file is ready."""
     pcm = bytearray()
     pending = [text]
@@ -142,7 +145,7 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled):
         remaining = _MAX_FRAMES - start // (_FRAME_SAMPLES * 2)
         if remaining <= 0:
             return Finish.LIMIT
-        frames = min(remaining, available_frames(lane, part))
+        frames = min(remaining, available_frames(lane, part, context if not start else None))
         # Aim for a short voice reference, but let an indivisible word finish.
         first = use_first and not pcm
         estimate = min(frames, chunk) if first and pending else frames

@@ -177,6 +177,10 @@ class Handler(BaseHTTPRequestHandler):
             req.settings["complete"] = True
         server = self.server
         speculative = server.preview_library and self.headers.get("X-FD3-Warmup") == "1"
+        if server.preview_library and self.headers.get("X-FD3-Context") == "1":
+            def context(total, used):
+                headers["X-FD3-Context"] = f"{total},{used}"
+            req.settings["_context"] = context
         if speculative and not _short_references(req.settings):
             return self._headers(204, mime, 0)
         cancelled = self._cancelled

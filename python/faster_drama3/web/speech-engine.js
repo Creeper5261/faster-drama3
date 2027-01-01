@@ -6,7 +6,7 @@ const t = (en, zh) => zh;
 async function requestAudio(body, signal, complete) {
   const response = await fetch('/v1/audio/speech', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(complete && {'X-FD3-Complete':'1'}) },
+    headers: { 'Content-Type': 'application/json', 'X-FD3-Context':'1', ...(complete && {'X-FD3-Complete':'1'}) },
     body: JSON.stringify(body),
     signal,
   });
@@ -89,6 +89,13 @@ export class SpeechEngine {
     }
     if (!count) throw Error('没有收到音频');
     if (warm) return;
+    const [total, used] = (r.headers.get('X-FD3-Context') || '').split(',').map(Number);
+    const hint = document.getElementById('contextUse');
+    if (hint && total > used) {
+      const frames = Math.min(total - used, 4096);
+      hint.textContent = '上次生成的首段共 ' + total + ' 个位置，提示和参考占 ' + used +
+        '，剩余 ' + (total - used) + '。按帧数上限约可生成 ' + (frames * 2048 / rate).toFixed(1) + ' 秒。';
+    }
     const peaks = new Uint16Array(200);
     let i = 0;
     for (const chunk of chunks)

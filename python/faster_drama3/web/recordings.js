@@ -58,10 +58,12 @@ export function matchNotes(notes, entries, mode = 'path') {
   return result;
 }
 
-export function clipLabel({ name, transcript }) {
-  if (!transcript || !/\/[0-9a-f]{16,}$/i.test(name)) return name;
-  const words = transcript.trim();
-  return name.slice(0, name.lastIndexOf('/')) + ' · ' + words.slice(0, 22) + (words.length > 22 ? '…' : '');
+export function directoryOf({ name = '' }) {
+  return name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '未归类';
+}
+export function clipLabel(data) {
+  const words = data.transcript?.trim() || data.filename || data.name.split('/').pop();
+  return directoryOf(data) + ' · ' + words;
 }
 
 export function parseCue(text) {
@@ -163,7 +165,7 @@ export function recordings($, t, hooks) {
     )
       return previous;
     const { words, mood } = parseCue(data.transcript);
-    const label = [data.filename || clipLabel(data), mood, data.tags].filter(Boolean).join(' · ');
+    const label = hooks.use ? clipLabel(data) : [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
     const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
     const result = {
       words,
@@ -227,10 +229,16 @@ export function recordings($, t, hooks) {
         const use = document.createElement('button');
         use.className = 'clip-use';
         use.title = '使用 ' + opt.dataset.name;
+        label.textContent = [opt.dataset.filename || opt.dataset.name.split('/').pop(), opt.dataset.tags, !words && pending].filter(Boolean).join(' · ');
         use.append(...play.childNodes);
         use.onclick = () => opt.dataset.transcript ? hooks.use(opt) : listen(opt);
         play.ariaLabel = '试听并编辑 ' + opt.dataset.name;
-        entry.append(play, use, star, add);
+        const edit = document.createElement('button');
+        edit.className = 'clip-edit';
+        edit.textContent = '标签';
+        edit.title = '编辑这条参考的标签、原话和备注';
+        edit.onclick = () => listen(opt, true);
+        entry.append(play, use, edit, star, add);
       } else entry.append(play, star, add);
       hooks.sync(entry);
     } else entry.append(play, star);
@@ -272,11 +280,25 @@ export function recordings($, t, hooks) {
     const parts = info(opt).parts;
     return tagFilter === '-' ? !parts.length : parts.includes(tagFilter.slice(1));
   }
+  const directory = $('directory');
+  if (directory) directory.onchange = filter;
+  let lastFolders = '';
   function render() {
     const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const all = options();
+    if (directory) {
+      const names = [...new Set(all.map(o => directoryOf(o.dataset)))].sort();
+      const key = JSON.stringify(names);
+      if (key !== lastFolders) {
+        const old = directory.value;
+        directory.replaceChildren(new Option('全部目录',''), ...names.map(n => new Option(n,n)));
+        directory.value = names.includes(old) ? old : '';
+        lastFolders = key;
+      }
+    }
+    const dir = directory?.value;
     visible = all.filter(
-      (opt) => (!starredOnly || opt.dataset.starred) && byTag(opt) && q.every((w) => info(opt).key.includes(w)),
+      (opt) => (!dir || directoryOf(opt.dataset) === dir) && (!starredOnly || opt.dataset.starred) && byTag(opt) && q.every((w) => info(opt).key.includes(w)),
     );
     $('total').textContent =
       (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
@@ -330,7 +352,7 @@ export function recordings($, t, hooks) {
     $('insert-cue').title = tag();
   }
   role.onchange = mood.oninput = update;
-  async function listen(opt) {
+  async function listen(opt, editing = false) {
     reset();
     active = opt;
     hooks.listening?.(opt.value.slice(1));
@@ -380,6 +402,7 @@ export function recordings($, t, hooks) {
         player,
         new Blob([Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0))], { type: 'audio/wav' }),
       );
+      if (editing) return tags.focus();
       await player.play().catch(() => {});
     } catch (err) {
       if (!signal.aborted) message.textContent = err.message;
