@@ -35,7 +35,7 @@ let nextBatch;
 
 const labels = {
   import: '上传音频', from: '起点（秒）', to: '终点（秒）',
-  library: '参考音频', notes: '导入台词文件 (.jsonl)', applyGuide: '选中台词中的几个字，再点耳语、放慢或重读。方括号里可照例句改写语气。', folder: '上传文件夹', stopFolder: '本条完成后停止',
+  library: '参考音频', notes: '导入台词文件 (.jsonl)', folder: '上传文件夹', stopFolder: '本条完成后停止',
   skipped: '查看跳过原因', role: '说话人', updateClip: '保存修改', useClip: '设为主参考', appendClip: '追加到组合',
   moreRefs: '追加参考', combine: '记住组合',
   pinned: '已保留', keepHint: '仅本页有效，刷新前请下载', nextBatch: '换种子再抽一批',

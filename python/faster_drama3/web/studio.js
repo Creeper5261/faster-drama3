@@ -213,8 +213,8 @@ export function cueEditor(text, menu, guide, t) {
   hide();
   const rows = [
     ...effects.map(([tag,en,zh,a,b,c,d,e,f]) => [t(en,zh), tag, t(c,d), t(e,f), t(a,b)]),
-    [t('Tone', '语气'), t('[quiet, a little nervous]', '[压低声音，有点紧张]'), '', t('Is that you?', '是你吗？')],
-    [t('Pacing', '节奏'), t('[starts fast, then slows down]', '[先急促，再慢下来]'), '', t('Wait, I remember.', '等等，我想起来了。')],
+    [t('Free text', '自由写'), t('[just woke up, barely awake]', '[刚睡醒，迷迷糊糊地问]'), '', t('What time is it?', '几点了？')],
+    [t('Free text', '自由写'), t('[suddenly realizes they’re late, almost shouting]', '[突然发现要迟到了，急得喊出来]'), '', t('What time is it?', '几点了？')],
     [t('Pause', '停顿'), '[pause]', t('Wait.', '等一下。'), t('Now!', '好了！')],
     [t('Laugh', '笑声'), '[laughs]', '', t('Really?', '真的吗？')],
     [t('Dialogue', '换人'), speaker(1), '', t('Second voice', '换成说话人 1')],
