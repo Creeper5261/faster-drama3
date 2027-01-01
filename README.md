@@ -96,6 +96,10 @@ The service above includes the WebUI in both Python wheels and the Windows ZIP.
 
 Open [the local preview](http://127.0.0.1:8000/) in your browser to try streaming speech and download a WAV. Choose a registered voice or supply a WAV and its transcript for one request.
 
+Place the cursor before a line and click **playful** to insert `[playful]`, or type your own direction. Try another seed to compare takes. This page keeps up to five previous takes. Click a line to restore its text and seed with the currently selected voice. Download any WAV you want to keep before refreshing.
+
+The Windows WebUI bundle enables saved voices by default. Preview a reference, check the transcript, give it a name and click **Save voice** to reuse it after restarting. For a standalone server, add `--preview-library ./voices`. Only explicitly saved recordings and transcripts go into the library. Keep your private `voices/` directory when upgrading and exclude it when sharing the bundle.
+
 **Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.
 
 For a recording without a transcript, run `python -m pip install -U "faster-drama3[server,asr]"` and start the server with `--asr`. Leave the transcript blank to fill it automatically, or click **Transcribe locally** and edit the result first. Use a short speech recording (up to 30 seconds). Manual transcripts skip recognition.
