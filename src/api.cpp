@@ -176,6 +176,20 @@ int fd3_cuda_ex(fd3_model* model,uint32_t cpu,uint32_t slots,uint32_t mib,uint32
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("CUDA configuration failed"); }
 
+int fd3_warmup_icl(fd3_model* model, uint32_t flags) try {
+    if (!model || flags) return failed("invalid ICL warmup options");
+    Operation use(*model);
+#ifdef FD3_CUDA
+    if (model->hybrid) {
+        auto& r=*model->resources;
+        model->hybrid->warmup_icl(r.weights,r.tokenizer.reference_header());
+        return FD3_OK;
+    }
+#endif
+    return failed("ICL warmup requires CUDA");
+} catch (const std::exception& e) { return failed(e.what()); }
+  catch (...) { return failed("ICL warmup failed"); }
+
 int fd3_prefix_cache_reset(fd3_model* model, uint32_t mib) try {
     if (!model || mib>(SIZE_MAX>>20)) return failed("invalid prefix cache budget");
     Operation use(*model);

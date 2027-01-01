@@ -18,6 +18,8 @@ public:
     Tokenizer(const Tokenizer&) = delete;
     Tokenizer& operator=(const Tokenizer&) = delete;
     Prompt encode(const char* text, std::span<const Reference> refs={}) const;
+    std::vector<int> reference_header() const;
+    static size_t header_rows(std::span<const int>);
     std::vector<int> prompt(const char* text) const { return encode(text).tokens; }
 private:
     void* handle_;

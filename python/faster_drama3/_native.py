@@ -66,6 +66,8 @@ def load(path=None):
     if hasattr(lib, "fd3_fork_pool"):
         declare("fork_pool", P, P, c.POINTER(Pressure))
     declare("reusable", c.c_int, P)
+    if hasattr(lib, "fd3_warmup_icl"):
+        declare("warmup_icl", c.c_int, P, U32)
     if hasattr(lib, "fd3_prefix_cache_stats"):
         declare("prefix_cache_stats", c.c_int, P, c.POINTER(CacheStats))
         declare("prefix_cache_reset", c.c_int, P, U32)

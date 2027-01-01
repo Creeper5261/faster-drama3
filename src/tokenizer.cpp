@@ -17,6 +17,25 @@ Tokenizer::Tokenizer(const Model& model)
 }
 Tokenizer::~Tokenizer() { fd3_tok_free(handle_); }
 
+// The first speaker tag is structural. Stop before it, independent of
+// the speaker number, transcription, reference codes and target text.
+size_t Tokenizer::header_rows(std::span<const int> ids) {
+    for (size_t i=0;i<ids.size();++i)
+        if (ids[i]>=248083 && ids[i]<248099) return i;
+    return 0;
+}
+
+std::vector<int> Tokenizer::reference_header() const {
+    // Ask the existing prompt formatter for the reference template. This
+    // sentinel has no audio. Neither marker enters the model.
+    constexpr auto marker="<|speaker:0|>";
+    const Reference ref{marker,{}};
+    auto ids=encode(marker,{&ref,1}).tokens;
+    ids.resize(header_rows(ids));
+    if (ids.empty()) throw std::runtime_error("missing reference header");
+    return ids;
+}
+
 Prompt Tokenizer::encode(const char* text, std::span<const Reference> refs) const {
     if (!text) throw std::invalid_argument("missing text");
     std::vector<uint32_t> ids(8192);

@@ -39,20 +39,31 @@ def check_reuse(model, clips):
             books = [s.split()[2:12] for s in lines if s.startswith("frame ")]
             if not books or not pcm or any(len(row) != 10 for row in books):
                 raise AssertionError("empty or incomplete synthesis")
-            return reused, (books, finish, pcm)
+            header = any(line.startswith("icl_header reused=") for line in lines)
+            return reused, (books, finish, pcm), header
 
         model.reset_cache(0)
         baseline = [speak(name, cpu, name) for name, _, cpu in clips]
-        if any(rows for rows, _ in baseline):
+        if any(rows or header for rows, _, header in baseline):
             raise AssertionError("unexpected cache hit in control")
         model.reset_cache(512)
+        model.warmup_icl()
+        model.warmup_icl()
+        if model.cache_stats()["entries"] != 1:
+            raise AssertionError("expected one reusable reference instruction")
         for step, i in enumerate((0, 1, 0)):
             name, wav, cpu = clips[i]
             codes = model.encode_wav_bytes(wav)
-            reused, output = speak(name, codes, step)
+            reused, output, header = speak(name, codes, step)
+            if header != (step != 2):
+                raise AssertionError("expected instruction reuse only on voice misses")
             if codes != cpu or output != baseline[i][1] or bool(reused) != (step == 2):
                 raise AssertionError(f"cache or output mismatch on {name}, reused {reused}")
             print("switch", name, "reused", reused, "frames", len(output[0]), "packets", len(output[2]))
+        model.reset_cache(512)
+        name, _, cpu = clips[0]
+        if speak(name, cpu, "cleared") != baseline[0]:
+            raise AssertionError("reset did not clear the prepared instruction")
 
 
 def run(args):

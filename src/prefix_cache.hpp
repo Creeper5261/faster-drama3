@@ -16,6 +16,7 @@ struct PrefixFormat {
     int device, cpu_layers;
     bool compact, batched;
     bool complete_text=false;
+    bool instruction=false;
     bool operator==(const PrefixFormat&) const = default;
 };
 struct PrefixKey {

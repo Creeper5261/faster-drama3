@@ -10,6 +10,7 @@
 #include "speech.hpp"
 #ifdef FD3_CUDA
 #include "hybrid.hpp"
+#include "tokenizer.hpp"
 #include "cuda_backbone.hpp"
 #include "cuda_speech.hpp"
 #include "cuda_dac.hpp"
@@ -34,6 +35,26 @@
 
 namespace fd3 {
 namespace {
+#ifdef FD3_CUDA
+// Look up only an explicitly prepared checkpoint. A miss leaves the
+// original, larger expert batch intact and makes no new reservation.
+size_t restore_instruction(PrefixCache& cache, PrefixFormat format, const Request& r,
+                           CudaBackbone& backbone, CudaSpeech& speech) {
+    if (r.audio.empty() || !format.batched) return 0;
+    const auto ids=std::span<const int>(r.prompt).first(r.prefix_rows);
+    const auto n=Tokenizer::header_rows(ids);
+    // The Tower also consumes the next row's acoustic label.
+    if (!n || std::any_of(r.audio.begin(),r.audio.begin()+n+1,
+                          [](const Codes& c) { return c[0]>=0; })) return 0;
+    format.instruction=true;
+    return cache.restore({format,ids.first(n),{}},[&](std::span<const float> host) {
+        size_t split=backbone.prefix_floats(n);
+        backbone.restore_prefix(n,host.first(split));
+        speech.restore_prefix(n,host.subspan(split));
+    },false,false) ? n : 0;
+}
+#endif
+
 void validate(const Request& r) {
     // Reject malformed requests before mutating a shared decoder.
     r.sampling.resolved();
@@ -134,7 +155,11 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                         backbone.restore_prefix(envelope,host.first(split));
                         speech.restore_prefix(envelope,host.subspan(split));
                     },
-                    [&] { consume(envelope); },
+                    [&] {
+                        begin=restore_instruction(*cache,format,request,backbone,speech);
+                        if (trace && begin) *trace<<"icl_header reused="<<begin<<'\n';
+                        consume(envelope);
+                    },
                     [&](std::span<float> host) {
                         backbone.save_prefix(host.first(split));
                         speech.save_prefix(host.subspan(split));
@@ -510,6 +535,44 @@ void Hybrid::rank_experts(std::span<const uint32_t> counts) {
     cost.requires_bank=true;
 }
 Hybrid::~Hybrid()=default;
+
+void Hybrid::warmup_icl(const Model& model,std::span<const int> header) {
+    if (invalid || !state) throw std::logic_error("run a CUDA warmup before preparing ICL");
+    if (!(flags & FD3_CACHE_PREFIX) || !(flags & FD3_BATCH_PREFILL))
+        throw std::logic_error("ICL warmup requires prefix caching and batch prefill");
+    auto& s=*state;
+    const auto n=header.size();
+    if (!n || n>=s.capacity) throw std::length_error("reference header exceeds context");
+    int device{};
+    if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
+    PrefixFormat format{device,cpu,compact,true};
+    format.instruction=true;
+    PrefixKey key{format,header,{}};
+    if (prefixes->restore(key,[](auto){},false,false)) return;
+    const auto split=s.backbone.prefix_floats(n);
+    const auto total=split+s.speech.prefix_floats(n);
+    try {
+        if (prefixes->save(key,total,[&](std::span<float> dest) {
+            auto activity=s.backbone.begin(nullptr);
+            s.speech.reset(0,{},header);
+            const auto& tokens=model["model.language_model.embed_tokens.weight"];
+            std::vector<Vec> rows;
+            rows.reserve(n);
+            for (int id : header) rows.push_back(tokens.row(id));
+            auto hidden=s.backbone.prefill(rows,false);
+            s.speech.prefill_batch(hidden,{});
+            s.backbone.save_prefix(dest.first(split));
+            s.speech.save_prefix(dest.subspan(split));
+        })) return;
+    } catch(...) {
+        invalid=state->group.use_count()>1;
+        state.reset();
+        throw;
+    }
+    if (!prefixes->restore(key,[](auto){},true,false))
+        throw std::runtime_error("insufficient prefix cache for ICL warmup");
+}
+
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
     validate(r);
     if (invalid) throw std::runtime_error("recreate the failed shared CUDA session");

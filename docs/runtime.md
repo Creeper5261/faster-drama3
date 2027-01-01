@@ -71,6 +71,22 @@ with cuda_pool("drama3.gguf", positions=512, vram_mib=4096, compact_tower=True) 
 
 Replace the transcript with the words spoken in your WAV. This measures from an in-memory request to the first packet. The second call can reuse both the encoded audio and the reference prefix.
 
+### Warm up before a voice arrives
+
+On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
+
+```python
+from faster_drama3 import Session
+
+with Session("drama3.gguf") as session:
+    session.cuda(positions=512, vram_mib=4096, compact_tower=True)
+    session.speak("Warm up the engine.", lambda _: None, max_frames=48)
+    session.warmup_icl()
+    # Now accept new WAVs on this same session.
+```
+
+The trace reports `icl_header reused=N` separately from reuse of the complete voice prefix. Time startup separately from the first WAV request.
+
 Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets.
 
 ## Plan for the prompt as well as the output
