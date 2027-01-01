@@ -958,7 +958,7 @@ const autoVoice = new SmartWarmup({
     const pairs = JSON.parse(key);
     if (pairs.some(([id, text]) => refDB.get(id)?.dataset.transcript !== text)) return null;
     return {references: await engine.references({
-      refs: pairs.map(([id]) => id), transcripts: pairs.map(([, text]) => text),
+      warm: true, refs: pairs.map(([id]) => id), transcripts: pairs.map(([, text]) => text),
     })};
   },
 });
@@ -1021,7 +1021,7 @@ async function status() {
   const preparing = [...active.keys()].filter(t => awaitingAudio.has(t));
   for (const t of preparing) {
     const encoding = active.size === 1 && state?.active === 1 && state.voices?.encoding && t.refs.length;
-    markEncoding(t, !!encoding);
+    markEncoding(t, preparingRefs.has(t) || !!encoding);
   }
   if (!document.hidden) statusTimer = setTimeout(status,
     state?.warmup?.phase === 'warming' ? 250 : preparing.length ? 1200 : 6000);
@@ -1512,6 +1512,7 @@ async function resize(target) {
   }
 }
 const awaitingAudio = new WeakSet();
+const preparingRefs = new WeakSet();
 const encodingRefs = new WeakSet();
 function markEncoding(t, encoding) {
   if (encodingRefs.has(t) === encoding) return;
@@ -1542,6 +1543,7 @@ function pump() {
     t.job = 'running';
     const controller = new AbortController();
     awaitingAudio.add(t);
+    if (t.refs.length) preparingRefs.add(t);
     if (t.refs.length && !autoVoice.recent.has(voiceKey(t))) encodingRefs.add(t);
     else encodingRefs.delete(t);
     const probe = setTimeout(() => {
@@ -1550,7 +1552,9 @@ function pump() {
     active.set(t, controller);
     refreshTask(t);
     engine
-      .run({...t, retrySilent:t.retrySilent && allowSeedRetry(), live: live === t}, controller.signal, (chunk) => {
+      .run({...t, retrySilent:t.retrySilent && allowSeedRetry(), live: live === t,
+        prepared: () => { if (active.get(t) === controller) preparingRefs.delete(t); },
+      }, controller.signal, (chunk) => {
         if (awaitingAudio.has(t) && active.get(t) === controller) {
           clearTimeout(probe);
           awaitingAudio.delete(t);
@@ -1567,6 +1571,10 @@ function pump() {
         if (active.get(t) !== controller) return;
         autoVoice.remember(voiceKey(t));
         Object.assign(t, result);
+        if (live === t) {
+          t.playback = stream.metrics;
+          if (t.playback.underruns) console.warn('Stream underrun', t.uid, t.playback);
+        }
         if (result.requestedSeed != null) {
           Object.defineProperty(t,'key',{value:key(t), configurable:true});
           if (preferences.seed === 'increment' && t.line === current && draft().seed === t.seed) {

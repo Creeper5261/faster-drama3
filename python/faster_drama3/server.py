@@ -312,7 +312,9 @@ class Handler(BaseHTTPRequestHandler):
         if set(body) != {"audio"}:
             raise Problem("Expected a reference WAV", "audio")
         wav = decode_wav(body["audio"])
-        text = self._recognize(wav)
+        queue = self.server.import_queue
+        with queue.slot(1) if queue else nullcontext():
+            text = self._recognize(wav)
         self._prepare_write()
         self._json(200, {"text": text})
 
@@ -344,23 +346,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _prepare_reference(self, body, pool):
         from base64 import b64encode
-        from ._audio import clip_reference, reference_frames
-        from ._references import conditioning_recording
+        from ._audio import reference_frames
+        from ._references import prepared_recording
 
-        if set(body) != {"action", "id", "seconds", "count"}:
+        if set(body) - {"warm"} != {"action", "id", "seconds", "count"} or not isinstance(body.get("warm", False), bool):
             raise Problem("Expected recording, duration and reference count")
         if pool is None:
             raise Busy("Engine starting")
-        wav, original = conditioning_recording(self.server.preview_library, body["id"])
         try:
             frames = reference_frames(body["seconds"], pool.placement.positions, body["count"])
-            clip = clip_reference(wav, frames)
         except ValueError as exc:
             raise Problem("Check reference and context length", "audio") from exc
-        transcript = original if clip is wav else self._recognize(clip)
+        self.deadline = self.start + 300
+        queue = self.server.import_queue
+        slot = queue.slot(2 if body.get("warm") else 0) if queue else nullcontext()
+        clip, transcript, original, cache = prepared_recording(
+            self.server.preview_library, body["id"], frames, slot, self._recognize)
         result = dict(original=original, transcript=transcript, audio=b64encode(clip).decode("ascii"))
         self._prepare_write()
-        self._json(200, result)
+        self._json(200, result, **{"X-FD3-Reference-Cache": cache})
 
     def _residency(self):
         if not self.server.idle_control:

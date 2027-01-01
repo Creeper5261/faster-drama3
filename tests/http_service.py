@@ -147,6 +147,57 @@ class Protocol(unittest.TestCase):
             self.assertEqual(call(action="read", id=rec["id"])[2]["audio"], audio)
             self.assertEqual(call(action="prepare", id=rec["id"], seconds=8, count=0)[0], 400)
 
+            self.assertEqual(call(action="prepare", id=rec["id"], seconds=8, count=1)[1]["X-FD3-Reference-Cache"], "hit")
+            self.assertEqual(len(recognized), 2)
+
+    def test_prepare_priority_and_persistent_clip(self):
+        from faster_drama3._audio import _wav
+        audio = base64.b64encode(_wav(PCM * 100, 44100)).decode()
+        started, release = Event(), Event()
+        order = []
+
+        def recognize(wav):
+            order.append("clip" if len(wav) < len(PCM)*100 else "background")
+            if len(order) == 1:
+                started.set()
+                release.wait(2)
+            return "recognized"
+
+        def call(**body):
+            status, headers, result = request(port, path="/preview/references", body=body,
+                                              Origin=f"http://127.0.0.1:{port}")
+            self.assertEqual(status, 200, result.get("error"))
+            return result
+
+        with TemporaryDirectory() as folder:
+            with serving(self.engine, preview_library=folder, transcriber=recognize) as port:
+                key = call(action="save", name="speaker", audio=audio, transcript="original")["id"]
+                call(action="enqueue", name="a", audio=audio)
+                self.assertTrue(started.wait(1))
+                call(action="enqueue", name="b", audio=audio)
+                results = []
+                def prepare():
+                    results.append(call(action="prepare", id=key, seconds=6, count=1))
+                workers = [Thread(target=prepare) for _ in range(2)]
+                for worker in workers:
+                    worker.start()
+                time.sleep(.1)
+                release.set()
+                for worker in workers:
+                    worker.join(3)
+                self.assertEqual(len(results), 2)
+                self.assertEqual(results[0], results[1])
+                for _ in range(100):
+                    if len(order) == 3:
+                        break
+                    time.sleep(.01)
+                self.assertEqual(order, ["background", "clip", "background"])
+            with serving(self.engine, preview_library=folder, transcriber=recognize) as port:
+                call(action="edit", id=key, transcript="corrected")
+                cached = call(action="prepare", id=key, seconds=6, count=1)
+                self.assertEqual(cached, dict(results[0], original="corrected"))
+                self.assertEqual(len(order), 3)
+
     def test_long_reference_only_skips_speculative_encoding(self):
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav:

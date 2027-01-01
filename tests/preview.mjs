@@ -1,6 +1,7 @@
 // Run with node --test tests/preview.mjs (Node 22.7+). No package installation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Player } from '../python/faster_drama3/web/player.js';
 import { parseLines } from '../python/faster_drama3/web/production.js';
 import { samples } from '../python/faster_drama3/web/pcm.js';
 import { wavFile, referenceFrames, wavHeader } from '../python/faster_drama3/web/wav.js';
@@ -246,4 +247,42 @@ test('hour-long PCM import reads only the header and selected prefix', async () 
   const clip = await importSource(file,8);
   assert.equal(clip.size,44+8*44100*2);
   assert.deepEqual(reads,[[0,65536],[44,44+8*44100*2]]);
+});
+
+test('stream consumes initial lead before recovering from an actual underrun', async t => {
+  const starts = [];
+  let clock;
+  const original = globalThis.AudioContext;
+  t.after(() => { if (original) globalThis.AudioContext = original; else delete globalThis.AudioContext; });
+  globalThis.AudioContext = class {
+    constructor() { clock = this; this.currentTime = 0; }
+    resume() {}
+    createBuffer(_, n, rate) { return {duration:n/rate, getChannelData:()=>new Float32Array(n)}; }
+    createBufferSource() { return {connect(){}, stop(){}, start(at){starts.push(Math.round(at*1000))}}; }
+  };
+  const player = new Player();
+  await player.begin(44100);
+  const chunk = new Int16Array(8820);
+  player.push(chunk);
+  clock.currentTime = .22;
+  player.push(chunk);
+  assert.deepEqual(starts, [80,280]);
+  assert.deepEqual(player.metrics, {underruns:0,gapMs:0,minAheadMs:60});
+  clock.currentTime = .51;
+  player.push(chunk);
+  assert.deepEqual(starts,[80,280,520]);
+  assert.equal(player.position,.4);
+  assert.deepEqual(player.metrics, {underruns:1,gapMs:40,minAheadMs:-30});
+  await player.begin(44100);
+  assert.deepEqual(player.metrics, {underruns:0,gapMs:0,minAheadMs:null});
+});
+
+test('slow startup measures PCM delivery and caps prebuffering', async () => {
+  const {startBuffer} = await import('../python/faster_drama3/web/speech-engine.js');
+  assert.equal(startBuffer(550,0,.1,0), true);
+  assert.equal(startBuffer(1400,0,.1,0), false);
+  assert.equal(startBuffer(1400,250,.7,.5), true);
+  assert.equal(startBuffer(1400,620,.7,.5), false);
+  assert.equal(startBuffer(1400,1900,2,1.75), true);
+  assert.equal(startBuffer(1400,2200,.9,.7), true);
 });

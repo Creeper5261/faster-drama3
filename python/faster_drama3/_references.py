@@ -1,11 +1,11 @@
 """Opt-in local recordings for the preview. No GPU or ASR state lives here."""
 
 from base64 import b64encode
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import re
 from pathlib import Path
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 from uuid import uuid4
 
 from ._audio import reference_samples
@@ -189,8 +189,20 @@ def _query(db, action, item):
             FROM recordings r INDEXED BY recording_catalog LEFT JOIN pending p ON p.id=r.id
             LEFT JOIN import_sources s ON s.id=r.id
             LEFT JOIN clip_metadata m ON m.id=r.id ORDER BY r.rowid DESC""")]}
+    if action in ("prepared", "store_prepared"):
+        # A recording ID has immutable audio. Edits affect only the original text.
+        db.execute("""CREATE TABLE IF NOT EXISTS prepared_v1 (
+            id TEXT REFERENCES recordings(id) ON DELETE CASCADE,
+            frames INTEGER, wav BLOB NOT NULL, transcript TEXT NOT NULL,
+            PRIMARY KEY(id, frames))""")
+        if action == "prepared":
+            return db.execute("""SELECT c.wav,c.transcript,r.transcript FROM prepared_v1 c
+                JOIN recordings r ON r.id=c.id WHERE c.id=? AND c.frames=?""", item).fetchone()
+        db.execute("""INSERT OR IGNORE INTO prepared_v1
+            SELECT id,?,?,? FROM recordings WHERE id=?""", item)
+        return
     if action == "next":
-        return db.execute("""SELECT r.id, r.wav FROM pending p JOIN recordings r ON p.id=r.id
+        return db.execute("""SELECT r.id, r.wav, p.priority FROM pending p JOIN recordings r ON p.id=r.id
                              WHERE p.failed=0 AND (? OR p.priority=1)
                              ORDER BY p.priority DESC, p.rowid LIMIT 1""", (item is not False,)).fetchone()
     if action == "finish":
@@ -277,11 +289,25 @@ def _query(db, action, item):
     raise Problem("Recording no longer available", status=404, code="reference_missing")
 
 
-def conditioning_recording(directory, key):
-    """Read the saved pair once, without serializing the original for HTTP."""
+def prepared_recording(directory, key, frames, slot, recognize):
+    from ._audio import clip_reference
     if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
         raise Problem("Invalid recording ID", "id")
-    return _run(directory, "conditioning", key)
+    cached = _run(directory, "prepared", (key, frames))
+    if cached:
+        return (*cached, "hit")
+    wav, original = _run(directory, "conditioning", key)
+    clip = clip_reference(wav, frames)
+    if clip is wav:
+        return wav, original, original, "original"
+    # Do not hold a database transaction while waiting for the recognizer.
+    with slot:
+        cached = _run(directory, "prepared", (key, frames))
+        if cached:
+            return (*cached, "hit")
+        text = recognize(clip)
+        _run(directory, "store_prepared", (frames, clip, text, key))
+    return clip, text, original, "miss"
 
 
 def references(directory, body):
@@ -421,8 +447,30 @@ class TranscriptionQueue:
         self.stop = Event()
         self.wake = Event()
         self.paused = Event()
+        self.condition = Condition()
+        self.waiters = []
+        self.occupied = False
         self.worker = Thread(target=self._run, daemon=True)
         self.worker.start()
+
+    @contextmanager
+    def slot(self, priority):
+        # FIFO within each priority. Never interrupt an in-flight recognition.
+        ticket = (priority, object())
+        with self.condition:
+            self.waiters.append(ticket)
+            try:
+                self.condition.wait_for(lambda: not self.occupied and
+                                        min(self.waiters, key=lambda it: it[0]) is ticket)
+                self.occupied = True
+            finally:
+                self.waiters.remove(ticket)
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.occupied = False
+                self.condition.notify_all()
 
     def close(self):
         self.stop.set()
@@ -440,21 +488,24 @@ class TranscriptionQueue:
                         self.stop.wait(.2)
                         continue
                     state = server.pool.state()
-                    if state.get("active") or state.get("waiting") or not server.asr_lock.acquire(timeout=.2):
+                    if state.get("active") or state.get("waiting") or server.foreground:
                         self.stop.wait(.2)
                         continue
-                    try:
-                        row = _run(directory, "next", getattr(server, "auto_asr", True))
-                        if not row or self.paused.is_set():
+                    row = _run(directory, "next", getattr(server, "auto_asr", True))
+                    if not row:
+                        break
+                    key, wav, manual = row
+                    with self.slot(1 if manual else 3):
+                        if self.paused.is_set() or self.stop.is_set():
                             break
-                        key, wav = row
-                        try:
-                            text = server.transcriber(wav)
-                        except (ImportError, OSError, ValueError, RuntimeError):
-                            text = ""
-                        _run(directory, "finish", (key, text))
-                    finally:
-                        server.asr_lock.release()
+                        if server.foreground or (not manual and not server.auto_asr):
+                            continue
+                        with server.asr_lock:
+                            try:
+                                text = server.transcriber(wav)
+                            except (ImportError, OSError, ValueError, RuntimeError):
+                                text = ""
+                    _run(directory, "finish", (key, text))
                 except Problem:
                     if self.stop.wait(1):
                         return
