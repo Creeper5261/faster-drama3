@@ -106,9 +106,34 @@ export class SpeechEngine {
     };
   }
 }
-export function waveform(peaks) {
+// Grow the visible duration in fixed sample bins. Merge adjacent peaks
+// when the row fills, without rescanning previously decoded PCM.
+export class LivePeaks {
+  bins = new Uint16Array(256);
+  count = 0;
+  width = 1024;
+  push(chunk) {
+    for (let i=0; i<chunk.length;) {
+      if (this.count === this.width * this.bins.length) {
+        for (let j=0; j<128; j++) this.bins[j] = Math.max(this.bins[j*2], this.bins[j*2+1]);
+        this.bins.fill(0,128);
+        this.width *= 2;
+      }
+      const bin = Math.floor(this.count / this.width);
+      const n = Math.min(chunk.length-i, this.width-this.count%this.width);
+      this.count += n;
+      const end = i+n;
+      let peak = this.bins[bin];
+      while (i<end) peak = Math.max(peak, Math.abs(chunk[i++]));
+      this.bins[bin] = peak;
+    }
+  }
+  get peaks() { return this.bins.subarray(0, Math.ceil(this.count / this.width)); }
+}
+
+export function waveform(peaks, existing) {
   const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns,'svg');
+  const svg = existing || document.createElementNS(ns,'svg');
   svg.setAttribute('viewBox','0 0 '+peaks.length*4+' 48');
   svg.setAttribute('preserveAspectRatio','none');
   svg.setAttribute('aria-hidden','true');
@@ -118,9 +143,10 @@ export function waveform(peaks) {
     const h = Math.ceil(22*Math.pow(v/max,0.7))+1;
     d += 'M'+(4*i+1.5)+' '+(24-h)+'v'+(2*h);
   });
-  const path = document.createElementNS(ns,'path');
+  const path = svg.firstChild || document.createElementNS(ns,'path');
   path.setAttribute('d',d);
   path.setAttribute('stroke-width','3');
-  svg.append(path,path.cloneNode());
+  if (existing) svg.lastChild.setAttribute('d',d);
+  else svg.append(path,path.cloneNode());
   return svg;
 }

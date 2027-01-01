@@ -215,6 +215,22 @@ test('live takes require checked completion and reject a broken stream after fir
   assert.equal(received,1);
 });
 
+test('live waveform keeps bounded peaks across arbitrary PCM boundaries', async () => {
+  const {LivePeaks} = await import('../python/faster_drama3/web/speech-engine.js');
+  const live = new LivePeaks();
+  const pcm = Int16Array.from({length:1200001}, (_,i)=>i%31771);
+  pcm[13] = -32768;
+  pcm[pcm.length-1] = 32222;
+  for (let i=0; i<pcm.length; i+=3991) live.push(pcm.subarray(i,i+3991));
+  assert.equal(live.count,pcm.length);
+  assert.ok(live.peaks.length <= 256);
+  assert.equal(live.peaks.length,Math.ceil(pcm.length/live.width));
+  for (const [i,peak] of live.peaks.entries()) {
+    const part = pcm.subarray(i*live.width,(i+1)*live.width);
+    assert.equal(peak,part.reduce((p,v)=>Math.max(p,Math.abs(v)),0));
+  }
+});
+
 test('hour-long PCM import reads only the header and selected prefix', async () => {
   const {importSource} = await import('../python/faster_drama3/web/recordings.js');
   const frames = 3600 * 44100;

@@ -3,6 +3,7 @@
 import io
 import re
 import wave
+from time import monotonic
 
 from . import Error, Finish, SAMPLE_RATE
 
@@ -165,8 +166,16 @@ def _split_body(text, visible, target):
 
 
 def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None, progressive=False):
-    """Buffer files atomically. Live callers can consume each committed segment."""
+    """Buffer files atomically. Stream the first segment and retry unpublished continuations."""
     published = 0
+    capture = False
+    playback_start = None
+    # Per-request pace, in native frames per UTF-8 byte. Start with the
+    # existing 15 bytes/s estimate, then learn from completed speech.
+    default_pace = SAMPLE_RATE / (15 * _FRAME_SAMPLES)
+    pace = default_pace
+    spoken_bytes = 0
+    buffering = False
     pcm = bytearray()
     pending = [text]
     wasted = 0
@@ -174,13 +183,33 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
     chunk = positions // 3
 
     def collect(data):
+        nonlocal published, playback_start, buffering
         if cancelled and cancelled():
             return False
-        pcm.extend(data)
+        if not progressive:
+            pcm.extend(data)
+            return
+        if buffering:
+            # Only hold a tentative continuation while there is audio ahead.
+            # Release it before playback catches up, including on slower GPUs.
+            ahead = published / (2 * SAMPLE_RATE) - (monotonic() - playback_start)
+            if ahead > 0.5:
+                pcm.extend(data)
+                return
+            buffering = False
+            data = bytes(pcm) + data
+            pcm.clear()
+        if capture:
+            pcm.extend(data)
+        if playback_start is None:
+            playback_start = monotonic()
+        if sink(data) is False:
+            return False
+        published += len(data)
 
     while pending:
         part = pending.pop()
-        start = published + len(pcm)
+        start = published if progressive else len(pcm)
         remaining = _MAX_FRAMES - start // (_FRAME_SAMPLES * 2)
         if remaining <= 0:
             return Finish.LIMIT
@@ -194,43 +223,53 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
         target = min((size + 1) // 2, chunk)
         if cancelled and cancelled():
             return Finish.CANCELLED
-        if size * SAMPLE_RATE > 15 * estimate * _FRAME_SAMPLES:
+        if size * pace > estimate:
             parts = _split(part, target)
             if parts:
                 pending.extend(reversed(parts))
                 continue
         if frames < 1:
             return Finish.LIMIT
-        # A short live utterance can bypass buffering. Once audible, never
-        # replay it on LIMIT. The checked HTTP stream must fail in that case.
-        if progressive and not start and part == text and not pending and (
-                size * SAMPLE_RATE * 2 <= 15 * frames * _FRAME_SAMPLES):
-            return lane.speak(part, sink, max_frames=frames, **settings)
         # Even a short line can be delivered slowly. Leave room after the reference.
         if first and pending and frames > positions // 2 and _split(part, target):
             frames = positions // 2
         anchor = getattr(lane, "_speak_as_reference", None) if first and pending else None
+        buffering = progressive and start > 0
+        capture = first and bool(pending) and not anchor
         finish = (anchor or lane.speak)(part, collect, max_frames=frames, **settings)
         if finish == Finish.CANCELLED or (cancelled and cancelled()):
             return Finish.CANCELLED
         if finish == Finish.LIMIT:
+            # A listener may already have heard this segment. Do not splice a
+            # replay onto it. The checked transport rejects the partial take.
+            if published > start:
+                return Finish.LIMIT
             wasted += frames
-            del pcm[start - published:]
+            if progressive:
+                pcm.clear()
+            else:
+                del pcm[start:]
             # Stop retrying once we have discarded a full file's worth of frames.
             parts = _split(part, target) if wasted <= _MAX_FRAMES else []
             if not parts:
                 return Finish.LIMIT
             pending.extend(reversed(parts))
             continue
-        if start == published + len(pcm):
-            raise EmptyAudio("No audio produced for a sentence")
-        if first and pending and not anchor:  # Older runtimes only return PCM.
-            lane.set_references([(part, lane.encode_wav_bytes(_wav(pcm, SAMPLE_RATE)))])
-        if progressive:
+        if buffering and pcm:
             if sink(bytes(pcm)) is False:
                 return Finish.CANCELLED
             published += len(pcm)
             pcm.clear()
+        emitted = (published if progressive else len(pcm)) - start
+        if not emitted:
+            raise EmptyAudio("No audio produced for a sentence")
+        if pending and size:
+            spoken_bytes += size
+            pace = max(default_pace, (start + emitted) / (2 * _FRAME_SAMPLES * spoken_bytes))
+        if capture:  # Older runtimes only return PCM.
+            lane.set_references([(part, lane.encode_wav_bytes(_wav(pcm, SAMPLE_RATE)))])
+            if progressive:
+                pcm.clear()
     if not progressive and sink(bytes(pcm)) is False:
         return Finish.CANCELLED
     return Finish.EOS

@@ -275,13 +275,14 @@
 
       </section>
       <section id="compute" hidden>
+        <small id="engineState" role="status" hidden></small>
         <label>参考预热<select id="warmMode"><option value="smart">优先当前，也预热最近用过的参考</option><option value="current">只预热当前选中的参考</option><option value="off">关闭</option></select></label>
         <small id="warmHint"></small>
         <label>启动时预热参考缓存<input id="startup" type="checkbox" /></label>
-        <label id="idleLabel">显存管理<select id="residency" aria-label="显存管理" hidden
+        <label id="idleLabel">显存管理<select id="residency" aria-label="显存管理" disabled
         ><option value="resident">显存常驻</option
         ><option value="idle">空闲 60 秒释放</option></select></label>
-        <form id="engineForm">
+        <form id="engineForm"><fieldset id="engineControls" disabled>
         <label>模型<select id="modelFile"></select></label>
         <div class="row"><button type="button" id="folderModels">打开模型目录</button><button type="button" id="scanModels">刷新模型列表</button></div>
         <small id="modelHint"></small>
@@ -293,7 +294,7 @@
         <label>上下文长度（位置数）<input id="positions" type="number" min="1" max="12288" required /></label>
         <small>每段要扣除提示前缀、参考音频、原话、标签和台词。剩下每 100 个位置最多生成约 4.64 秒声音，不能直接换算成字数。</small>
         <small id="contextUse">生成一次后，这里会显示首段实际剩余的位置数。</small>
-        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">重新加载引擎</button></div>
+        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">重新加载引擎</button></div></fieldset>
       </form>
       </section>
       <section id="imports" hidden>

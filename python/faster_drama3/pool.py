@@ -327,8 +327,8 @@ class Pool:
               cancelled=None, client_id=None, complete=False, progressive=False, _context=None, **settings):
         """Use one lane. With complete=True, plan long takes and buffer until EOS.
 
-        With progressive=True, consume completed segments or stream a short
-        line directly. Discard the take unless the final result is EOS.
+        With progressive=True, stream immediately and hold later segments
+        only while ahead of playback. Discard the take unless the result is EOS.
         Explicit frame limits and trace files always use a single pass.
         """
         with self.reserve(wait_s, cancelled, client_id=client_id) as lane:

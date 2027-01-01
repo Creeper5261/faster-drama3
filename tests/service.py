@@ -90,23 +90,22 @@ class FileOutput(unittest.TestCase):
 
         class Reader(Source):
             def speak(self, text, sink, **opts):
-                seen.append(len(parts))
                 sink(bytes(4096))
+                seen.append(len(parts))
                 return Finish.EOS
 
         pool = Pool([Reader()], 0)
         self.addCleanup(pool.close)
         self.assertEqual(pool.speak(line, parts.append, progressive=True), Finish.EOS)
         self.assertGreater(len(parts), 1)
-        self.assertEqual(seen, list(range(len(parts))))
+        self.assertEqual(seen, list(range(1, len(parts) + 1)))
         self.assertEqual(pool.speak(line, file.append, complete=True), Finish.EOS)
         self.assertEqual(file, [b"".join(parts)])
 
-    def test_progressive_discards_failed_attempts(self):
+    def test_progressive_retries_only_before_publication(self):
         class Reader(Source):
             def speak(self, text, sink, **opts):
                 if text == "One longer sentence. Another sentence.":
-                    sink(b"discard")
                     return Finish.LIMIT
                 sink(text.encode())
                 return Finish.EOS
@@ -116,6 +115,50 @@ class FileOutput(unittest.TestCase):
         parts = []
         self.assertEqual(pool.speak("One longer sentence. Another sentence.", parts.append, progressive=True), Finish.EOS)
         self.assertEqual(parts, [b"One longer sentence.", b"Another sentence."])
+
+    def test_live_continuation_can_retry_while_first_sentence_plays(self):
+        calls, packets = [], []
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                calls.append(text)
+                if len(calls) == 1:
+                    sink(bytes(4096 * 24))
+                    self_test.assertEqual(len(packets), 1)
+                elif len(calls) == 2:
+                    sink(b"bad")
+                    return Finish.LIMIT
+                else:
+                    sink(b"ok")
+                return Finish.EOS
+
+        self_test = self
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        text = "<|speaker:0|>" + "A" * 62 + ".<|speaker:1|>One. Two."
+        self.assertEqual(pool.speak(text, packets.append, progressive=True), Finish.EOS)
+        self.assertEqual(packets, [bytes(4096 * 24), b"ok", b"ok"])
+
+    def test_observed_pace_avoids_replaying_slow_continuations(self):
+        sentences = ["<|speaker:0|>" + "A" * 19 + "!", "<|speaker:1|>" + "B" * 19 + "!",
+                     "<|speaker:1|>" + "C" * 19 + "!"]
+        calls = []
+
+        class Slow(Source):
+            def prompt_rows(self, text):
+                return 50  # 78 free frames, enough for one sentence at this pace.
+
+            def speak(self, text, sink, **opts):
+                calls.append(text)
+                sink(bytes(4096 * 48))
+                return Finish.EOS
+
+        pool = Pool([Slow()], 0)
+        self.addCleanup(pool.close)
+        for live in (True, False):
+            calls.clear()
+            self.assertEqual(pool.speak(sentences[0] + sentences[1] + sentences[2][-20:], len,
+                                        complete=True, progressive=live), Finish.EOS)
+            self.assertEqual(calls, sentences)
 
     def test_checked_short_pcm_limit_aborts_transport(self):
         from http.client import IncompleteRead

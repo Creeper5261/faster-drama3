@@ -48,6 +48,61 @@ def check_theme(port, folder, backend):
                 proc.terminate()
 
 
+def check_stream(port, engine):
+    """Keep the compute controls during a transient outage and paint partial PCM."""
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="msedge")
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        q = page.locator
+        errors = []
+        page.on("pageerror", errors.append)
+        online = False
+
+        def health(route):
+            if not online:
+                return route.abort()
+            state = engine.state()
+            state.update(ready=True, idle_control=True, residency={"idle_s": None},
+                         placement={"positions":512, "device":"cuda", "sessions":1, "slots":37},
+                         workspace=dict(device="cuda", parallel=0, vram=0, positions=512,
+                                        model="sample", models=["sample"], elastic=True))
+            route.fulfill(json=state)
+
+        page.route("**/health", health)
+        page.goto(f"http://127.0.0.1:{port}/")
+        q("#engineSettings").click()
+        q("[data-page=compute]").click()
+        for key in ("warmMode", "startup", "residency", "modelFile", "device", "budget", "lanes", "positions"):
+            expect(q("#" + key)).to_be_visible()
+        expect(q("#device")).to_be_disabled()
+        online = True
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(q("#device")).to_be_enabled()
+        expect(q("#modelFile")).to_have_value("sample")
+        expect(q("#residency")).to_be_enabled()
+        q("#budget").select_option("-1")
+        q("#cap").fill("5000")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        q("[data-page=general]").click()
+        q("[data-page=compute]").click()
+        expect(q("#cap")).to_have_value("5000")
+        q("[data-page=general]").click()
+        q("#playMode").select_option("live")
+        q("#savePrefs").click()
+        expect(q("#settings")).not_to_be_visible()
+        q("#text").fill("测试流式波形。")
+        engine.pause.clear()
+        try:
+            q("#generate").click()
+            expect(q(".growing svg")).to_be_visible()
+            expect(q(".growing + .duration")).to_contain_text("s")
+        finally:
+            engine.pause.set()
+        expect(q(".take .wave:not(.growing)")).to_have_count(1)
+        assert not errors, errors
+        browser.close()
+
+
 def check_mode(port, engine):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="msedge")
@@ -103,6 +158,7 @@ if __name__ == "__main__":
                     if suite is workspace_books:
                         check_theme(port, folder, backend)
                         check_mode(port, engine)
+                        check_stream(port, engine)
                     suite.exercise(port)
                     print(suite.__name__, "passed", flush=True)
                 finally:

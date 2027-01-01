@@ -51,7 +51,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('planHint').textContent = cpu
       ? 'CPU 使用单路，生成可能需要较长时间。'
       : lanes.value === '0'
-        ? '批量时按空闲显存增加并行数，显存不足时顺序生成。'
+        ? '显存只能装下部分专家时，优先生成要试听的第一条，其余按可用显存并行。批量配音优先并行。'
         : lanes.value === '1'
           ? '优先单条生成速度。'
           : '固定并行会占用额外显存，可能降低单条速度。';
@@ -110,7 +110,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     values.stream = $('playMode').value === 'live';
     values.autoplay = $('playMode').value !== 'off';
     values.batchListen = $('batchListen').checked;
-    values.resident = $('idleLabel').hidden ? preferences.resident : $('residency').value === 'resident';
+    values.resident = $('residency').disabled ? preferences.resident : $('residency').value === 'resident';
     const invalid = keys.find(k => !$(k).validity.valid);
     if (invalid) {
       page('general');
@@ -153,6 +153,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   };
   $('engineSettings').onclick = () => {
     const ticket = ++opening;
+    configured = false;
+    policyReady = false;
     $('gpuLabel').hidden = $('gpuHelp').hidden = true;
     gpuSetting().then(enabled => {
       if (ticket !== opening) return;
@@ -174,11 +176,40 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('prefStatus').textContent = '';
     $('residency').value = state()?.residency?.idle_s == null ? 'resident' : 'idle';
     page('general');
-    const w = state()?.workspace;
-    $('engineForm').hidden = !w;
-
     $('settings').showModal();
-    if (!w) return;
+    syncEngine();
+  };
+  let configured = false, policyReady = false;
+  function syncEngine() {
+    if (!$('settings').open) return;
+    const s = state(), w = s?.workspace;
+    const ready = !!s?.ready;
+    const policy = $('residency');
+    policy.disabled = !ready || !s.idle_control;
+    if (!policyReady && !policy.disabled) {
+      policy.value = s.residency?.idle_s == null ? 'resident' : 'idle';
+      policyReady = true;
+    }
+    $('engineControls').disabled = !ready || !w;
+    const hint = $('engineState');
+    hint.textContent = !s ? '正在连接本地引擎，连接后可更改配置。'
+      : !ready ? '引擎正在准备，完成后可更改配置。'
+      : !w ? '当前服务由命令行管理。用工作台启动器打开可更改引擎配置。'
+      : !s.idle_control ? '当前服务的显存策略由启动参数管理。' : '';
+    hint.hidden = !hint.textContent;
+    if (configured) return;
+    if (!w) {
+      const p = s?.placement;
+      models([s?.model || '等待连接'], s?.model);
+      $('modelHint').textContent = '';
+      device.value = p?.device || '';
+      budget.value = p?.requested_vram_mib ?? '';
+      lanes.value = p?.sessions ?? '';
+      $('positions').value = p?.positions ?? '';
+      $('engineNote').textContent = '';
+      return;
+    }
+    configured = ready;
     models(w.models, w.model);
     device.value = w.device;
     budget.value = [0, 4096, 6144].includes(w.vram) ? w.vram : -1;
@@ -188,7 +219,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     refHint();
     $('engineNote').textContent = '应用后将重新加载本地引擎';
     explain();
-  };
+  }
   $('engineForm').onsubmit = async (e) => {
     e.preventDefault();
     const note = $('engineNote');
@@ -240,6 +271,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   }
   editor.addEventListener('input', recognize);
   editor.addEventListener('draft-change', recognize);
+  return syncEngine;
 }
 
 export function voicePicker({ bank, refDB, draft, edit, clipLabel, choose, request, notify, edited, button }) {

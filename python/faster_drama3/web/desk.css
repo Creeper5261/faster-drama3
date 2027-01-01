@@ -896,6 +896,9 @@ textarea::placeholder {
   cursor: pointer;
 }
 .wave svg {display:block;width:100%;height:100%;stroke:var(--wave);pointer-events:none}
+.wave.growing {cursor:default}
+.wave.growing:not([hidden]) ~ .status {flex:none}
+.wave.growing + .duration {font-variant-numeric:tabular-nums}
 .wave path:last-child {stroke:var(--accent);clip-path:inset(0 100% 0 0)}
 .duration {
   white-space: nowrap;
@@ -1771,7 +1774,9 @@ a:hover,
 #settings { width: min(560px, 94vw); }
 #settings section { overflow:auto; padding:2px 6px 2px 2px; min-height:0; }
 #settings[open] { grid-template-rows:auto auto minmax(0,1fr) auto; }
-#settings #engineForm { gap:9px }
+#engineControls {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:9px;margin:0;padding:0;border:0}
+#engineState {color:var(--accent)}
+#settings #compute {align-content:start;grid-auto-rows:max-content}
 #settings #compute { gap:10px }
 #settings #compute select, #settings #compute input[type=number] { padding:5px }
 #settings #compute .row { flex-wrap:wrap }

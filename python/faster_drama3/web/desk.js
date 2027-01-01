@@ -7,7 +7,7 @@ import { recordings, clipLabel, folderName } from './recordings.js';
 import { applyCue, cueEdit, directionEdit, cueEditor, library as referenceAPI } from './studio.js';
 import { save, pcmLayout, wavHeader } from './wav.js';
 import { Player } from './player.js';
-import { SpeechEngine, waveform } from './speech-engine.js';
+import { SpeechEngine, waveform, LivePeaks } from './speech-engine.js';
 import { SmartWarmup } from './voice-warmup.js';
 import { logger } from './timing.js';
 const logPerf = logger(notify);
@@ -472,7 +472,9 @@ async function play(t, ratio, automatic = false) {
     halt();
     return;
   }
+  const stopOnly = live === t && stream.playing && ratio == null;
   stopLive();
+  if (stopOnly) return;
   $('quick-play').pause();
   halt();
   playing = t;
@@ -877,8 +879,53 @@ $('inspect').onclose = () => {
   $('quick-play').pause();
   $('clip-status').textContent = '';
 };
+let livePeaks, liveTick;
+function paintLive() {
+  clearTimeout(liveTick);
+  if (!live || !livePeaks?.count) return;
+  const row = results.get(live);
+  if (!document.hidden && row?.isConnected) {
+    if (live.job && row.track) {
+      const track = row.track;
+      if (row.samples !== livePeaks.count) {
+        row.samples = livePeaks.count;
+        track.hidden = false;
+        const svg = waveform(livePeaks.peaks, track.firstChild);
+        if (!track.firstChild) track.append(svg);
+        svg.style.width = Math.min(100, stream.duration / 6 * 100) + '%';
+        row.elapsed.textContent = stream.duration.toFixed(stream.duration < 0.1 ? 2 : 1) + ' s';
+      }
+      track.firstChild.lastChild.style.clipPath = 'inset(0 ' +
+        (100 - 100 * stream.position / stream.duration) + '% 0 0)';
+    } else if (!live.job && row.wave && stream.playing && !row.wave.anim) {
+      const toggle = row.querySelector('.play');
+      toggle.innerHTML = icon('pause');
+      toggle.title = toggle.ariaLabel = '停止播放 ' + stamp(live);
+      row.wave.anim = row.wave.firstChild.lastChild.animate(
+        [{clipPath:'inset(0 '+(100 - 100 * stream.position / stream.duration)+'% 0 0)'},
+         {clipPath:'inset(0 0% 0 0)'}],
+        {duration:Math.max(0,(stream.duration-stream.position)*1000),fill:'forwards'});
+    }
+  }
+  if (live.job || stream.playing) liveTick = setTimeout(paintLive, live.job ? 80 : 250);
+  else stopLive();
+}
 function stopLive() {
   if (live) {
+    const row = results.get(live);
+    row?.wave?.anim?.cancel();
+    if (row?.wave) {
+      row.wave.anim = null;
+      const toggle = row.querySelector('.play');
+      toggle.innerHTML = icon('play');
+      toggle.title = toggle.ariaLabel = '播放 ' + stamp(live);
+    }
+    if (row?.track) {
+      row.track.hidden = true;
+      row.elapsed.textContent = '';
+    }
+    clearTimeout(liveTick);
+    livePeaks = null;
     live = null;
     stream.pause();
   }
@@ -930,8 +977,7 @@ function paintService() {
   $('warmup').textContent = voiceWarming ? '预热中' : autoVoice.current ? '自动预热'
     : autoVoice.running ? '后台预热其他参考' : auto ? '自动预热' : '预热';
   const policy = $('residency');
-  policy.hidden = starting || !s?.idle_control;
-  $('idleLabel').hidden = policy.hidden;
+  syncEngine();
   if (!$('settings').open) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
   const mode = $('mode');
   const phase = s?.residency?.phase;
@@ -1426,6 +1472,7 @@ function complete(t, state) {
     paintGroupStar(t.line);
   }
   refreshTask(t);
+  if (live === t) paintLive();
   if (previewAfter === t) {
     previewAfter = null;
     if (!state && preferences.autoplay && !playing && !stream.playing && $('quick-play').paused)
@@ -1467,7 +1514,12 @@ function pump() {
   if (pendingStream || resizing) return;
   if (!active.size) {
     if (!pending.size && batchLanes) return resize(1);
-    if (pending.size > 1 && !batchLanes && serviceState?.workspace?.elastic)
+    const first = pending.values().next().value;
+    // On a partially resident model, two decoders compete for host bandwidth.
+    // Give the audible take the whole lane, then fork once for the rest.
+    const priority = first && (first === live || first === previewAfter) &&
+      serviceState?.placement?.slots < 256;
+    if (pending.size > 1 && !priority && !batchLanes && serviceState?.workspace?.elastic)
       return resize(Math.min(8, pending.size));
   }
   const limit = batchLanes || (serviceState?.workspace?.elastic ? 1 : (serviceState?.lanes ?? 1));
@@ -1491,7 +1543,11 @@ function pump() {
           awaitingAudio.delete(t);
           markEncoding(t, false);
         }
-        if (live === t) stream.push(chunk);
+        if (live === t) {
+          stream.push(chunk);
+          livePeaks.push(chunk);
+          if (livePeaks.count === chunk.length) paintLive();
+        }
       })
       .finally(() => clearTimeout(probe))
       .then((result) => {
@@ -1526,6 +1582,12 @@ function jobRow(t, info) {
     }
   });
   row.append(info);
+  if (live === t && t.job === 'running') {
+    row.track = el('div', 'wave growing');
+    row.track.hidden = true;
+    row.elapsed = el('small', 'duration');
+    info.lastChild.append(row.track, row.elapsed);
+  }
   info.lastChild.append(el('small', 'status ' + t.job, msg[t.job]), act);
   if (t.error && !busy) row.title = t.error;
   if (!busy) info.lastChild.append(ib('more', '更多操作', (e) => more(t, e.currentTarget)));
@@ -1670,6 +1732,7 @@ function submit(items, copies, source = null) {
   }
   showBook();
   persist(batch);
+  if (live && !live.job && preferences.stream) stopLive();
   previewAfter = preferences.autoplay && !preferences.stream ? batch[0] : null;
   if (
     !pendingStream &&
@@ -1681,11 +1744,13 @@ function submit(items, copies, source = null) {
     $('quick-play').paused
   ) {
     pendingStream = true;
+    stopLive();
     live = batch[0];
+    livePeaks = new LivePeaks();
     stream
       .begin(44100)
       .catch(() => {
-        live = null;
+        stopLive();
         notify('播放不可用，生成完成后可试听');
       })
       .finally(() => {
@@ -1706,7 +1771,7 @@ $('generate').onclick = () => {
   }
 };
 
-production({
+const syncEngine = production({
   importDialogue(text) {
     if ($('booksTab').disabled) return notify('正在加载批量配音');
     $('booksTab').click();
