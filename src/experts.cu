@@ -178,7 +178,8 @@ constexpr size_t max_pairs=Experts::max_prompt_pairs;
 constexpr size_t prompt_rows=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
 constexpr size_t packed_words=sizeof(Activation)/sizeof(float);
 static_assert(sizeof(Activation)%sizeof(float)==0);
-constexpr size_t prompt_work=prompt_rows+3*max_pairs*packed_words;
+// Resident prompts also store one slot and one probability per rank.
+constexpr size_t prompt_work=prompt_rows+max_pairs*(3*packed_words+2);
 constexpr size_t workspace=2048+512*8+2048*8+24*packed_words;
 } // namespace
 
@@ -636,6 +637,14 @@ void Experts::capture_group(ResidentBank bank,const int* table,int count,const f
         project(bank.q8,bank.data,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);
     }
     fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual);
+}
+
+void Experts::resident_prompt(int layer,int count,const float* logits,const float* input,
+                              float* residual,cudaStream_t stream) {
+    static_assert(prompt_work>=max_pairs*(4+512+2048+3*packed_words));
+    auto& h=*impl_;
+    capture_group({h.cache->get(),h.q8},h.routes.get()+layer*256,count,logits,input,
+                  residual,h.work.get(),stream,false,nullptr);
 }
 
 void Experts::capture_resident(int layer,const float* logits,const float* input,

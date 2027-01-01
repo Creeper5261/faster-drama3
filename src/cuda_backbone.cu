@@ -631,6 +631,28 @@ struct CudaBackbone::Impl {
         bank->layers[i].forward(history[i].state,io.stream,io.mapped+tile.index,buffer.get()+tile.index,
                                 scratch.get(),cap,tile.rows);
     }
+    // Only the expert projections are independent across prompt rows. Keep
+    // each tile's causal GDN/KV updates on the original dense stream.
+    void resident_tiles(int first,int second) try {
+        for (int i=0;i<40;++i) {
+            if (!position) clear_history(i);
+            for (int slot=0;slot<(second ? 2 : 1);++slot) {
+                int count=slot ? second : first;
+                auto* d=buffer.get()+slot;
+                bank->layers[i].forward(history[i].state,io.stream,i ? d : io.mapped+slot,
+                                        d,scratch.get(),cap,count,nullptr,true);
+                experts.resident_prompt(i,count,d->logits,d->input,d->residual,io.stream);
+            }
+        }
+        for (int slot=0;slot<(second ? 2 : 1);++slot)
+            check(cudaMemcpyAsync(io.host[slot].residual,buffer.get()[slot].residual,
+                                  (slot ? second : first)*width*sizeof(float),
+                                  cudaMemcpyDeviceToHost,io.stream));
+        check(cudaStreamSynchronize(io.stream));
+    } catch (...) {
+        cudaStreamSynchronize(io.stream);
+        throw;
+    }
     // For paired prompt tiles the first submission starts the pipeline.
     // All later dense work is queued by its predecessor on the same stream.
     void layer(int i,int count=1,bool use_hot=false,int slot=-1,int other_rows=0) try {
@@ -842,11 +864,9 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         use_hot=value && value[0]=='1' && !value[1];
     }
 #endif
-    // The envelope keeps its original tile boundaries. Only move the
-    // expert dot products when the entire frozen model is resident.
-    bool resident_envelope=!use_hot;
-    for (int i=0;resident_envelope && i<40;++i)
-        resident_envelope=b.experts.resident(i);
+    // Calibration and traced runs still need per-row host routing data.
+    bool resident=true;
+    for (int i=0;resident && i<40;++i) resident=b.experts.resident(i);
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
         if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");
@@ -868,8 +888,9 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         };
         fill(0,0,first);
         if (second) fill(1,first,second);
-        for (int i=0;i<40;++i) {
-            b.layer(i,first,use_hot || resident_envelope,0,second);
+        if (resident && !b.trace) b.resident_tiles(first,second);
+        else for (int i=0;i<40;++i) {
+            b.layer(i,first,use_hot || resident,0,second);
             if (second) b.layer(i,second,use_hot,1,first);
         }
         for (int k=0;k<n;++k) {

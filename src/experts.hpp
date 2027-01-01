@@ -65,6 +65,8 @@ public:
                               float* workspace, CUstream_st*, bool paired, unsigned* stats);
     void capture_resident(int layer, const float* logits, const float* input,
                           float* residual, float* destination, CUstream_st*);
+    void resident_prompt(int layer, int count, const float* logits, const float* input,
+                         float* residual, CUstream_st*);
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
     void report(std::ostream&) const;
