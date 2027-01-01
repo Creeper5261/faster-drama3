@@ -1,6 +1,7 @@
 """Local speech service. Run python -m faster_drama3.server --help."""
 
 import argparse
+from contextlib import contextmanager, ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
@@ -15,7 +16,7 @@ from time import monotonic, sleep
 from urllib.parse import unquote
 from uuid import uuid4
 
-from . import Finish
+from . import Error, Finish
 from ._audio import Audio, CodecUnavailable, EmptyAudio
 from ._protocol import (MAX_BODY, MODEL, Problem, deadlines, decode_wav, legacy_speech,
                         parse_json, registration, speech, voice_name)
@@ -47,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         # Do not log voice IDs, arbitrary URLs, or request bodies.
-        if self.command == "GET" and self.path == "/health" and code == 200:
+        if self.command == "GET" and self.path == "/health" and (code == 200 or self.server.warming):
             return
         self.log_message("%s %s", self.command, code)
 
@@ -75,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
         # Once audio starts, a missing chunk terminator signals truncation.
         if not self.started:
             self.connection.settimeout(self.timeout)
-            headers = {"Retry-After": "1"} if code == "busy" else {}
+            headers = {"Retry-After": "1"} if code in ("busy", "warming_up") else {}
             if self.legacy:
                 return self._json(status, {"error": message}, **headers)
             kind = "invalid_request_error" if status < 500 else "server_error"
@@ -260,25 +261,28 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if self.path == "/health":
-            state = pool.state()
-            state["idle_control"] = self.server.idle_control
+            warmup = self.server.warmup
+            state = pool.state() if pool is not None else {}
+            state["idle_control"] = self.server.idle_control and pool is not None
             if self.server.transcriber is not None:
                 state["asr"] = dict(loaded=getattr(self.server.transcriber, "recognizer", True) is not None,
                                     busy=self.server.asr_lock.locked())
-            ready = not state["closed"] and state["retired"] < pool.capacity
+            state["warmup"] = warmup
+            ready = (pool is not None and warmup["phase"] != "warming" and not state["closed"]
+                     and state["retired"] < pool.capacity)
             with self.server.stats_lock:
                 state["disconnects"] = self.server.disconnects
             state.update(service="faster-drama3", api_version=1, model=MODEL, ready=ready,
                          instance_id=self.server.instance_id, queue_wait_ms=self.server.queue_wait_ms,
                          max_queue_wait_ms=self.server.max_queue_wait_ms)
-            return self._json(200 if ready else 503, state)
+            return self._json(200 if ready else 503, state, **({} if ready else {"Retry-After": "1"}))
         if self.path == "/v1/models":
             model = dict(id=MODEL, object="model", owned_by="faster-drama3", created=0)
             return self._json(200, {"object": "list", "data": [model]})
         if self.path == "/v1/audio/models":
             return self._json(200, {"models": [dict(id=MODEL, name=MODEL)]})
         if self.path == _VOICES:
-            names = ["default", *pool.voices()]
+            names = ["default"] if pool is None else ["default", *pool.voices()]
             headers = {"X-FD3-ASR": "SenseVoiceSmall"} if self.server.transcriber is not None else {}
             return self._json(200, {"voices": [dict(id=v, name=v) for v in names]}, **headers)
         raise Problem("Unexpected path", status=404, code="not_found")
@@ -295,6 +299,9 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Local clients only", status=403, code="forbidden")
         if self.command == "GET":
             return self._get()
+        if self.server.warming and (self.path in ("/v1/audio/speech", _RESIDENCY)
+                                    or self.path.startswith(_VOICES + "/")):
+            raise Problem("The engine is warming up", status=503, code="warming_up")
         if self.command == "POST" and self.path == "/v1/audio/speech":
             return self._speak()
         if self.command == "POST" and self.path == _TRANSCRIBE:
@@ -313,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             # Route/origin checks can reject before the body arrives. On
             # Windows closing with unread data can reset the reply. After
             # replying, allow one bounded read of an in-flight small body.
-            if exc.status in (403, 404) and self.command != "GET":
+            if (exc.status in (403, 404) or exc.code == "warming_up") and self.command != "GET":
                 length = self.headers.get("Content-Length", "")
                 if re.fullmatch(r"[0-9]{1,5}", length) and 0 < int(length) <= 65536:
                     self.connection.settimeout(0.1)
@@ -381,18 +388,20 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000,
-                 transcriber=None, idle_control=False):
+                 transcriber=None, idle_control=False, startup_slots=None):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
         self.max_queue_wait_ms = _int("max_queue_wait_ms", max_queue_wait_ms, 0, 60000)
         self.queue_wait_ms = min(queue_wait_ms, max_queue_wait_ms)
         # listen() runs inside the base constructor. A backlog smaller than
         # a burst of admitted clients can add a full TCP retry before accept().
-        capacity = pool.capacity + pool.state()["max_queue"] + 4
+        capacity = (pool.capacity + pool.state()["max_queue"] if pool is not None else startup_slots) + 4
         self.request_queue_size = max(self.request_queue_size, min(capacity, socket.SOMAXCONN))
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
         self.pool = pool
+        self.warmup = (dict(phase="warming", mode="calibration") if startup_slots is not None
+                       else dict(phase="skipped", mode="off"))
         self.idle_control = idle_control
         self.transcriber = transcriber
         self.asr_lock = Lock()
@@ -400,6 +409,10 @@ class Server(ThreadingHTTPServer):
         self.stats_lock = Lock()
         self.disconnects = 0
         self._slots = BoundedSemaphore(capacity)
+
+    @property
+    def warming(self):
+        return self.warmup["phase"] == "warming"
 
     def watch_stdin(self, fd):
         """An owning process can close its private input pipe to request shutdown."""
@@ -445,6 +458,11 @@ def _parser():
     parser.add_argument("-m", "--model", required=True)
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--icl-warmup", choices=("auto", "prefix", "off"), default="auto",
+                        help="Prepare the shared reference prefix at startup. Auto also touches "
+                             "mapped Q4_K weights on hosts with enough free memory")
+    # Only the bundled launcher opts in to a pre-ready stdout event.
+    parser.add_argument("--preview-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--asr", nargs="?", const="", metavar="DIR",
                         help="Enable CPU transcription in the preview. Load SenseVoiceSmall on first "
                              "transcription, downloading it if needed unless DIR is supplied")
@@ -502,9 +520,87 @@ def _open_pool(args):
     return cuda_pool(**args)
 
 
+def _prefault_room():
+    # A calibrated Q4_K process reaches ~22 GiB after touching the routed
+    # experts. Include the native 2 GiB reserve and never start a page
+    # walk with less than 6 GiB free, even on an already warm process.
+    from ._host import memory, rss
+    total, available = memory()
+    current = rss()
+    if not total or not available or not current:
+        return False
+    if sys.platform.startswith("linux"):
+        # Host MemAvailable can exceed a container's entire allowance.
+        from pathlib import Path
+        for name in ("memory.max", "memory/memory.limit_in_bytes"):
+            try:
+                limit = Path("/sys/fs/cgroup", name).read_text().strip()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            if limit != "max" and (not limit.isdigit() or int(limit) < total * 2**20):
+                return False
+    return total >= 28672 and available >= max(6144, 24576 - current)
+
+
+def _warmup_mode(pool, mode, preload, idle_s, cache_mib):
+    # The LRU reserves the incoming voice before restoring its instruction.
+    # A voice needs at least as much space as the ~66 MiB instruction.
+    if (mode == "off" or idle_s == 0 or pool.placement.device != "cuda"
+            or (cache_mib is not None and cache_mib < 2 * 66)):
+        return "off"
+    plan = pool.placement
+    if (mode == "auto" and not preload and plan.expert_format == "Q4_K" and plan.slots < 256
+            and not os.environ.get("FD3_SSD_DIR") and os.getenv("FD3_SSD_MAPPED", "0") == "0"
+            and _prefault_room()):
+        return "prefault"
+    return "prefix"
+
+
+def _prepare_icl(pool, mode):
+    # All forks share this checkpoint. Reserve only one idle lane, once,
+    # after calibration and any pressure-driven replan have succeeded.
+    with pool.reserve() as lane:
+        if not hasattr(lane._lib, "fd3_warmup_icl"):
+            return "off"
+        if mode == "prefault":
+            try:
+                lane.warmup_icl(prefault=True)
+                return "prefault"
+            except Error as exc:
+                if not lane.reusable:
+                    raise
+                print(f"ICL prefault unavailable ({exc}). Trying prefix only.", file=sys.stderr, flush=True)
+        try:
+            lane.warmup_icl()
+            return "prefix"
+        except Error as exc:
+            if not lane.reusable:
+                raise
+            print(f"Skipping optional ICL warmup ({exc}).", file=sys.stderr, flush=True)
+            return "off"
+
+
+@contextmanager
+def _listening(server):
+    # Keep the model on its initializing thread. The HTTP thread exposes
+    # the page and health while the first real speech request is gated.
+    listener = Thread(target=server.serve_forever, name="fd3-http")
+    listener.start()
+    try:
+        yield listener
+    finally:
+        server.shutdown()
+        listener.join()
+
+
 def _run(args):
     _validate_runtime(args)
     port = args.pop("port")
+    icl = args.pop("icl_warmup", "auto")
+    early = args.pop("preview_startup", False)
+    preload, idle_s, cache_mib = args["preload"], args.get("idle_s"), args.get("cache_mib")
     burst = _int("--burst-after-ms", args.pop("burst_after_ms", 0), 0, 60000)
     if burst:
         if args["device"] != "cuda" or args["sessions"] < 2:
@@ -530,28 +626,54 @@ def _run(args):
         from ._asr import Transcriber
         transcriber = Transcriber(asr)
     print("Preparing the model and sessions...", file=sys.stderr, flush=True)
-    with _open_pool(args) as pool:
-        # The service can wait indefinitely for its first request. Treat
-        # calibration as the first completed use in release-after-use mode.
-        if release_warmup:
-            pool.suspend()
+    # The portable launcher can open the editor during calibration. Keep
+    # the ordinary stdout handshake and voice registration contract intact.
+    early = early and not voices and args["device"] == "cuda"
+    slots = args["sessions"] + args["max_queue"]
+    with ExitStack() as stack:
+        pool = None if early else stack.enter_context(_open_pool(args))
         if voices:
             print("Encoding registered voices...", file=sys.stderr, flush=True)
             pool.load_voices(voices)
-        # A successful TCP connection must not sit in the backlog while
-        # the potentially lengthy reference encoding pass is in progress.
         with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
-                    transcriber=transcriber, idle_control=idle_control) as server:
+                    transcriber=transcriber, idle_control=idle_control, startup_slots=slots) as server:
+            port = server.server_port
             if owner is not None:
                 server.watch_stdin(owner)
-            print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)
-            print(f"Preview: http://127.0.0.1:{server.server_port}/", file=sys.stderr, flush=True)
-            server.serve_forever()
+            with _listening(server) as listener:
+                if early:
+                    print(json.dumps(dict(port=port, ready=False, warmup=server.warmup)), flush=True)
+                    pool = stack.enter_context(_open_pool(args))
+                    server.pool = pool
+                if release_warmup:
+                    pool.suspend()
+                if not listener.is_alive():
+                    return
+                mode = _warmup_mode(pool, icl, preload, idle_s, cache_mib)
+                if mode != "off":
+                    print("Warming up voice references...", file=sys.stderr, flush=True)
+                    server.warmup = dict(phase="warming", mode=mode)
+                    began = monotonic()
+                    mode = _prepare_icl(pool, mode)
+                    elapsed = round((monotonic() - began) * 1000, 1)
+                else:
+                    elapsed = 0
+                server.warmup = dict(phase="ready" if mode != "off" else "skipped", mode=mode,
+                                     elapsed_ms=elapsed)
+                if listener.is_alive():
+                    print(json.dumps(dict(port=port, ready=True, warmup=server.warmup, **pool.state())), flush=True)
+                    print(f"Preview: http://127.0.0.1:{port}/", file=sys.stderr, flush=True)
+                while listener.is_alive():
+                    listener.join(0.5)
 
 
 def main():
     parser = _parser()
     args = vars(parser.parse_args())
+    if args["device"] == "cuda":
+        # Set before loading the native library, including on Windows.
+        # Stream through idle lane memory without reserving a resident encoder.
+        os.environ.setdefault("FD3_CUDA_REFERENCE", "stream")
     try:
         _run(args)
     except KeyboardInterrupt:
