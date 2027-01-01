@@ -55,6 +55,7 @@ function validate(groups, ref) {
 
 function el(tag, cls = '', text = '') {
   const node = document.createElement(tag);
+  if (tag === 'dialog') node.setAttribute('closedby', 'any');
   node.className = cls;
   node.textContent = text;
   return node;

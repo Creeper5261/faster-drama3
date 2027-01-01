@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 from http_service import BASE, Engine, request, serving
 import workspace_books
+import workspace_tags
 import workspace_production
 
 def check_theme(port, folder, backend):
@@ -78,7 +79,7 @@ def check_mode(port):
 
 
 if __name__ == "__main__":
-    for suite in (workspace_books, workspace_production):
+    for suite in (workspace_tags, workspace_books, workspace_production):
         with TemporaryDirectory() as folder, serving(Engine(), preview_library=folder) as backend:
             with subprocess.Popen(
                 ["node", "preview.mjs"], cwd=Path(__file__).resolve().parents[1] / "webui",

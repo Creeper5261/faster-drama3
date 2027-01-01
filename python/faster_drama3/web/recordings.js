@@ -254,7 +254,7 @@ export function recordings($, t, hooks) {
     play.type = star.type = 'button';
     play.className = 'clip-play';
     play.title = [opt.dataset.name, title, words, opt.dataset.note].filter(Boolean).join('\n');
-    play.setAttribute('aria-pressed', String(active === opt));
+    play.setAttribute('aria-pressed', String(playing === opt));
     const pending = opt.dataset.failed
       ? t('Click to retry', '未识别，点击重试')
       : t('Click to prioritize', '点击优先转写');
@@ -275,7 +275,7 @@ export function recordings($, t, hooks) {
         use.title = '使用 ' + opt.dataset.name;
         label.textContent = [opt.dataset.filename || opt.dataset.name.split('/').pop(), opt.dataset.tags, !words && pending].filter(Boolean).join(' · ');
         use.append(...play.childNodes);
-        use.onclick = () => entry.opt.dataset.transcript ? hooks.use(entry.opt) : listen(entry.opt);
+        use.onclick = () => entry.opt.dataset.transcript ? hooks.use(entry.opt) : listen(entry.opt, true);
         play.ariaLabel = '试听并编辑 ' + opt.dataset.name;
         const edit = document.createElement('button');
         edit.className = 'clip-edit';
@@ -295,12 +295,13 @@ export function recordings($, t, hooks) {
     const {label,words} = info(opt), data = opt.dataset;
     const pending = data.failed ? '未识别，点击重试' : '后台转写中';
     play.title = [data.name,label,data.filename,data.note].filter(Boolean).join('\n');
-    play.ariaLabel = '试听并编辑 '+label;
-    play.setAttribute('aria-pressed',String(active === opt));
+    play.ariaLabel = '试听 '+label;
+    play.setAttribute('aria-pressed',String(playing === opt));
     use.firstChild.textContent = label;
     use.lastChild.textContent = [data.filename || data.name.split('/').pop(),data.tags,!words && pending].filter(Boolean).join(' · ');
     paintStar(star,opt);
     hooks.sync(entry);
+    paintPlayback(entry);
     return entry;
   }
   function draw() {
@@ -336,7 +337,31 @@ export function recordings($, t, hooks) {
   function schedule() {
     if (!frame) frame = requestAnimationFrame(draw);
   }
-  const nativeList = hooks.db && list.mountRows?.(space, {info, listen, favorite, hooks});
+  // Only animate the mounted playing row. Rebind from the media clock after scrolling.
+  let playing = null, preview = null;
+  function paintPlayback(row) {
+    const current = preview && row.opt === preview && !player.ended && player.src;
+    row.classList.toggle('auditioning', !!current && !!playing);
+    if (current && Number.isFinite(player.duration) && player.duration > 0) {
+      row.style.setProperty('--clip-duration', Math.max(0, player.duration - player.currentTime) + 's');
+      row.style.setProperty('--clip-start', String(player.currentTime / player.duration));
+      row.classList.add('audition-progress');
+    } else row.classList.remove('audition-progress');
+  }
+  function playback() {
+    playing = !player.paused && !player.ended ? preview : null;
+    nativeList?.playing(playing);
+    for (const row of space.querySelectorAll('.clip-row')) {
+      if (!nativeList) row.firstChild.setAttribute('aria-pressed', String(row.opt === playing));
+      if (row.opt === preview || row.classList.contains('audition-progress')) paintPlayback(row);
+    }
+  }
+  const nativeList = hooks.db && list.mountRows?.(space, {info, listen, favorite, hooks: {
+    ...hooks, sync(row) { hooks.sync(row); paintPlayback(row); }
+  }});
+  if (hooks.db) {
+    for (const event of ['playing','pause','ended','emptied','seeked']) player.addEventListener(event, playback);
+  }
   if (!nativeList) {
     list.addEventListener('scroll', schedule, { passive: true });
     new ResizeObserver(() => {
@@ -416,7 +441,7 @@ export function recordings($, t, hooks) {
       : all.length
         ? t('No matches', '未找到录音')
         : t('Import a folder to listen.', '上传后点击 ▶ 试听，点击名称选用。');
-    if (nativeList) return nativeList.update(visible, active);
+    if (nativeList) return nativeList.update(visible, playing);
     space.style.height = visible.length * height + 'px';
     if (!hooks.db) space.replaceChildren();
     start = -1;
@@ -439,9 +464,10 @@ export function recordings($, t, hooks) {
     filter();
   };
   function reset() {
-    active = null;
+    active = preview = null;
     pending?.abort();
     audition(player, null);
+    if (hooks.db) playback();
     if (panel.close) panel.close();
     else panel.hidden = true;
     message.textContent = '';
@@ -464,12 +490,15 @@ export function recordings($, t, hooks) {
   }
   if (role) role.onchange = mood.oninput = update;
   async function listen(opt, editing = false) {
+    const inline = hooks.db && !editing;
+    if (inline && preview === opt && player.src) {
+      if (!player.paused) return player.pause();
+      hooks.listening?.(opt.value.slice(1));
+      return player.play().catch(() => {});
+    }
     reset();
     active = opt;
     hooks.listening?.(opt.value.slice(1));
-    if (nativeList) nativeList.playing(opt);
-    else for (const entry of space.children)
-      entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
     tags.value = opt.dataset.tags;
     hooks.inspect?.();
     note.value = opt.dataset.note;
@@ -506,6 +535,12 @@ export function recordings($, t, hooks) {
       update();
       $('clip-name').textContent = clipLabel(opt.dataset);
       $('clip-name').title = opt.dataset.name;
+      if (inline) {
+        preview = opt;
+        audition(player, audio);
+        await player.play().catch(() => {});
+        return;
+      }
       if (panel.showModal) {
         panel.append(message);
         panel.showModal();

@@ -1281,6 +1281,23 @@ a:hover,
   padding: 0 6px;
   gap: 6px;
 }
+.clip-row.audition-progress {
+  isolation: isolate;
+}
+.clip-row.audition-progress::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: rgb(42 139 255 / 20%);
+  transform-origin: left;
+  transform: scaleX(var(--clip-start));
+}
+.clip-row.auditioning::before { animation: clip-fill var(--clip-duration) linear forwards }
+@keyframes clip-fill {
+  to { transform: scaleX(1) }
+}
 .clip-row:hover {
   background: var(--hover);
 }
@@ -1652,6 +1669,12 @@ a:hover,
   border: 6px solid transparent;
   border-left: 9px solid currentColor;
   border-right: 0;
+}
+.clip-play[aria-pressed='true']::before {
+  width: 4px;
+  height: 12px;
+  border: 0;
+  border-inline: 3px solid currentColor;
 }
 .clip-play:hover,
 .clip-play[aria-pressed='true'],

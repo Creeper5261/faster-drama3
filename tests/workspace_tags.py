@@ -21,7 +21,7 @@ def exercise(port):
     out = io.BytesIO()
     with wave.open(out, "wb") as wav:
         wav.setparams((1, 2, 44100, 0, "NONE", ""))
-        wav.writeframes(PCM)
+        wav.writeframes(PCM * 40)
     for k in range(2):
         call(action="save", name=f"test{k}", transcript="你好", audio=base64.b64encode(out.getvalue()).decode())
 
@@ -55,6 +55,11 @@ def exercise(port):
         for section, tag in [("管理参考标签", "干声"), ("管理表达标签", "刚睡醒")]:
             page.get_by_role("button", name=section).click()
             click(manager, "＋ 新建分组")
+            expect(form).to_have_count(1)
+            page.mouse.click(2, 2)
+            expect(form).to_have_count(0)
+            expect(manager).to_have_count(1)
+            click(manager, "＋ 新建分组")
             form.locator("input").fill("场景")
             for dark in (True, False):
                 page.evaluate("v => document.body.classList.toggle('dark', v)", dark)
@@ -64,7 +69,31 @@ def exercise(port):
             add(tag)
             save()
 
-        page.locator(".clip-play").first.click()
+        play = page.locator(".clip-play").first
+        play.click()
+        row = page.locator(".clip-row.auditioning")
+        expect(row).to_have_count(1)
+        expect(page.locator("#inspect")).not_to_be_visible()
+        page.locator("#quick-play").evaluate("a => { a.currentTime = 1 }")
+        page.wait_for_timeout(350)
+        scale = "r => new DOMMatrix(getComputedStyle(r, '::before').transform).a"
+        assert 0 < row.evaluate(scale) < 1
+        play.click()
+        expect(row).to_have_count(0)
+        paused = page.locator(".clip-row.audition-progress")
+        assert 0 < paused.evaluate(scale) < 1
+        play.click()
+        expect(row).to_have_count(1)
+        page.locator(".clip-play").nth(1).click()
+        expect(page.locator(".clip-play").nth(1)).to_have_attribute("aria-pressed", "true")
+        expect(paused).to_have_count(1)
+        page.locator("#quick-play").evaluate("a => { a.currentTime = a.duration }")
+        expect(paused).to_have_count(0)
+        page.locator(".clip-edit").first.click()
+        expect(page.locator("#inspect")).to_be_visible()
+        page.mouse.click(2, 2)
+        expect(page.locator("#inspect")).not_to_be_visible()
+        page.locator(".clip-edit").first.click()
         click(page.locator(".referencePicker"), "干声")
         page.locator("#update-clip").click()
         expect(page.locator("#clip-status")).to_have_text("已保存")

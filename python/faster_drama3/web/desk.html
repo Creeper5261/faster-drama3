@@ -59,7 +59,7 @@
         <button id="theme" aria-label="明暗切换"></button></div
     ></header>
     <input type="file" hidden id="bFile" accept=".txt,.md,.csv,.cvs,.tsv,.json,.jsonl,.srt,.vtt,.ass">
-    <dialog class="prefs" id="bImport">
+    <dialog closedby="any" class="prefs" id="bImport">
       <div class="head"><h2>导入台词</h2><button data-dismiss>取消</button></div>
       <div class="row"><input id="bName" placeholder="项目名称" class="grow" maxlength="150"><button id="bChoose">选择文件</button></div>
       <textarea id="bPaste" rows="4" placeholder="拖入文件，或粘贴台词&#10;小雨：今天去哪儿？&#10;林晓：[开心]去海边。"></textarea>
@@ -76,17 +76,17 @@
       <div id="bPreview"></div>
       <div class="row"><div class="grow"></div><button id="bCreate" class="primary" disabled>导入并分配声音</button></div>
     </dialog>
-    <dialog class="prefs" id="bPicker">
+    <dialog closedby="any" class="prefs" id="bPicker">
       <div class="head"><h2>选择声音</h2><button data-dismiss>关闭</button></div>
       <input id="bFind" type="search" placeholder="搜目录、原话或文件名">
       <div id="bOptions"></div>
     </dialog>
-    <dialog class="prefs" id="bAssign"><div class="head"><h2>分配声音</h2><button data-dismiss>关闭</button></div>
+    <dialog closedby="any" class="prefs" id="bAssign"><div class="head"><h2>分配声音</h2><button data-dismiss>关闭</button></div>
       <small>同名预设优先匹配。可在「配音」中上传参考或保存组合。</small>
       <div id="bCast"></div>
       <label class="castPolicy"><input type="checkbox" id="bOverwrite" title="勾选后将全稿按角色统一换声，取消勾选可保留手动设置的句子" checked> 覆盖逐句手动设置<span id="bOverrides"></span></label>
       <small id="bPolicy"></small><div class="row"><small id="bCastMsg" class="grow"></small><button class="primary" id="bSaveCast">保存分配</button></div></dialog>
-    <dialog class="prefs" id="bOutput"><div class="head"><h2>导出作品</h2><button data-dismiss>取消</button></div>
+    <dialog closedby="any" class="prefs" id="bOutput"><div class="head"><h2>导出作品</h2><button data-dismiss>取消</button></div>
       <div id="bRange"></div><label>句间停顿（毫秒）<input id="bGap" type="number" min="0" max="10000" value="300"></label>
       <label><input type="checkbox" id="bFolders">按角色分目录</label>
       <small>按原稿顺序打包已选单句、合并 WAV、对应 SRT 和原始时间信息。连续对话在本句版本中单独下载。</small>
@@ -224,7 +224,7 @@
       </section>
     </div>
     </main>
-    <dialog id="traceReport"
+    <dialog closedby="any" id="traceReport"
       ><h2>性能记录</h2><p id="traceStats"></p
       ><textarea id="rawTrace" hidden readonly></textarea
       ><div class="row wrapRow"
@@ -234,20 +234,20 @@
     ><div id="options" hidden role="menu" aria-label="更多操作"
       ><small id="which"></small><button role="menuitem" id="fill"></button
       ><button role="menuitem" id="again">沿用原参数再试</button><button role="menuitem" id="trash" class="danger"></button></div
-    ><dialog id="unstar"
+    ><dialog closedby="any" id="unstar"
       ><h2>取消整句收藏？</h2><p id="unstarText"></p
       ><form method="dialog" class="row"
         ><span class="grow"></span><button autofocus>返回</button
         ><button type="button" id="unstarAll" class="danger">取消全部收藏</button></form
       ></dialog
-    ><dialog id="confirmDelete"
+    ><dialog closedby="any" id="confirmDelete"
       ><h2 id="question"></h2><p id="details"></p
       ><div class="row"
         ><span class="grow"></span><button id="cancelDelete" autofocus>取消</button
         ><button id="commitDelete" class="danger">确认删除</button></div
       ></dialog
     >
-    <dialog class="prefs" id="settings">
+    <dialog closedby="any" class="prefs" id="settings">
       <div class="head"><h2>设置</h2><button data-dismiss>关闭</button></div>
       <nav id="prefTabs" class="row">
         <button data-page="general">生成与播放</button><button data-page="compute">推理引擎</button>
@@ -313,7 +313,7 @@
       </section>
       <div class="row"><small id="prefStatus" class="grow" role="status"></small><button id="savePrefs" class="primary">保存偏好</button></div>
     </dialog>
-    <dialog class="prefs" id="folderDialog">
+    <dialog closedby="any" class="prefs" id="folderDialog">
       <form id="aliasForm">
         <div class="head"><h2>目录备注</h2><button type="button" data-dismiss>关闭</button></div>
         <label>原目录<select id="aliasFolder"></select></label>
@@ -327,7 +327,7 @@
       <div class="row"><input id="voiceSearch" type="search" class="grow" aria-label="搜索预设" placeholder="搜索声音预设" autofocus /></div>
       <div id="voiceList"></div>
     </div>
-    <dialog class="prefs" id="nameDialog">
+    <dialog closedby="any" class="prefs" id="nameDialog">
       <form id="nameForm">
         <div class="head"><h2>保存声音预设</h2><button type="button" data-dismiss>关闭</button></div>
         <label>名称<input required maxlength="64" id="presetName" placeholder="例如：小雨 · 日常" /></label>
@@ -337,7 +337,7 @@
       </form>
     </dialog>
     <div id="toast" hidden></div>
-    <dialog id="inspect"
+    <dialog closedby="any" id="inspect"
       ><button id="deleteRef" class="danger">删除参考</button><button id="close-ref">关闭</button>
       <strong id="clip-name"></strong>
       <audio controls id="quick-play"></audio>
@@ -358,7 +358,7 @@
         <button type="button" id="append-clip" data-label="appendClip">追加参考</button>
 
       </div> </dialog
-    ><dialog id="upload">
+    ><dialog closedby="any" id="upload">
       <div class="head"><h2>上传参考音频</h2><button id="cancelUpload">关闭</button></div>
       <div id="trim" hidden
         ><canvas id="trim-graph" width="1200" height="90"></canvas>

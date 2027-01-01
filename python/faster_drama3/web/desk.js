@@ -643,7 +643,7 @@ $('fileBtn').onclick = () => $('files').click();
 let choosing = 0;
 async function use(opt) {
   const id = opt.value.slice(1), refs = selectedRefs();
-  if (!opt.dataset.transcript) return shelf.listen(opt);
+  if (!opt.dataset.transcript) return shelf.listen(opt, true);
   if (editingPreset || refs.length >= 2) return appendRefs([id]);
   const ticket = ++choosing;
   try {
