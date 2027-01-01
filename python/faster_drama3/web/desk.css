@@ -1291,23 +1291,23 @@ a:hover,
 .clip-row.chosen {
   box-shadow: inset 2px 0 var(--accent);
 }
-.clip-row.chosen .clip-play {
+.clip-row.chosen .clip-use {
   color: var(--accent);
 }
-.clip-play {
+.clip-use {
   display: block;
   text-align: left;
   flex: 1;
   min-width: 0;
   color: var(--ink);
 }
-.clip-play,
-.clip-play span {
+.clip-use,
+.clip-use span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.clip-play span {
+.clip-use span {
   display: block;
   font-size: 12px;
   color: var(--muted);
@@ -1683,4 +1683,123 @@ a:hover,
   #timeline > .head {
     height: auto;
   }
+}
+
+.clip-play {
+  width: 24px;
+  min-width: 24px;
+  color: var(--muted);
+}
+.clip-play::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border: 6px solid transparent;
+  border-left: 9px solid currentColor;
+  border-right: 0;
+}
+.clip-play:hover,
+.clip-play[aria-pressed='true'],
+#voiceChoice,
+#detectRoles {
+  color: var(--accent);
+}
+#voiceChoice {
+  max-width: min(30vw, 240px);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+#voiceMenu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  width: min(380px, calc(100vw - 16px));
+  padding: 10px 14px;
+  border-radius: 9px;
+  box-shadow: 0 5px 20px #0001;
+}
+#voiceSearch {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 7px 0;
+  border: none;
+}
+#voiceList {
+  overflow: auto;
+  max-height: min(245px, 60vh);
+  scrollbar-width: thin;
+  border-top: 1px solid var(--line);
+}
+#voiceList small {
+  display: block;
+  margin: 10px 0 4px;
+}
+#voiceList .row {
+  min-height: 32px;
+  gap: 6px;
+}
+#voiceList .row:hover {
+  background: var(--hover);
+}
+#voiceList .grow {
+  display: block;
+  text-align: left;
+}
+#voiceList .ghost {
+  width: 28px;
+  flex: none;
+}
+#nameForm label:has(#keepSampling) {
+  display: flex;
+  gap: 6px;
+}
+#keepSampling {
+  width: auto;
+}
+#detectRoles {
+  align-self: flex-start;
+  font-size: 13px;
+}
+#voiceWarning {
+  color: var(--accent);
+}
+#bulk {
+  flex-wrap: wrap;
+}
+@media (max-width: 700px) {
+  #editor .head {
+    flex-wrap: wrap;
+  }
+  #source {
+    min-width: 0;
+  }
+  #voiceChoice {
+    max-width: 26vw;
+  }
+  #editor > .row {
+    gap: 5px;
+  }
+}
+
+#source button.ghost {
+  display: inline-flex;
+  width: 24px;
+}
+#source button.keep.on {
+  color: var(--accent);
+}
+#source button.keep.on svg {
+  fill: currentColor;
+}
+#voiceList .keep.on {
+  color: var(--accent);
 }

@@ -9,7 +9,7 @@ from threading import Event, Thread
 from uuid import uuid4
 
 from ._audio import reference_samples
-from ._protocol import Problem, _text, decode_wav, registration
+from ._protocol import Problem, _text, decode_wav, registration, sampling_settings
 
 
 def _saved_reference(body):
@@ -93,6 +93,30 @@ def _palette(db, body):
     return {"version": version + 1, "updated": updated}
 
 
+def _presets(db, action, item):
+    db.execute("""CREATE TABLE IF NOT EXISTS voice_presets (
+        id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, refs TEXT NOT NULL, sampling TEXT)""")
+    if action == "presets":
+        return {"items": [dict(id=i, name=name, refs=json.loads(refs), sampling=json.loads(params))
+                          for i, name, refs, params in db.execute(
+                              "SELECT id,name,refs,sampling FROM voice_presets ORDER BY rowid DESC")]}
+    if action == "forget_preset":
+        db.execute("DELETE FROM voice_presets WHERE id=?", (item,))
+        return {"removed": True}
+    if action == "remove":
+        # Never silently use a partial voice after one of its recordings disappears.
+        db.execute("DELETE FROM voice_presets WHERE instr(refs, ?) > 0", (json.dumps(item),))
+        return
+    name, refs, sampling = item
+    for key in refs:
+        if not db.execute("SELECT 1 FROM recordings WHERE id=? AND transcript<>''", (key,)).fetchone():
+            raise Problem("Recording unavailable", status=404, code="reference_missing")
+    uid = uuid4().hex
+    db.execute("INSERT INTO voice_presets VALUES (?,?,?,?)",
+               (uid, name, json.dumps(refs), json.dumps(sampling)))
+    return dict(id=uid, name=name, refs=refs, sampling=sampling)
+
+
 def _query(db, action, item):
     db.execute("""CREATE TABLE IF NOT EXISTS recordings (
         id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, wav BLOB NOT NULL, transcript TEXT NOT NULL
@@ -111,6 +135,8 @@ def _query(db, action, item):
         filename TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0
     )""")
+    if action in ("presets", "save_preset", "forget_preset"):
+        return _presets(db, action, item)
     if action == "palette":
         return _palette(db, item)
     if action == "metadata":
@@ -190,6 +216,7 @@ def _query(db, action, item):
             return result
     if action == "remove":
         db.execute("PRAGMA secure_delete = ON")
+        _presets(db, action, item)
         if db.execute("DELETE FROM recordings WHERE id = ?", (item,)).rowcount:
             return {"removed": True}
     raise Problem("Recording no longer available", status=404, code="reference_missing")
@@ -206,6 +233,26 @@ def references(directory, body):
             item = _saved_reference(body)
         except (ImportError, OSError) as exc:
             raise Problem("Install faster-drama3[server]", status=503, code="codec_unavailable") from exc
+    elif action == "presets" and set(body) == {"action"}:
+        pass
+    elif action == "forget_preset" and set(body) == {"action", "id"}:
+        item = body["id"]
+        if not isinstance(item, str) or not re.fullmatch("[0-9a-f]{32}", item):
+            raise Problem("Invalid preset ID")
+    elif action == "save_preset" and set(body) == {"action", "name", "refs", "sampling"}:
+        name = _text(body["name"], "name").strip()
+        refs, params = body["refs"], body["sampling"]
+        if not name or len(name) > 64 or not name.isprintable():
+            raise Problem("Invalid preset name", "name")
+        if (not isinstance(refs, list) or not 1 <= len(refs) <= 16
+                or not all(isinstance(i, str) and re.fullmatch("[0-9a-f]{32}", i) for i in refs)
+                or len(set(refs)) != len(refs)):
+            raise Problem("Invalid preset recordings")
+        if params is not None:
+            if not isinstance(params, dict) or set(params) != {"top_p", "top_k", "temperature"}:
+                raise Problem("Invalid sampling settings")
+            params = sampling_settings(params)
+        item = name, refs, params
     elif action == "combine" and set(body) == {"action", "id", "clips"}:
         owner, clips = body["id"], body["clips"]
         if (not isinstance(clips, list) or len(clips) > 15
@@ -252,7 +299,7 @@ def _run(directory, action, item=None):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "references.sqlite3", timeout=2)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")
-            if action == "palette" and "groups" in item:
+            if action == "save_preset" or (action == "palette" and "groups" in item):
                 db.execute("BEGIN IMMEDIATE")
             return _query(db, action, item)
     except sqlite3.IntegrityError as exc:

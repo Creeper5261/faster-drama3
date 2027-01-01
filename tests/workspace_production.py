@@ -35,6 +35,29 @@ def exercise(port):
         page.goto(origin)
         q = page.locator
         expect(q("#generate")).to_be_enabled()
+        q('.clip-use[title="使用 小雨"]').click()
+        q('.clip-row:has(.clip-use[title="使用 林晓"]) .attach').click()
+        expect(q("#source button")).to_have_count(2)
+        q("#savePreset").click()
+        q("#presetName").fill("双参考")
+        q("#keepSampling").check()
+        q("#nameForm .primary").click()
+        expect(q("#voiceChoice")).to_contain_text("双参考")
+        page.reload()
+        q("#voiceChoice").click()
+        q("#voiceSearch").fill("双参")
+        q("#voiceList").get_by_text("双参考", exact=True).click()
+        expect(q("#source button")).to_have_count(2)
+        q("#clearVoice").click()
+        q("#text").fill("甲：不要。\n乙：要。")
+        q("#detectRoles").click()
+        expect(q("#voiceWarning")).to_be_visible()
+        q("#scriptBox").fill("")
+        q("#txtFile").set_input_files({"name":"剧本.txt", "mimeType":"text/plain",
+                                      "buffer":"小雨：好。\n林晓：好。".encode("gb18030")})
+        expect(q("#scriptBox")).to_have_value("小雨：好。\n林晓：好。")
+        expect(q("#voiceWarning")).to_be_hidden()
+        page.keyboard.press("Escape")
         q("#sampling").click()
         q("#temperature").fill("0.8")
         q("#top_k").fill("42")
@@ -59,6 +82,10 @@ def exercise(port):
         expect(q(".takeID")).to_have_text(["001", "002", "003"])
         q("#manage").click()
         q("#checkAll").check()
+        with page.expect_download() as merged:
+            q("#mergeAudio").click()
+        with wave.open(str(merged.value.path()), "rb") as audio:
+            assert audio.readframes(audio.getnframes()) == PCM * 3
         with page.expect_download() as dl:
             q("#pack").click()
         with ZipFile(dl.value.path()) as archive:
@@ -74,6 +101,11 @@ def exercise(port):
         q("#again").click()
         expect(q("#jobs")).to_have_text("")
         expect(q("#text")).to_have_value("尚未提交的修改")
+        expect(q(".takeID")).to_have_text(["001", "001", "001", "001", "002", "003"])
+        q("#manage").click()
+        q("#checkAll").check()
+        q("#mergeAudio").click()
+        expect(q("#toast")).to_contain_text("请只选一个")
         assert len(calls) == 6, calls
         assert all(c["temperature"] == 0.8 and c["top_k"] == 42 and c["input"] == "回来吧。" for c in calls[3:])
         assert not errors, errors

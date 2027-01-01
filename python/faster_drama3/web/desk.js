@@ -1,10 +1,10 @@
-import { configure, production, showSampling } from './production.js';
+import { configure, production, showSampling, voicePicker } from './production.js';
 import { cuePalette } from './cue-tags.js';
 import { uploader } from './upload.js';
 let inspected;
 import { recordings, clipLabel } from './recordings.js';
 import { cueEdit, directionEdit, cueEditor, library as referenceAPI } from './studio.js';
-import { save } from './wav.js';
+import { save, pcmLayout, wavHeader } from './wav.js';
 import { Player } from './player.js';
 import { SpeechEngine, waveform } from './speech-engine.js';
 import { VoiceWarmup } from './voice-warmup.js';
@@ -60,7 +60,14 @@ function key(t) {
   return [t.actor, t.text, t.seed, ...t.refs.map(refName)].join(' ').toLowerCase();
 }
 function snapshot(t) {
-  return { actor: t.actor, refs: [...t.refs], seed: t.seed, text: t.text, sampling: t.sampling };
+  return {
+    actor: t.actor,
+    preset: t.preset,
+    refs: [...t.refs],
+    seed: t.seed,
+    text: t.text,
+    sampling: t.sampling,
+  };
 }
 let current = 1,
   count = 1,
@@ -453,7 +460,8 @@ function updateProgress() {
       { duration: Math.max(0, (1 - x) * progress.duration * 1000), fill: 'forwards' },
     );
 }
-const refDB = new Map();
+const refDB = new Map(),
+  bank = new Map();
 const refName = (id) => refDB.get(id)?.dataset.name || '参考已移除';
 const lang = (en, zh) => zh;
 const engine = new SpeechEngine();
@@ -493,22 +501,47 @@ function sync(entry) {
   entry.classList.toggle('chosen', on);
   const b = entry.lastChild;
   b.setAttribute('aria-pressed', on);
-  b.title = b.ariaLabel = on ? '移除参考' : '添加参考';
+  b.title = b.ariaLabel = on ? '移除参考' : '追加参考';
 }
 function edited() {
+  choosing++;
   const [id, ...others] = draft().refs;
+  const preset = bank.get(draft().preset);
+  if (!preset || preset.refs.join() !== draft().refs.join()) delete draft().preset;
+  const name =
+    bank.get(draft().preset)?.name ||
+    (others.length
+      ? others.length + 1 + ' 段参考'
+      : id
+        ? clipLabel(refDB.get(id)?.dataset || { name: refName(id) })
+        : '默认音色');
+  $('voiceChoice').textContent = name + ' ▾';
+  $('voiceChoice').title = $('voiceChoice').ariaLabel = '选择声音 · ' + name;
+  $('clearVoice').hidden = !id;
+  $('savePreset').hidden = !id || draft().refs.some((k) => !refDB.get(k)?.dataset.transcript);
   $('saveMix').hidden = !others.length && !Number(refDB.get(id)?.dataset.extra);
   $('saveMix').textContent = others.length ? '保存组合' : '解除组合';
   const d = draft();
   $('source').replaceChildren();
-  for (const id of d.refs) {
+  if (d.refs.length === 1 && refDB.has(id)) {
+    const opt = refDB.get(id);
+    $('source').append(
+      ib('play', '试听并编辑 ' + refName(id), () => shelf.listen(opt)),
+      ib(
+        'star',
+        opt.dataset.starred ? '取消收藏' : '收藏声音',
+        (e) => shelf.favorite(opt, e.currentTarget),
+        'ghost keep' + (opt.dataset.starred ? ' on' : ''),
+      ),
+    );
+  }
+  for (const id of others.length ? d.refs : []) {
     const label = clipLabel(refDB.get(id)?.dataset || { name: refName(id) });
     const b = button(label + ' ×', '', () => toggleRef(id));
     b.title = '移除 ' + refName(id);
     $('source').append(b);
   }
-  $('clearVoice').classList.toggle('active', !d.refs.length);
-  $('clearVoice').textContent = d.refs.length ? '清空参考' : '默认音色';
+
   document.querySelectorAll('.clip-row').forEach(sync);
   $('version').textContent = '';
   selectVoiceWarmup();
@@ -525,6 +558,22 @@ $('clearVoice').onclick = () => {
   edited();
 };
 $('fileBtn').onclick = () => $('files').click();
+let choosing = 0;
+async function use(opt) {
+  const id = opt.value.slice(1),
+    ticket = ++choosing,
+    d = draft();
+  if (!opt.dataset.transcript) return shelf.listen(opt);
+  try {
+    const clips = Number(opt.dataset.extra) ? (await referenceAPI({ action: 'read', id }, lang)).clips : [];
+    if (ticket !== choosing || d !== draft()) return;
+    delete d.preset;
+    d.refs = [id, ...(clips || [])];
+    edited();
+  } catch (e) {
+    notify(e.message);
+  }
+}
 const shelf = recordings($, lang, {
   files: $('files'),
   read: readWav,
@@ -540,6 +589,10 @@ const shelf = recordings($, lang, {
   },
   metadata: () => refPalette.paint(),
   inspect: () => refPalette.refreshPicker(),
+  use,
+  starChanged: (opt) => {
+    if (draft().refs[0] === opt.value.slice(1)) edited();
+  },
   toggle: toggleRef,
   sync,
   edited(value) {
@@ -565,6 +618,18 @@ const shelf = recordings($, lang, {
       update();
     }
   },
+});
+voicePicker({
+  bank,
+  refDB,
+  draft,
+  use,
+  shelf,
+  request: (body) => referenceAPI(body, lang),
+  notify,
+  edited,
+  button,
+  ib,
 });
 uploader(
   $,
@@ -602,11 +667,21 @@ $('deleteRef').onclick = async () => {
     msg.textContent = '队列正在使用这条参考';
     return;
   }
-  if (!confirm('删除参考录音「' + refName(id) + '」？')) return;
+  const affected = [...bank.values()].filter((p) => p.refs.includes(id));
+  if (
+    !confirm(
+      '删除参考录音「' +
+        refName(id) +
+        '」？' +
+        (affected.length ? '同时删除使用它的 ' + affected.length + ' 个声音预设。' : ''),
+    )
+  )
+    return;
   try {
     await referenceAPI({ action: 'remove', id }, lang);
     refDB.get(id)?.remove();
     refDB.delete(id);
+    for (const p of affected) bank.delete(p.id);
     engine.refs.delete(id);
     for (const l of lines) l.draft.refs = l.draft.refs.filter((k) => k !== id);
     shelf.reset();
@@ -925,7 +1000,12 @@ function changed(t) {
   persist([t]);
 }
 function scriptOrder(a, b) {
-  return b.time - a.time || a.scriptLine - b.scriptLine || a.n - b.n;
+  return (
+    (b.scriptTime ?? b.time) - (a.scriptTime ?? a.time) ||
+    a.scriptLine - b.scriptLine ||
+    b.time - a.time ||
+    a.n - b.n
+  );
 }
 function showTakes(reset = false) {
   const q = words($('search').value),
@@ -1016,6 +1096,7 @@ function loadEditor() {
   const d = draft();
   $('heading').textContent = '配音台词';
   script.value = d.text;
+  script.dispatchEvent(new Event('draft-change'));
   $('seed').value = d.seed;
   showSampling(d.sampling);
   edited();
@@ -1043,6 +1124,7 @@ $('random').onclick = () => {
 };
 $('addLine').onclick = () => {
   script.value = '';
+  script.dispatchEvent(new Event('draft-change'));
   update();
   script.focus();
 };
@@ -1226,7 +1308,7 @@ $('jump').onclick = jumpToLatest;
 function counts() {
   $('counts').replaceChildren(
     ...[1, 3, 5].map((n) =>
-      button(n === 1 ? '单条' : n + ' 条', count === n ? 'active' : '', () => {
+      button(n + ' 版', count === n ? 'active' : '', () => {
         count = n;
         counts();
         paintService();
@@ -1280,6 +1362,7 @@ function submit(items, copies, source = null) {
         round,
         n: i + 1,
         scriptLine: items[index].scriptLine,
+        scriptTime: items[index].scriptLine ? (source?.scriptTime ?? source?.time ?? time) : undefined,
         uid: crypto.randomUUID(),
         time,
         transcripts: d.transcripts,
@@ -1313,7 +1396,7 @@ function submit(items, copies, source = null) {
   else {
     $('jump').hidden = true;
     if (scriptMode || source) {
-      scope = scriptMode ? 2 : 1;
+      scope = scriptMode || source?.scriptLine ? 2 : 1;
       Array.from($('scope').children).forEach((e, i) => e.classList.toggle('active', i === scope));
     }
     expanded.clear();
@@ -1359,6 +1442,8 @@ $('generate').onclick = () => {
 production({
   state: () => serviceState,
   draft,
+  bank,
+  clipLabel,
   count: () => count,
   refDB,
   notify,
@@ -1420,6 +1505,7 @@ function selectionStatus() {
   $('pickedCount').textContent = '已勾选 ' + n + ' 条';
   $('checkAll').checked = n > 0 && n === matched.filter((t) => !t.job).length;
   $('checkAll').indeterminate = n > 0 && n < matched.length;
+  $('mergeAudio').disabled = n < 2;
   $('pack').disabled = $('remove').disabled = !n;
 }
 function manage(on) {
@@ -1435,7 +1521,7 @@ function page(fav) {
   document.body.classList.toggle('library', fav);
   $('studio').classList.toggle('active', !fav);
   $('savedTab').classList.toggle('active', fav);
-  $('recordsTitle').textContent = fav ? '我的收藏' : '生成记录';
+  $('recordsTitle').textContent = fav ? '收藏的配音' : '生成记录';
   manage(fav);
   filters();
 }
@@ -1478,6 +1564,9 @@ function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem, take) 
     closeMenu(true);
     restoreItem();
   };
+  $('again').textContent = take?.scriptLine
+    ? '只重做第 ' + take.scriptLine + ' 句 · 再试 3 版'
+    : '沿用原参数再试 3 版';
   $('again').hidden = !take;
   $('again').onclick = () => {
     closeMenu();
@@ -1702,6 +1791,7 @@ async function archive(items) {
       sampling: t.sampling,
       model: t.model,
       scriptLine: t.scriptLine,
+      scriptTime: t.scriptTime,
     });
     if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
   }
@@ -1715,13 +1805,48 @@ async function archive(items) {
   end.setUint32(16, offset, true);
   return new Blob([...parts, dir, end], { type: 'application/zip' });
 }
+function exportOrder() {
+  const records = matched.filter((t) => selected.has(t));
+  if (records.every((t) => t.scriptLine)) records.sort(scriptOrder);
+  return records;
+}
+$('mergeAudio').onclick = async (e) => {
+  const b = e.currentTarget;
+  if (b.disabled) return;
+  const records = exportOrder();
+  b.disabled = true;
+  try {
+    const seen = new Set(),
+      chunks = [];
+    let count = 0,
+      rate;
+    for (const t of records) {
+      if (t.scriptLine) {
+        const id = (t.scriptTime ?? t.time) + '/' + t.scriptLine;
+        if (seen.has(id)) throw Error('第 ' + t.scriptLine + ' 句选了多个版本，请只选一个');
+        seen.add(id);
+      }
+      const layout = await pcmLayout(t.audio);
+      if (!layout || layout.channels !== 1 || (rate && rate !== layout.rate))
+        throw Error('音频格式不一致，请分批合并');
+      rate = layout.rate;
+      count += layout.count;
+      if (count * 2 > 0xffffffff - 36) throw Error('超过 WAV 长度限制，请分批合并');
+      chunks.push(t.audio.slice(layout.offset, layout.offset + 2 * layout.count));
+    }
+    save(new Blob([wavHeader(count, rate), ...chunks], { type: 'audio/wav' }), 'Drama3-合并.wav');
+  } catch (err) {
+    notify(err.message);
+  } finally {
+    selectionStatus();
+  }
+};
 $('pack').onclick = async () => {
   const b = $('pack');
   if (b.classList.contains('busy')) return;
   b.classList.add('busy');
   try {
-    const records = [...selected];
-    if (records.every((t) => t.scriptLine)) records.sort(scriptOrder);
+    const records = exportOrder();
     const payload = await archive(records),
       a = el('a');
     a.href = URL.createObjectURL(payload);
@@ -1740,6 +1865,7 @@ async function init() {
   try {
     const { items } = await referenceAPI({ action: 'catalog' }, lang);
     for (const item of items) addRef(item);
+    for (const p of (await referenceAPI({ action: 'presets' }, lang)).items) bank.set(p.id, p);
   } catch (e) {
     notify(e.message);
   }

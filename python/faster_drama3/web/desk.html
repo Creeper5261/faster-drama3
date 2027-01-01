@@ -40,7 +40,7 @@
         ><div><h1>Drama 3</h1><small>Powered by faster-drama3</small></div></div
       ><span id="mode" role="status">连接中</span
       ><nav class="switch" id="nav"
-        ><button id="studio" class="active">配音</button><button id="savedTab">收藏</button></nav
+        ><button id="studio" class="active">配音</button><button id="savedTab">收藏的配音</button></nav
       ><small id="stats"></small><div class="grow"></div
       ><a
         id="credit"
@@ -102,7 +102,9 @@
             ><button id="addLine">清空台词</button></div
           >
           <div class="row"
-            ><button id="clearVoice" title="清除已选参考">默认音色</button
+            ><button id="voiceChoice" popovertarget="voiceMenu" aria-label="选择声音">默认音色 ▾</button
+            ><button id="clearVoice" hidden>清空参考</button
+            ><button id="savePreset" hidden>存为预设</button
             ><div class="row grow" id="source"></div><small id="length"></small
           ></div>
           <div id="completion" hidden></div><div id="meanings" hidden></div
@@ -111,10 +113,11 @@
             spellcheck="false"
             placeholder="在这里输入台词，也可以粘贴多段带标签的文本。"
           ></textarea>
+          <button id="detectRoles" hidden></button>
           <div class="act"
             ><div class="switch" id="counts"></div
             ><button id="stream" aria-pressed="false" title="批量时只播放第一条，其他条目继续生成">边生成边听</button
-            ><button id="sampling">表现变化</button><div class="grow"></div><small id="seedlabel">种子</small
+            ><button id="sampling" title="调整同一句话不同版本的变化幅度">表现变化</button><div class="grow"></div><small id="seedlabel">种子</small
             ><input type="number" id="seed" required min="0" max="4294967295" aria-label="种子" /><button
               class="ghost"
               id="random"
@@ -144,7 +147,7 @@
           ></div>
           <div class="row" id="bulk" hidden
             ><label class="row"><input type="checkbox" id="checkAll" />全选匹配项</label
-            ><small id="pickedCount"></small><div class="grow"></div><button id="pack">导出 ZIP</button
+            ><small id="pickedCount"></small><div class="grow"></div><button id="mergeAudio">合并 WAV</button><button id="pack">导出 ZIP</button
             ><button id="remove" class="danger">删除</button></div
           >
           <div id="results" class="list"></div>
@@ -205,12 +208,26 @@
         <div class="row"><span class="grow"></span><button class="primary">确定</button></div>
       </form>
     </dialog>
+    <div id="voiceMenu" popover>
+      <div class="row"><input id="voiceSearch" type="search" class="grow" aria-label="搜索声音" placeholder="搜索预设、录音、标签或原话" autofocus /><button id="voiceUpload">上传录音</button></div>
+      <div id="voiceList"></div>
+    </div>
+    <dialog class="prefs" id="nameDialog">
+      <form id="nameForm">
+        <div class="head"><h2>保存声音预设</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>名称<input required maxlength="64" id="presetName" placeholder="例如：小雨 · 日常" /></label>
+        <label><input id="keepSampling" type="checkbox" />同时保存当前采样设置</label>
+        <small id="presetError" role="status"></small>
+        <button class="primary">保存</button>
+      </form>
+    </dialog>
     <dialog class="prefs" id="scriptDialog">
       <form id="scriptForm">
-        <div class="head"><h2>批量配音</h2><button type="button" data-dismiss>关闭</button></div>
+        <div class="head"><h2>批量配音</h2><button type="button" id="importText">导入 TXT</button><input id="txtFile" type="file" accept=".txt" hidden /><button type="button" data-dismiss>关闭</button></div>
         <textarea id="scriptBox" rows="6" aria-label="每行一句台词" placeholder="每行一句，可在行首写角色名。&#10;小雨：你到哪儿了？&#10;林晓：[小声说] 我就在门口。"></textarea>
         <div id="roles"></div>
-        <label>每句生成<input type="number" id="copies" value="1" min="1" max="20" required /></label>
+        <label>每句版本数<input type="number" id="copies" value="1" min="1" max="20" required /></label>
+        <small id="voiceWarning" hidden></small>
         <div class="row"><small class="grow" id="scriptSummary" role="status"></small><button class="primary">加入队列</button></div>
       </form>
     </dialog>

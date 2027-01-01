@@ -35,7 +35,7 @@ def exercise(port):
         expect(editor).to_have_value("<emphasis>今天</emphasis>是个好日子。")
 
         # The editor remains usable while previously submitted requests run.
-        page.locator("#counts").get_by_text("3 条").click()
+        page.locator("#counts").get_by_text("3 版").click()
         for text in ("你好呀。", "明天见！", "[开心]你好呀。"):
             editor.fill(text)
             generate.click()

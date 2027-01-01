@@ -36,7 +36,7 @@ export function showSampling(s) {
   $('sampling').textContent = ['变化较小', '表现变化', '变化较大'][preset(s)] || '自定义采样';
 }
 
-export function production({ state, reset, busy, draft, refDB, submit, notify, count }) {
+export function production({ state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
   document.querySelectorAll('[data-dismiss]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   const device = $('device'),
     lanes = $('lanes'),
@@ -138,8 +138,20 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
             : new Set(parsed.map((r) => r.role)).size > 32
               ? '每次最多 32 个角色'
               : '';
-    $('scriptSummary').textContent = error || parsed.length + ' 句 · 共 ' + total + ' 条';
+    $('scriptSummary').textContent =
+      error || parsed.length + ' 句 × 每句 ' + copies.value + ' 版，共 ' + total + ' 条';
+    const voices = [...choices.values()].map((l) => resolve(l.querySelector('select').value).refs.join());
+    $('voiceWarning').hidden = !!error || new Set(voices).size === voices.length;
+    $('voiceWarning').textContent = '有角色会使用同一个声音';
     $('scriptForm').querySelector('.primary').disabled = !!error;
+  }
+  function resolve(id) {
+    if (id === '*') return { refs: draft().refs, preset: draft().preset };
+    if (id.startsWith('@')) {
+      const p = bank.get(id.slice(1));
+      return { refs: p.refs, preset: p.id, sampling: p.sampling || draft().sampling };
+    }
+    return { refs: id ? [id] : [], preset: undefined };
   }
   function parse() {
     parsed = parseLines(box.value);
@@ -155,16 +167,18 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
         label.append(title, select);
         select.add(new Option('默认音色', ''));
         if (draft().refs.length) select.add(new Option('编辑器已选参考', '*', true, true));
+        for (const p of bank.values()) select.add(new Option('预设 · ' + p.name, '@' + p.id));
         const id = selected.get(name) ?? namesakes.get(name);
-        if (refDB.get(id)?.dataset.transcript) select.add(new Option(refDB.get(id).dataset.name, id));
-        if (id !== undefined && (id === '*' ? draft().refs.length : !id || refDB.get(id)?.dataset.transcript))
-          select.value = id;
+        if (refDB.get(id)?.dataset.transcript) select.add(new Option(clipLabel(refDB.get(id).dataset), id));
+        if (id !== undefined && [...select.options].some((o) => o.value === id)) select.value = id;
         // Only the active selector needs the complete recording catalog.
         select.onfocus = () => {
           const current = select.value;
-          const options = [...select.options].filter((o) => !o.value || o.value === '*');
+          const options = [...select.options].filter(
+            (o) => !o.value || o.value === '*' || o.value.startsWith('@'),
+          );
           for (const [key, ref] of refDB) {
-            const opt = new Option(ref.dataset.name, key);
+            const opt = new Option(clipLabel(ref.dataset), key);
             opt.disabled = !ref.dataset.transcript;
             options.push(opt);
           }
@@ -172,7 +186,10 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
           select.value = current;
           select.onfocus = null;
         };
-        select.onchange = () => selected.set(name, select.value);
+        select.onchange = () => {
+          selected.set(name, select.value);
+          summary();
+        };
         choices.set(name, label);
       }
       selectors.push(label);
@@ -182,20 +199,95 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
     roles.replaceChildren(...selectors);
     summary();
   }
-  $('openScript').onclick = () => {
+  function openScript(force = false) {
     choices.clear();
     namesakes.clear();
     for (const [id, ref] of refDB) {
       if (ref.dataset.transcript) namesakes.set(ref.dataset.name, id);
     }
-    if (!box.value || lastSubmitted === box.value) {
+    for (const p of bank.values()) namesakes.set(p.name, '@' + p.id);
+    if (
+      force &&
+      box.value.trim() &&
+      box.value !== lastSubmitted &&
+      box.value !== draft().text &&
+      !confirm('用编辑器里的台词替换当前剧本？')
+    )
+      return;
+    if (force || !box.value || lastSubmitted === box.value) {
       box.value = draft().text || box.value;
       copies.value = count();
     }
     lastSubmitted = null;
     parse();
     $('scriptDialog').showModal();
+  }
+  $('openScript').onclick = () => openScript();
+  const hint = $('detectRoles'),
+    editor = $('text');
+  hint.onclick = () => openScript(true);
+  let timer;
+  function recognize() {
+    hint.hidden = true;
+    clearTimeout(timer);
+    if (!editor.value.includes('\n')) return;
+    timer = setTimeout(() => {
+      const rows = parseLines(editor.value);
+      const n = new Set(rows.map((r) => r.role).filter(Boolean)).size;
+      if (!n || rows.length < 2) return;
+      hint.textContent = '识别到 ' + n + ' 个角色、' + rows.length + ' 句　分配声音 ›';
+      hint.hidden = false;
+    }, 130);
+  }
+  editor.addEventListener('input', recognize);
+  editor.addEventListener('draft-change', recognize);
+  $('importText').onclick = () => $('txtFile').click();
+  async function importFile(file) {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      notify('请导入 2 MiB 以内的 TXT');
+      return;
+    }
+    try {
+      const data = await file.arrayBuffer();
+      let text;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(data);
+      } catch {
+        text = new TextDecoder('gb18030', { fatal: true }).decode(data);
+      }
+      if (
+        box.value.trim() &&
+        box.value !== draft().text &&
+        box.value !== lastSubmitted &&
+        !confirm('用文件替换当前剧本？')
+      )
+        return;
+      box.value = text;
+      parse();
+    } catch {
+      notify('无法读取，请另存为 UTF-8 文本');
+    }
+  }
+  $('txtFile').onchange = (e) => {
+    importFile(e.target.files[0]);
+    e.target.value = '';
   };
+  document.addEventListener(
+    'drop',
+    (e) => {
+      const files = e.dataTransfer.files;
+      if (files.length !== 1 || !files[0].name.toLowerCase().endsWith('.txt')) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (!$('scriptDialog').open) {
+        if (document.querySelector('dialog[open]')) return;
+        openScript();
+      }
+      importFile(files[0]);
+    },
+    true,
+  );
   box.oninput = parse;
   $('copies').oninput = summary;
   $('scriptForm').onsubmit = (e) => {
@@ -210,7 +302,7 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
           text,
           role,
           scriptLine: index + 1,
-          refs: selected === '*' ? draft().refs : selected ? [selected] : [],
+          ...resolve(selected),
         };
       });
       submit(items, +$('copies').value);
@@ -218,6 +310,182 @@ export function production({ state, reset, busy, draft, refDB, submit, notify, c
       $('scriptDialog').close();
     } catch (err) {
       $('scriptSummary').textContent = err.message;
+    }
+  };
+}
+
+export function voicePicker({ bank, refDB, draft, use, shelf, request, notify, edited, button, ib }) {
+  const menu = $('voiceMenu'),
+    list = $('voiceList'),
+    search = $('voiceSearch');
+  let catalog = [],
+    limit = 30;
+  function choose(record) {
+    menu.hidePopover();
+    const d = draft();
+    d.refs = [...record.refs];
+    d.preset = record.id;
+    if (record.sampling) {
+      d.sampling = { ...record.sampling };
+      showSampling(d.sampling);
+    }
+    edited();
+  }
+  function more() {
+    const y = list.scrollTop;
+    limit += 30;
+    draw();
+    list.scrollTop = y;
+  }
+  function draw() {
+    const q = search.value.toLowerCase().trim();
+    const rows = [];
+    function group(title) {
+      const h = document.createElement('small');
+      h.textContent = title;
+      rows.push(h);
+    }
+    function row(name, fn, title) {
+      const r = document.createElement('div');
+      r.className = 'row';
+      const b = button(name, 'grow trunc', fn);
+      b.title = title || name;
+      r.append(b);
+      rows.push(r);
+      return r;
+    }
+    if (!q)
+      row('默认音色', () => {
+        menu.hidePopover();
+        $('clearVoice').click();
+      });
+    let n = 0;
+    for (const item of bank.values()) {
+      if (!item.name.toLowerCase().includes(q)) continue;
+      if (!n++) group('声音预设');
+      const r = row(
+        item.name,
+        () => choose(item),
+        item.refs.map((id) => refDB.get(id)?.dataset.name).join(' + '),
+      );
+      r.append(
+        button('删除', 'muted', async () => {
+          if (!confirm('删除预设「' + item.name + '」？原录音会保留。')) return;
+          try {
+            await request({ action: 'forget_preset', id: item.id });
+            bank.delete(item.id);
+            draw();
+            edited();
+          } catch (e) {
+            notify(e.message);
+          }
+        }),
+      );
+      if (n === limit) {
+        rows.push(button('更多预设', '', more));
+        break;
+      }
+    }
+    n = 0;
+    for (const opt of catalog) {
+      if (q && !shelf.info(opt).key.includes(q)) continue;
+      if (!n++) group('参考录音');
+      const d = opt.dataset;
+      const r = row(
+        shelf.info(opt).label,
+        () => {
+          menu.hidePopover();
+          use(opt);
+        },
+        d.transcript,
+      );
+      r.prepend(
+        ib('play', '试听并编辑', () => {
+          menu.hidePopover();
+          shelf.listen(opt);
+        }),
+      );
+      r.append(
+        ib(
+          'star',
+          d.starred ? '取消收藏' : '收藏声音',
+          async (e) => {
+            await shelf.favorite(opt, e.currentTarget);
+            draw();
+          },
+          'ghost keep' + (d.starred ? ' on' : ''),
+        ),
+      );
+      if (n === limit) {
+        rows.push(button('更多录音', '', more));
+        break;
+      }
+    }
+    if (!rows.length) rows.push('没有匹配的声音');
+    list.replaceChildren(...rows);
+    list.scrollTop = 0;
+  }
+  menu.addEventListener('beforetoggle', (e) => {
+    if (e.newState === 'closed') {
+      catalog = [];
+      list.replaceChildren();
+      return;
+    }
+    const r = $('voiceChoice').getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - 388)) + 'px';
+    menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - 320)) + 'px';
+    search.value = '';
+    limit = 30;
+    const favorites = [],
+      rest = [];
+    for (const opt of refDB.values()) (opt.dataset.starred ? favorites : rest).push(opt);
+    catalog = favorites.concat(rest);
+    draw();
+  });
+  search.oninput = () => {
+    limit = 30;
+    draw();
+  };
+  $('voiceUpload').onclick = () => {
+    menu.hidePopover();
+    $('files').click();
+  };
+  $('savePreset').onclick = () => {
+    $('presetError').textContent = '';
+    $('presetName').value = '';
+    $('keepSampling').checked = false;
+    $('nameDialog').showModal();
+    $('presetName').focus();
+  };
+  $('nameForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = draft(),
+      form = e.currentTarget;
+    if (form.inert) return;
+    const name = $('presetName').value.trim();
+    if (!name) {
+      $('presetError').textContent = '请填写名称';
+      return;
+    }
+    form.inert = true;
+    try {
+      const item = await request({
+        action: 'save_preset',
+        name,
+        refs: d.refs,
+        sampling: $('keepSampling').checked ? d.sampling || presets[1] : null,
+      });
+      bank.set(item.id, item);
+      if (d === draft() && item.refs.join() === d.refs.join()) {
+        d.preset = item.id;
+        edited();
+      }
+      $('nameDialog').close();
+      notify('声音预设已保存');
+    } catch (err) {
+      $('presetError').textContent = err.message;
+    } finally {
+      form.inert = false;
     }
   };
 }

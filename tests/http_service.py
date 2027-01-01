@@ -429,6 +429,20 @@ with Server(Engine()) as server:
                 self.assertEqual(call(action="catalog")[2]["items"][0]["filename"], "test.wav")
                 def combine(ids):
                     return call(action="combine", id=rec["id"], clips=ids)[0]
+                params = dict(temperature=0.8, top_k=40, top_p=0.75)
+                voice = dict(action="save_preset", name="开场", refs=[extra, rec["id"]], sampling=params)
+                for invalid in ({"name": " "}, {"refs": []}, {"refs": [extra, extra]},
+                                {"sampling": dict(params, top_k=0)}, {"sampling": {"seed": 1}}):
+                    self.assertEqual(call(**(voice | invalid))[0], 400)
+                self.assertEqual(call(**dict(voice, refs=["0"*32]))[0], 404)
+                preset = call(**voice)[2]
+                self.assertEqual(call(**voice)[0], 409)
+                self.assertEqual(call(action="presets")[2]["items"], [preset])
+                self.assertEqual(preset["refs"], voice["refs"])
+                self.assertEqual(preset["sampling"], params)
+                self.assertEqual(call(action="forget_preset", id=preset["id"])[0], 200)
+                self.assertEqual(call(action="presets")[2]["items"], [])
+                self.assertEqual(call(**dict(voice, sampling=None))[0], 200)
                 self.assertEqual(combine([extra]), 200)
                 self.assertEqual(call(action="list")[2]["items"][-1], dict(rec, extra=1))
                 self.assertEqual(combine([extra, extra]), 400)
@@ -444,6 +458,7 @@ with Server(Engine()) as server:
                 self.assertEqual(call(action="remove", id=extra)[0], 200)
                 self.assertEqual(call(action="edit", id=extra, transcript=tagged)[0], 404)
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                self.assertEqual(call(action="presets")[2]["items"], [])
                 self.assertEqual(call(action="remove", id=rec["id"])[0], 200)
                 self.assertEqual(call(action="read", id=rec["id"])[0], 404)
                 self.assertEqual(call(action="list")[2], {"items": []})

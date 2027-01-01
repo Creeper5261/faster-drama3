@@ -162,6 +162,12 @@ def speech(body, *, default_wait_ms=0):
     speed = body.get("speed", 1)
     if type(speed) not in (int, float) or speed != 1:
         raise Problem("Only speed=1 is supported", "speed", code="unsupported_speed")
+    settings.update(sampling_settings(body))
+    return Speech(text, False, fmt, rate, wait, total, settings)
+
+
+def sampling_settings(body):
+    settings = {}
     if "top_k" in body:
         settings["top_k"] = _integer("top_k", body["top_k"], 1, 4096)
     if "temperature" in body:
@@ -174,4 +180,4 @@ def speech(body, *, default_wait_ms=0):
         if type(value) not in (int, float) or not 0 < value <= 1:
             raise Problem("Expected top_p in (0, 1]", "top_p")
         settings["top_p"] = value
-    return Speech(text, False, fmt, rate, wait, total, settings)
+    return settings

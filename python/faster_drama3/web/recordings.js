@@ -147,7 +147,7 @@ export function recordings($, t, hooks) {
     )
       return previous;
     const { words, mood } = parseCue(data.transcript);
-    const label = [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
+    const label = [data.filename || clipLabel(data), mood, data.tags].filter(Boolean).join(' · ');
     const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
     const result = {
       words,
@@ -172,8 +172,9 @@ export function recordings($, t, hooks) {
       const starred = !opt.dataset.starred;
       await library({ action: 'metadata', id: opt.value.slice(1), starred }, t);
       opt.dataset.starred = starred ? '1' : '';
-      if (starredOnly || !button.isConnected) render();
+      if (starredOnly || !button.isConnected || !button.classList.contains("clip-star")) render();
       else paintStar(button, opt);
+      hooks.starChanged?.(opt);
     } catch (err) {
       message.textContent = err.message;
     } finally {
@@ -206,7 +207,15 @@ export function recordings($, t, hooks) {
       add.type = 'button';
       add.className = 'attach';
       add.onclick = () => hooks.toggle(opt.value.slice(1));
-      entry.append(play, star, add);
+      if (hooks.use) {
+        const use = document.createElement('button');
+        use.className = 'clip-use';
+        use.title = '使用 ' + opt.dataset.name;
+        use.append(...play.childNodes);
+        use.onclick = () => opt.dataset.transcript ? hooks.use(opt) : listen(opt);
+        play.ariaLabel = '试听并编辑 ' + opt.dataset.name;
+        entry.append(play, use, star, add);
+      } else entry.append(play, star, add);
       hooks.sync(entry);
     } else entry.append(play, star);
     return entry;
@@ -264,7 +273,7 @@ export function recordings($, t, hooks) {
       ? ''
       : all.length
         ? t('No matches', '未找到录音')
-        : t('Import a folder to listen.', '上传文件夹后，点击录音即可试听。');
+        : t('Import a folder to listen.', '上传后点击 ▶ 试听，点击名称选用。');
     space.style.height = visible.length * height + 'px';
     space.replaceChildren();
     start = -1;
@@ -501,6 +510,9 @@ export function recordings($, t, hooks) {
   if (hooks.files) hooks.files.onchange = upload;
   return {
     reset,
+    listen,
+    info,
+    favorite,
     filterTag(value) {
       tagFilter = value;
       filter();
@@ -508,7 +520,7 @@ export function recordings($, t, hooks) {
     render,
     translate() {
       search.placeholder = t('File, transcript, tags or notes', '搜索文件名、原话、标签、备注');
-      stars.textContent = t('Favorites', '只看收藏');
+      stars.textContent = t('Favorites', hooks.use ? '收藏的声音' : '只看收藏');
       tags.ariaLabel = tags.placeholder = t('Tags, e.g. lively', '标签，如 活泼 快语速');
       note.ariaLabel = note.placeholder = t('Private note', '备注（仅自己看）');
       mood.placeholder = t('Model cue, e.g. calm', '模型语气，如 俏皮');
