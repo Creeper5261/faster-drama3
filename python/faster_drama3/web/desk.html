@@ -91,6 +91,10 @@
       <div class="row"><small class="grow" id="bExportMsg"></small><button id="bDownload" class="primary">下载 ZIP</button></div></dialog>
     <main
       ><aside class="stack" id="side">
+        <section class="panel" id="guide">
+          <div class="head"><h2>表达控制</h2><small>选中文字后插入</small></div>
+          <div class="group" id="moods"></div><div class="cueExamples"><table id="eg"></table></div>
+        </section>
         <section class="panel" id="refpanel">
           <div class="head"
             ><h2>参考音频 <small id="total"></small></h2
@@ -119,10 +123,7 @@
           <div id="clipFilters" class="row"><select id="directory" aria-label="按目录筛选"><option value="">全部目录</option></select><button id="renameFolder" title="为目录设置显示名称">目录备注</button><button id="presetsBtn" disabled popovertarget="voiceMenu" title="使用或管理已保存的声音组合">声音预设</button></div>
           <div id="clip-list" class="list"></div><small id="clip-status" role="status"></small>
         </section>
-        <section class="panel" id="guide">
-          <div class="head"><h2>表达控制</h2><small>选中文字后插入</small></div>
-          <div class="group" id="moods"></div><table id="eg"></table> </section
-      ></aside>
+      </aside>
 
       <form id="presetEdit" hidden>
         <div class="head"><h2 id="presetTitle"></h2><button type="button" id="cancelPreset">取消</button></div>

@@ -30,6 +30,13 @@ def exercise(port):
         q = page.locator
         page.goto(url)
         expect(q("#booksTab")).to_be_enabled()
+        def check_sidebar():
+            tags = q("#guide").bounding_box()
+            refs = q("#refpanel").bounding_box()
+            assert tags["y"] + tags["height"] <= refs["y"]
+            assert q("#moods").bounding_box()["y"] < refs["y"]
+
+        check_sidebar()
         q("#find-clip").fill("演员")
         q(".clip-use").first.click()
         q(".attach").nth(1).click()
@@ -71,6 +78,7 @@ def exercise(port):
         q("#clearVoice").click()
         expect(q(".clip-row.chosen")).to_have_count(0)
         q("#booksTab").click()
+        check_sidebar()
         expect(q("#booksTab")).to_have_text("批量配音")
         expect(q("#openScript, #scriptDialog")).to_have_count(0)
         expect(q("#identity small a")).to_have_attribute("href", "https://github.com/Creeper5261/faster-drama3")

@@ -440,9 +440,20 @@ textarea::placeholder {
   overflow: auto;
   scrollbar-width: thin;
   gap: 8px;
-  padding-top: 13px;
-  margin-top: 10px;
-  border-top: 1px solid var(--line);
+  padding-bottom: 13px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+#guide .cueExamples {
+  overflow: auto;
+  scrollbar-width: thin;
+  min-height: 48px;
+}
+#guide #moods, #guide .head {
+  flex: none;
+}
+#guide #eg {
+  width: 100%;
 }
 #moods,
 .cueChips,
@@ -1037,7 +1048,7 @@ progress {
     gap: 5px;
   }
   #guide {
-    padding-top: 8px;
+    padding-bottom: 8px;
     gap: 4px;
   }
   #refpanel {
