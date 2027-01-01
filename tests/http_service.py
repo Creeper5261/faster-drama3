@@ -126,6 +126,19 @@ class Protocol(unittest.TestCase):
     def call(self, *args, **kwargs):
         return request(self.port, *args, **kwargs)
 
+    def test_long_reference_only_skips_speculative_encoding(self):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(b"\x10\x01" * (192 * 2048 + 1))
+        ref = dict(audio=base64.b64encode(buf.getvalue()).decode(), transcript="hello")
+        body = dict(BASE, response_format="pcm", sample_rate=44100, references=[ref], max_frames=1)
+        with TemporaryDirectory() as folder, serving(self.engine, preview_library=folder) as port:
+            self.assertEqual(request(port, body=body, **{"X-FD3-Warmup": "1"})[0], 204)
+            self.assertFalse(self.engine.calls)
+            self.assertEqual(request(port, body=body)[0], 200)
+            self.assertEqual(len(self.engine.calls), 1)
+
     def test_admission_default_and_explicit_opt_out(self):
         for body, wait in ((RAW, 10.0), (dict(RAW, wait_ms=0), 0.0),
                            (dict(RAW, params=dict(wait_ms=250)), .25), (dict(input="Hi"), 0.0)):
@@ -520,6 +533,13 @@ with Server(Engine()) as server:
                     return request(port, path="/preview/engine", body=body, **headers)[0]
 
                 origin = f"http://127.0.0.1:{port}"
+                self.assertEqual(call({"action": "open_models"}), 403)
+                self.assertEqual(call({"action": "open_models", "path": "."}, origin), 400)
+                self.assertEqual(call({"action": "scan"}, origin), 200)
+                if os.name == "nt":
+                    with patch("os.startfile") as opened:
+                        self.assertEqual(call({"action": "open_models"}, origin), 200)
+                        opened.assert_called_once_with(str(w.initial.parent))
                 self.assertEqual(call({"batch": 2}), 403)
                 self.assertEqual(call({"batch": 2}, "http://example.com"), 403)
                 self.assertEqual(call({"batch": True}, origin), 400)

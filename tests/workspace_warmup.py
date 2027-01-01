@@ -46,10 +46,11 @@ def exercise(port):
         def verify(action, voices):
             n = len(calls)
             action()
-            expect(generate).to_have_text("预热中")
-            expect(generate).to_be_disabled()
-            editor.press("Control+Enter")
             expect(generate).to_be_enabled()
+            for _ in range(50):
+                if len(calls) > n and generate.inner_text() == "生成":
+                    break
+                page.wait_for_timeout(50)
             assert calls[n:] == [(1, voices)], calls
             expect(page.locator(".wave")).to_have_count(0)
             expect(seed).to_have_value("901")
@@ -59,10 +60,26 @@ def exercise(port):
         verify(lambda: toggle("B"), ["A", "B"])
         verify(lambda: toggle("A"), ["B"])
         verify(page.locator("#clearVoice").click, [])
-        verify(lambda: toggle("A"), ["A"])
+        n = len(calls)
+        toggle("A")
+        expect(generate).to_be_enabled()
+        page.wait_for_timeout(350)
+        assert len(calls) == n, calls
         generate.click()
         expect(page.locator(".wave")).to_have_count(1)
         assert calls[-1] == (None, ["A"])
+        page.locator("#engineSettings").click()
+        page.locator("#seedPolicy").select_option("fixed")
+        page.locator("#defaultCopies").select_option("3")
+        page.locator('[data-page="compute"]').click()
+        page.locator("#warmMode").select_option("off")
+        page.locator("#savePrefs").click()
+        expect(page.locator("#settings")).to_be_hidden()
+        page.reload()
+        expect(generate).to_have_text("生成 3 条")
+        page.locator("#engineSettings").click()
+        expect(page.locator("#seedPolicy")).to_have_value("fixed")
+        expect(page.locator("#warmMode")).to_have_value("off")
         assert not errors, errors
         browser.close()
 

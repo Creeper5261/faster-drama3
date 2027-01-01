@@ -7,7 +7,7 @@ import { cueEdit, directionEdit, cueEditor, library as referenceAPI } from './st
 import { save, pcmLayout, wavHeader } from './wav.js';
 import { Player } from './player.js';
 import { SpeechEngine, waveform } from './speech-engine.js';
-import { VoiceWarmup } from './voice-warmup.js';
+import { SmartWarmup } from './voice-warmup.js';
 import { logger } from './timing.js';
 const logPerf = logger(notify);
 import { openHistory } from './history.js';
@@ -579,6 +579,7 @@ const shelf = recordings($, lang, {
   read: readWav,
   add: addRef,
   asr: () => asr,
+  preferences: () => preferences,
   busy: () => false,
   finish: () => {},
   describe: selectVoiceWarmup,
@@ -691,23 +692,6 @@ $('deleteRef').onclick = async () => {
     msg.textContent = e.message;
   }
 };
-$('residency').onchange = async (e) => {
-  const b = e.target;
-  b.disabled = true;
-  try {
-    const r = await fetch('/preview/residency', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ resident: b.value === 'resident' }),
-    });
-    if (!r.ok) throw Error('显存策略切换失败');
-  } catch (e) {
-    notify(e.message);
-  } finally {
-    b.disabled = false;
-    status();
-  }
-};
 $('close-ref').onclick = () => $('inspect').close();
 $('inspect').onclose = () => {
   $('clip-list').after($('clip-status'));
@@ -723,14 +707,25 @@ function stopLive() {
 let workspaceLoaded = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
-const autoVoice = new VoiceWarmup({
-  ready: () => workspaceLoaded && serviceState?.ready && !voiceWarming && !pending.size && !active.size,
+const preferences = {
+  resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
+  audioKey: 'audio', textKey: 'text', match: 'path', naming: 'Drama3-{line}-{take}-{seed}',
+};
+function voiceKey(task) {
+  return task.refs.length ? JSON.stringify(task.refs.map((id, i) => [id, task.transcripts[i]])) : 'default';
+}
+const autoVoice = new SmartWarmup({
+  ready: () => workspaceLoaded && serviceState?.ready && !voiceWarming && !pending.size &&
+    !active.size && serviceState.placement?.device !== 'cpu' && !resizing && !batchLanes && serviceState.residency?.idle_s !== 0 &&
+    (!serviceState.residency || serviceState.residency.phase === 'resident'),
   changed: paintService,
-  failed: (error) => notify('音色预热失败。' + error.message),
-  async resolve() {
-    if (serviceState.residency?.idle_s === 0) return null;
-    const task = prepare();
-    return task.refs.length ? { references: await engine.references(task) } : {};
+  async resolve(key) {
+    if (key === 'default') return {};
+    const pairs = JSON.parse(key);
+    if (pairs.some(([id, text]) => refDB.get(id)?.dataset.transcript !== text)) return null;
+    return {references: await engine.references({
+      refs: pairs.map(([id]) => id), transcripts: pairs.map(([, text]) => text),
+    })};
   },
 });
 function selectVoiceWarmup() {
@@ -741,22 +736,24 @@ function selectVoiceWarmup() {
 function paintService() {
   autoVoice.resume();
   const s = serviceState;
-  $('engineSettings').hidden = !s?.workspace;
+  $('engineSettings').hidden = !workspaceLoaded;
   const starting = s?.warmup?.phase === 'warming';
-  const warming = starting || voiceWarming || (!!s?.ready && autoVoice.pending);
+  const warming = starting || voiceWarming;
   const disabled = !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
   generate.disabled = disabled;
-  generate.textContent = warming ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
+  generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
   generate.setAttribute('aria-busy', String(warming));
   $('warmup').disabled = disabled || s?.residency?.idle_s === 0;
   $('warmup').textContent = voiceWarming ? '预热中' : '预热';
   const policy = $('residency');
   policy.hidden = starting || !s?.idle_control;
-  if (!policy.disabled) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
+  $('idleLabel').hidden = policy.hidden;
+  if (!$('settings').open) policy.value = s?.residency?.idle_s == null ? 'resident' : 'idle';
   const mode = $('mode');
   const phase = s?.residency?.phase;
   if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
+  else if (autoVoice.running) mode.textContent = '正在准备参考音频';
   else if (warming) mode.textContent = '预热中';
   else if (!s?.ready) mode.textContent = '引擎未连接';
   else if (phase === 'restoring') mode.textContent = '正在恢复显存';
@@ -772,6 +769,10 @@ async function status() {
   const probe = (currentProbe = engine.health());
   const state = await probe.catch(() => null);
   if (probe !== currentProbe) return;
+  if (state && serviceState && (state.instance_id !== serviceState.instance_id ||
+    state.residency?.releases !== serviceState.residency?.releases)) autoVoice.reset();
+  else if (state && state.prefix_cache?.evictions !== serviceState?.prefix_cache?.evictions)
+    autoVoice.recent.clear();
   serviceState = state;
   if (state) asr = !!state.asr;
   paintService();
@@ -783,11 +784,13 @@ document.addEventListener('visibilitychange', () => {
 });
 $('warmup').onclick = async () => {
   if (pending.size || active.size) return notify('请在队列空闲时预热');
+  autoVoice.interrupt();
   voiceWarming = true;
   paintService();
   try {
     const task = prepare();
     await engine.run({ ...task, text: '你好，欢迎来试听。' }, AbortSignal.timeout(120000), null, true);
+    autoVoice.remember(voiceKey(task));
     notify('预热完成');
   } catch (e) {
     notify(e.message);
@@ -810,13 +813,6 @@ function prepare(input = draft()) {
     : '默认音色';
   return item;
 }
-$('stream').onclick = () => {
-  const b = $('stream');
-  const enabled = b.getAttribute('aria-pressed') !== 'true';
-  b.setAttribute('aria-pressed', enabled);
-  if (!enabled) stopLive();
-};
-
 function bindFilter(field, refresh) {
   let composing = false,
     committed = null;
@@ -836,7 +832,9 @@ function bindFilter(field, refresh) {
   };
 }
 function saveAudio(t) {
-  save(t.audio, 'Drama3-' + pad(t.line) + '-' + t.round + variant(t) + '-' + t.seed + '.wav');
+  const fields = {line:pad(t.line), take:t.round + variant(t), seed:t.seed, speaker:t.actor, text:t.text};
+  const name = preferences.naming.replace(/\{(\w+)\}/g, (raw, k) => Object.hasOwn(fields, k) ? fields[k] : raw);
+  save(t.audio, name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,160) + '.wav');
 }
 function variant(t) {
   return String.fromCharCode(64 + t.n);
@@ -1190,6 +1188,7 @@ function enqueue(t) {
   unfinished.delete(t);
   delete t.error;
   t.job = 'waiting';
+  autoVoice.interrupt();
   pending.add(t);
   byLine.set(t.line, (byLine.get(t.line) || 0) + 1);
 }
@@ -1253,6 +1252,7 @@ function pump() {
       })
       .then((result) => {
         if (active.get(t) !== controller) return;
+        autoVoice.remember(voiceKey(t));
         Object.assign(t, result);
         complete(t, null);
       })
@@ -1264,7 +1264,7 @@ function pump() {
       });
   }
   queueLabel();
-  if (autoVoice.pending) paintService();
+  paintService();
 }
 function jobRow(t, info) {
   const row = el('div', 'take');
@@ -1312,7 +1312,6 @@ function counts() {
         count = n;
         counts();
         paintService();
-        $('stream').textContent = n > 1 ? '边生成边听首条' : '边生成边听';
       }),
     ),
   );
@@ -1379,7 +1378,8 @@ function submit(items, copies, source = null) {
   }
   if (!source && !scriptMode) current = batch[0].line;
   if (!source) {
-    draft().seed = seed >>> 0;
+    draft().seed = preferences.seed === 'random' ? crypto.getRandomValues(new Uint32Array(1))[0]
+      : preferences.seed === 'fixed' ? base.seed : seed >>> 0;
     $('seed').value = draft().seed;
   }
   if (stay && matched === all) matched = all.slice();
@@ -1407,7 +1407,7 @@ function submit(items, copies, source = null) {
   persist(batch);
   if (
     !pendingStream &&
-    $('stream').ariaPressed === 'true' &&
+    preferences.stream &&
     !playing &&
     !stream.playing &&
     !active.size &&
@@ -1448,11 +1448,33 @@ production({
   refDB,
   notify,
   submit,
-  busy: () => pending.size || active.size || voiceWarming || autoVoice.pending || resizing,
+  preferences,
+  async save(values) {
+    if (serviceState?.idle_control && (serviceState.residency?.idle_s == null) !== values.resident) {
+      const response = await fetch('/preview/residency', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({resident:values.resident}),
+      });
+      if (!response.ok) throw Error('显存策略切换失败');
+      await status();
+    }
+    await referenceAPI({action:'preferences', values}, lang);
+    if (values.warm !== preferences.warm) {
+      autoVoice.reset(values.warm);
+      selectVoiceWarmup();
+    }
+    if (values.copies !== preferences.copies) count = values.copies;
+    Object.assign(preferences, values);
+    counts();
+    shelf.translate();
+    paintService();
+  },
+  busy: () => pending.size || active.size || voiceWarming || resizing,
+  pause: () => { autoVoice.reset(); voiceWarming = true; paintService(); },
   async reset() {
     await status();
-    autoVoice.select(null);
+    voiceWarming = false;
     selectVoiceWarmup();
+    paintService();
   },
 });
 function insert(tag) {
@@ -1862,6 +1884,12 @@ $('pack').onclick = async () => {
 
 async function init() {
   await status();
+  try {
+    Object.assign(preferences, (await referenceAPI({action:'preferences'}, lang)).values);
+    count = preferences.copies;
+    autoVoice.reset(preferences.warm);
+    $('stream').checked = preferences.stream;
+  } catch (e) { notify(e.message); }
   try {
     const { items } = await referenceAPI({ action: 'catalog' }, lang);
     for (const item of items) addRef(item);

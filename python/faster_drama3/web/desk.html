@@ -54,10 +54,7 @@
         ><button id="record" title="仅记录页面操作类型和耗时，不记录输入内容和音频">性能记录</button
         ><button id="saveTrace" hidden>导出记录</button></div
       ><small id="saveState"></small
-      ><select id="residency" aria-label="显存管理" hidden
-        ><option value="resident">显存常驻</option
-        ><option value="idle">空闲 60 秒释放</option></select
-      ><button id="engineSettings" hidden>推理设置</button><button class="ghost" id="theme" title="明暗切换"></button
+      ><button id="engineSettings" hidden>设置</button><button class="ghost" id="theme" title="明暗切换"></button
     ></header>
     <main
       ><aside class="stack" id="side">
@@ -116,8 +113,7 @@
           <button id="detectRoles" hidden></button>
           <div class="act"
             ><div class="switch" id="counts"></div
-            ><button id="stream" aria-pressed="false" title="批量时只播放第一条，其他条目继续生成">边生成边听</button
-            ><button id="sampling" title="调整同一句话不同版本的变化幅度">表现变化</button><div class="grow"></div><small id="seedlabel">种子</small
+            ><div class="grow"></div><small id="seedlabel">种子</small
             ><input type="number" id="seed" required min="0" max="4294967295" aria-label="种子" /><button
               class="ghost"
               id="random"
@@ -183,9 +179,28 @@
       ></dialog
     >
     <dialog class="prefs" id="settings">
-      <form id="engineForm">
-        <div class="head"><h2>推理设置</h2><button type="button" data-dismiss>关闭</button></div>
+      <div class="head"><h2>设置</h2><button data-dismiss>关闭</button></div>
+      <nav id="prefTabs" class="row">
+        <button data-page="general">生成与播放</button><button data-page="compute">推理引擎</button>
+        <button data-page="imports">参考与导出</button><button data-page="advanced">高级</button>
+      </nav>
+      <section id="general">
+        <label>生成时播放<input type="checkbox" id="stream" /></label>
+        <small>批量生成时只播放第一条。</small>
+        <label>默认生成数量<select id="defaultCopies"><option value="1">1 版</option><option value="3">3 版</option><option value="5">5 版</option></select></label>
+        <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">保持不变</option></select></label>
+        <label>当前台词的采样参数<button id="sampling">表现变化</button></label>
+      </section>
+      <section id="compute" hidden>
+        <label>参考预热<select id="warmMode"><option value="smart">智能预热</option><option value="current">仅当前参考</option><option value="off">关闭</option></select></label>
+        <small id="warmHint"></small>
+        <label>启动时预热参考缓存<input id="startup" type="checkbox" /></label>
+        <label id="idleLabel">显存管理<select id="residency" aria-label="显存管理" hidden
+        ><option value="resident">显存常驻</option
+        ><option value="idle">空闲 60 秒释放</option></select></label>
+        <form id="engineForm">
         <label>模型<select id="modelFile"></select></label>
+        <div class="row"><button type="button" id="folderModels">打开模型目录</button><button type="button" id="scanModels">刷新模型列表</button></div>
         <small id="modelHint"></small>
         <label>运行设备<select id="device"><option value="cuda">NVIDIA 显卡</option><option value="cpu">仅 CPU</option></select></label>
         <label>显存预算<select id="budget"><option value="0">自动</option><option value="4096">4 GiB</option><option value="6144">6 GiB</option><option value="-1">自定义</option></select></label>
@@ -194,8 +209,26 @@
         <small id="planHint"></small>
         <label>上下文长度<input id="positions" type="number" min="1" max="12288" required /></label>
         <small>较长台词和多条参考需要更长的上下文，会增加显存占用。</small>
-        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">应用设置</button></div>
+        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">重新加载引擎</button></div>
       </form>
+      </section>
+      <section id="imports" hidden>
+        <label>后台自动转写<input id="autoAsr" type="checkbox" /></label>
+        <small>关闭后可手动转写单条录音。目录导入优先使用同名文本或 JSONL 标注。</small>
+        <label>音频字段<input id="audioKey" maxlength="120" /></label>
+        <label>台词字段<input id="textKey" maxlength="120" /></label>
+        <label>标注匹配<select id="match"><option value="path">相对路径</option><option value="stem">文件名（忽略目录）</option></select></label>
+        <label>单条下载文件名<input id="naming" maxlength="120" /></label>
+        <small>{speaker} 角色　{text} 台词　{seed} 种子　{line} 序号　{take} 版本</small>
+        <small id="exampleName"></small>
+      </section>
+      <section id="advanced" hidden>
+        <strong>导入 fd3-server 参数</strong>
+        <textarea id="cliArgs" rows="4" placeholder="--vram 6G --sessions 1 --positions 512"></textarea>
+        <small>仅解析显存、并行数和上下文长度。检查后点「重新加载引擎」生效。</small>
+        <button id="parseArgs">填入推理设置</button><small id="argError" role="status"></small>
+      </section>
+      <div class="row"><small id="prefStatus" class="grow" role="status"></small><button id="savePrefs" class="primary">保存偏好</button></div>
     </dialog>
     <dialog class="prefs" id="variation">
       <form id="samplingForm">
@@ -237,6 +270,7 @@
       <strong id="clip-name"></strong>
       <audio controls id="quick-play"></audio>
       <small id="cue-tip"></small>
+      <button id="singleAsr" type="button" hidden>转写这条录音</button>
       <textarea id="words" rows="2" dir="auto"></textarea>
       <div class="line">
         <label for="role" data-label="role">说话人</label

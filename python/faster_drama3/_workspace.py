@@ -18,9 +18,16 @@ class Workspace:
         self.lock = Lock()
         self.users = 0
         self.changing = False
-        self.models = {}
         initial = Path(resolve_model(args["model"])).resolve()
-        self.models[initial.name] = str(initial)
+        self.initial = initial
+        self.scan()
+        self.selection = dict(model=initial.name, device=args["device"], vram=args["vram_mib"],
+                              parallel=0 if args.get("elastic") else args["sessions"],
+                              positions=args["positions"])
+
+    def scan(self):
+        initial = self.initial
+        models = {initial.name: str(initial)}
         for artifact in ARTIFACTS.values():
             try:
                 registered = Path(resolve_model(artifact.name))
@@ -28,11 +35,10 @@ class Workspace:
                 registered = initial.parent / artifact.file
             for path in (initial.parent / artifact.file, registered):
                 if path.is_file() and path.stat().st_size == artifact.size:
-                    self.models.setdefault(artifact.file, str(path.resolve()))
+                    models.setdefault(artifact.file, str(path.resolve()))
                     break
-        self.selection = dict(model=initial.name, device=args["device"], vram=args["vram_mib"],
-                              parallel=0 if args.get("elastic") else args["sessions"],
-                              positions=args["positions"])
+        self.models = models
+        return {"models": list(models)}
 
     def cpu_fallback(self):
         self.args.pop("elastic", None)
@@ -62,6 +68,18 @@ class Workspace:
 
     def apply(self, server, body):
         pool = server.pool
+        if body == {"action": "open_models"}:
+            import os
+            if os.name != "nt":
+                raise Problem("请手动打开模型目录")
+            try:
+                os.startfile(str(Path(self.models[self.selection["model"]]).parent))
+            except OSError as exc:
+                raise Problem("无法打开模型目录") from exc
+            return {"opened": True}
+        if body == {"action": "scan"}:
+            with self.lock:
+                return self.scan()
         if set(body) == {"batch"}:
             n = body["batch"]
             if type(n) is not int or not 1 <= n <= 8:

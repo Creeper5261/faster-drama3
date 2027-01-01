@@ -165,7 +165,8 @@ def _query(db, action, item):
             LEFT JOIN clip_metadata m ON m.id=r.id ORDER BY r.rowid DESC""")]}
     if action == "next":
         return db.execute("""SELECT r.id, r.wav FROM pending p JOIN recordings r ON p.id=r.id
-                             WHERE p.failed=0 ORDER BY p.priority DESC, p.rowid LIMIT 1""").fetchone()
+                             WHERE p.failed=0 AND (? OR p.priority=1)
+                             ORDER BY p.priority DESC, p.rowid LIMIT 1""", (item is not False,)).fetchone()
     if action == "finish":
         key, text = item
         if not text:
@@ -225,7 +226,20 @@ def _query(db, action, item):
 def references(directory, body):
     action = body.get("action")
     item = None
-    if action == "palette" and set(body) in ({"action", "kind"}, {"action", "kind", "groups", "changes", "version", "affected"}):
+    if action == "preferences" and set(body) in ({"action"}, {"action", "values"}):
+        item = body.get("values", {})
+        if "values" in body:
+            if (not isinstance(item, dict) or set(item) != {
+                    "resident", "stream", "startup", "asr", "warm", "seed", "copies", "audioKey", "textKey", "match", "naming"}
+                    or any(type(item[k]) is not bool for k in ("resident", "stream", "startup", "asr"))
+                    or item["warm"] not in ("smart", "current", "off")
+                    or item["seed"] not in ("random", "increment", "fixed")
+                    or type(item["copies"]) is not int or item["copies"] not in (1, 3, 5)
+                    or item["match"] not in ("path", "stem")
+                    or any(not isinstance(item[k], str) or not item[k].strip() or len(item[k]) > 120
+                           for k in ("audioKey", "textKey", "naming"))):
+                raise Problem("无效的工作台设置")
+    elif action == "palette" and set(body) in ({"action", "kind"}, {"action", "kind", "groups", "changes", "version", "affected"}):
         item = body
     elif (action == "save" and set(body) - {"filename"} == {"action", "name", "audio", "transcript"}
             or action == "enqueue" and set(body) - {"filename"} == {"action", "name", "audio"}):
@@ -298,6 +312,12 @@ def _run(directory, action, item=None):
             return {"items": []}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "references.sqlite3", timeout=2)) as db, db:
+            if action == "preferences":
+                db.execute("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, data TEXT)")
+                if item:
+                    db.execute("INSERT OR REPLACE INTO preferences VALUES(1, ?)", (json.dumps(item),))
+                row = db.execute("SELECT data FROM preferences WHERE id=1").fetchone()
+                return {"values": json.loads(row[0]) if row else {}}
             db.execute("PRAGMA foreign_keys = ON")
             if action == "save_preset" or (action == "palette" and "groups" in item):
                 db.execute("BEGIN IMMEDIATE")
@@ -338,7 +358,7 @@ class TranscriptionQueue:
                         self.stop.wait(.2)
                         continue
                     try:
-                        row = _run(directory, "next")
+                        row = _run(directory, "next", getattr(server, "auto_asr", True))
                         if not row:
                             break
                         key, wav = row

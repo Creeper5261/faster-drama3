@@ -36,7 +36,7 @@ export function showSampling(s) {
   $('sampling').textContent = ['变化较小', '表现变化', '变化较大'][preset(s)] || '自定义采样';
 }
 
-export function production({ state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
+export function production({ preferences, save, pause, state, reset, busy, draft, refDB, bank, clipLabel, submit, notify, count }) {
   document.querySelectorAll('[data-dismiss]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   const device = $('device'),
     lanes = $('lanes'),
@@ -55,13 +55,103 @@ export function production({ state, reset, busy, draft, refDB, bank, clipLabel, 
           : '固定并行会占用额外显存，可能降低单条速度。';
   }
   device.onchange = budget.onchange = lanes.onchange = explain;
+  const fields = {stream:'stream', seed:'seedPolicy', copies:'defaultCopies', warm:'warmMode',
+    startup:'startup', asr:'autoAsr', audioKey:'audioKey', textKey:'textKey', match:'match', naming:'naming'};
+  function page(id) {
+    for (const tab of $('prefTabs').children) {
+      $(tab.dataset.page).hidden = tab.dataset.page !== id;
+      tab.setAttribute('aria-pressed', String(tab.dataset.page === id));
+    }
+  }
+  for (const tab of $('prefTabs').children) tab.onclick = () => page(tab.dataset.page);
+  $('warmMode').onchange = () => {
+    $('warmHint').textContent = {
+      smart:'空闲时准备最近选过的参考，优先当前选择。生成任务随时优先。',
+      current:'只准备当前选择的参考，切换后取消上一次预热。',
+      off:'点击生成时再处理参考。仍可手动预热。',
+    }[$('warmMode').value];
+  };
+  $('naming').oninput = () => {
+    const example = {speaker:'小雨', text:'你好', seed:17, line:'01', take:'1A'};
+    $('exampleName').textContent = '预览　' + $('naming').value.replace(/\{(\w+)\}/g,
+      (raw, k) => Object.hasOwn(example,k) ? example[k] : raw) + '.wav';
+  };
+  $('savePrefs').onclick = async () => {
+    const values = {};
+    for (const [key, id] of Object.entries(fields)) {
+      const el = $(id);
+      values[key] = el.type === 'checkbox' ? el.checked : el.value.trim();
+      if (values[key] === '') return void ($('prefStatus').textContent = '请填写参考与导出中的字段');
+    }
+    values.resident = $('idleLabel').hidden ? preferences.resident : $('residency').value === 'resident';
+    values.copies = +values.copies;
+    $('savePrefs').disabled = true;
+    try {
+      await save(values);
+      $('settings').close();
+      notify('偏好已保存');
+    } catch (err) {
+      $('prefStatus').textContent = err.message;
+    } finally {
+      $('savePrefs').disabled = false;
+    }
+  };
+  function models(names, current) {
+    $('modelFile').replaceChildren(...names.map((m) => new Option(m, m)));
+    $('modelFile').value = names.includes(current) ? current : names[0];
+    $('modelHint').textContent = '放入官方 Q4_K 或 Q8_0 GGUF 后刷新列表。';
+  }
+  $('folderModels').onclick = async () => {
+    try { await configure({action:'open_models'}); }
+    catch (e) { $('modelHint').textContent = e.message; }
+  };
+  $('scanModels').onclick = async () => {
+    try {
+      const result = await configure({action:'scan'});
+      state().workspace.models = result.models;
+      models(result.models, $('modelFile').value);
+      $('modelHint').textContent = '找到 ' + result.models.length + ' 个可用模型';
+    } catch (e) { $('modelHint').textContent = e.message; }
+  };
+  $('parseArgs').onclick = () => {
+    const text = $('cliArgs').value.trim().replace(/^fd3-server(?:\.exe)?\s+/, '');
+    const tokens = text.split(/\s+/);
+    const pairs = new Map();
+    for (let i=0; i<tokens.length; i+=2) {
+      const key = tokens[i], raw = tokens[i+1] || '';
+      const vram = key === '--vram' || key === '--vram-mib';
+      const n = Number.parseInt(raw,10) * (/[Gg]$/.test(raw) ? 1024 : 1);
+      if (!(vram ? /^\d+[gGmM]?$/.test(raw) && n <= 131072 :
+          /^\d+$/.test(raw) && (key === '--sessions' ? [1,2,4,8].includes(n) :
+            key === '--positions' && n >= 1 && n <= 12288)))
+        return void ($('argError').textContent = '不支持的参数或数值：' + key);
+      pairs.set(vram ? 'cap' : key === '--sessions' ? 'lanes' : 'positions', n);
+    }
+    for (const [id, n] of pairs) {
+      if (id === 'cap') budget.value = [0,4096,6144].includes(n) ? n : -1;
+      $(id).value = n;
+    }
+    explain();
+    page('compute');
+    $('argError').textContent = '';
+  };
   $('engineSettings').onclick = () => {
+    for (const [key, id] of Object.entries(fields)) {
+      const el = $(id);
+      if (el.type === 'checkbox') el.checked = preferences[key];
+      else el.value = preferences[key];
+    }
+    $('warmMode').onchange();
+    $('naming').oninput();
+    $('prefStatus').textContent = '';
+    $('residency').value = state()?.residency?.idle_s == null ? 'resident' : 'idle';
+    page('general');
     const w = state()?.workspace;
+    $('engineForm').hidden = !w;
+    $('parseArgs').disabled = !w;
+    $('settings').showModal();
     if (!w) return;
-    $('modelFile').replaceChildren(...w.models.map((m) => new Option(m, m)));
-    $('modelFile').value = w.model;
-    $('modelHint').textContent =
-      w.models.length === 1 ? '可将另一精度的官方 GGUF 放到同一目录，重启后选择。' : '';
+    models(w.models, w.model);
     device.value = w.device;
     budget.value = [0, 4096, 6144].includes(w.vram) ? w.vram : -1;
     cap.value = w.vram || 4096;
@@ -69,7 +159,6 @@ export function production({ state, reset, busy, draft, refDB, bank, clipLabel, 
     $('positions').value = w.positions;
     $('engineNote').textContent = '应用后将重新加载本地引擎';
     explain();
-    $('settings').showModal();
   };
   $('engineForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -79,6 +168,7 @@ export function production({ state, reset, busy, draft, refDB, bank, clipLabel, 
     note.textContent = '正在加载…';
     const form = e.currentTarget;
     form.inert = true;
+    pause();
     try {
       await configure({
         model: $('modelFile').value,

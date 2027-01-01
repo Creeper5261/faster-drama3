@@ -14,11 +14,11 @@ export function folderEntries(files) {
   return audio.map((entry) => ({ ...entry, note: notes.get(entry.name) }));
 }
 
-export function annotations(source) {
+export function annotations(source, {audioKey = 'audio', textKey = 'text'} = {}) {
   const notes = new Map();
   for (const line of source.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const { audio, text } = JSON.parse(line);
+    const { [audioKey]: audio, [textKey]: text } = JSON.parse(line);
     if (typeof audio !== 'string' || typeof text !== 'string' || !text.trim()) continue;
     const key = audio.replaceAll('\\', '/').replace(/\.[^./]+$/, '');
     if (notes.has(key) && notes.get(key) !== text.trim()) throw new Error('duplicate');
@@ -27,7 +27,23 @@ export function annotations(source) {
   return notes;
 }
 
-export function matchNotes(notes, entries) {
+export function matchNotes(notes, entries, mode = 'path') {
+  if (mode === 'stem') {
+    const index = new Map(), result = new Map();
+    for (const [path,text] of notes) {
+      const stem = path.split('/').pop();
+      index.set(stem, index.has(stem) ? null : text);
+    }
+    const seen = new Map();
+    for (const {name} of entries) {
+      const stem = name.split('/').pop();
+      if (!index.get(stem)) continue;
+      if (seen.has(stem)) result.delete(seen.get(stem));
+      else result.set(name, index.get(stem));
+      seen.set(stem,name);
+    }
+    return result;
+  }
   const names = new Set(entries.map((e) => e.name)),
     result = new Map();
   for (const [path, text] of notes) {
@@ -86,14 +102,14 @@ export function recordings($, t, hooks) {
     $('notes').value = '';
     try {
       if (file.size > 64 * 1024 * 1024) throw new Error();
-      notes = annotations(await file.text());
+      notes = annotations(await file.text(), hooks.preferences?.());
       if (!notes.size) throw new Error();
       $('notes-status').textContent = notes.size + t(' labels · choose folder', ' 条标注，再选文件夹');
     } catch {
       notes.clear();
       $('notes-status').textContent = t(
         'Expected JSONL with audio and text',
-        '请选含 audio 和 text 的 JSONL（最多 64 MiB）',
+        '请检查 JSONL 字段与设置是否一致（最多 64 MiB）',
       );
     }
   };
@@ -266,9 +282,9 @@ export function recordings($, t, hooks) {
       (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
     const waiting = all.filter((o) => !o.dataset.transcript && !o.dataset.failed);
     $('queue-info').textContent = waiting.length
-      ? t('Transcribing · ', '后台转写中 · 剩余 ') + waiting.length
+      ? (hooks.preferences?.().asr === false ? '待填写原话 · ' : t('Transcribing · ', '后台转写中 · 剩余 ')) + waiting.length
       : '';
-    if (hooks.asr() && waiting.length && !timer) timer = setTimeout(refresh, 1800);
+    if (hooks.asr() && waiting.length && !timer && (hooks.preferences?.().asr !== false || (panel.open && !original && $('singleAsr')?.hidden && !active?.dataset.failed))) timer = setTimeout(refresh, 1800);
     empty.textContent = visible.length
       ? ''
       : all.length
@@ -329,7 +345,10 @@ export function recordings($, t, hooks) {
       const data = await library({ action: 'read', id: opt.value.slice(1) }, t, signal);
       if (signal.aborted) return;
       original = data.transcript;
-      if (!original && hooks.asr()) {
+      const manual = $('singleAsr');
+      if (manual) manual.hidden = !!original || !hooks.asr() || hooks.preferences?.().asr !== false;
+      const prioritize = () => {
+        if (manual) manual.hidden = true;
         message.textContent = t(
           'Next in line. You can enter the words now.',
           '已优先转写，也可以直接填写原话。',
@@ -337,12 +356,15 @@ export function recordings($, t, hooks) {
         library({ action: 'priority', id: opt.value.slice(1) }, t, signal)
           .then(() => {
             opt.dataset.failed = '';
+            if (!timer) timer = setTimeout(refresh, 600);
             render();
           })
           .catch((err) => {
             if (!signal.aborted) message.textContent = err.message;
           });
-      }
+      };
+      if (manual) manual.onclick = prioritize;
+      if (!original && hooks.asr() && hooks.preferences?.().asr !== false) prioritize();
       const parsed = parseCue(original);
       role.value = parsed.role;
       mood.value = parsed.mood;
@@ -446,7 +468,7 @@ export function recordings($, t, hooks) {
     let done = 0,
       failed = 0;
     const names = new Set(options().map((o) => o.dataset.name));
-    const matched = matchNotes(notes, entries);
+    const matched = matchNotes(notes, entries, hooks.preferences?.().match);
     notes.clear();
     $('notes-status').textContent = '';
     for (const { file, name, note } of entries) {
@@ -531,7 +553,7 @@ export function recordings($, t, hooks) {
       words.ariaLabel = t('Spoken words', '录音原话');
       $('folder-tip').textContent =
         t('Up to 30 s each. Matching .txt or .lab first. ', '每段最长 30 秒，优先读取同名 .txt 或 .lab。') +
-        (hooks.asr()
+        (hooks.preferences?.().asr === false ? '后台转写已关闭，可手动填写原话。' : hooks.asr()
           ? t('Once uploaded, clips transcribe in the background.', '上传后后台转写，点击录音优先处理。')
           : t('Transcription off.', '未启用转写。'));
       update();

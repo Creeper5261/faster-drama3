@@ -157,3 +157,12 @@ test('custom shortcuts and scoped editing protect surrounding text', () => {
   const edit = cueEdit(text, 3, 3, '<slow>');
   assert.equal(text.slice(0,edit.start) + edit.token + text.slice(edit.end), text);
 });
+
+test('user-defined fields and unambiguous filename matching', () => {
+  const notes = annotations('{"wav":"a/1.wav","words":"hello"}', {audioKey:'wav',textKey:'words'});
+  const entries = [{name:'b/1'}];
+  assert.deepEqual([...matchNotes(notes, entries, 'stem')], [['b/1','hello']]);
+  assert.equal(matchNotes(notes, [...entries,{name:'c/1'}], 'stem').size, 0);
+  notes.set('c/1','other');
+  assert.equal(matchNotes(notes, entries, 'stem').size, 0);
+});

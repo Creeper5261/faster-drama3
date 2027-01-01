@@ -45,6 +45,24 @@ class Deadline(TimeoutError):
     """The utterance deadline expired, independently of the socket timeout."""
 
 
+def _short_references(settings):
+    """Do not occupy a foreground lane with an uninterruptible long CPU encode."""
+    import io
+    import wave
+
+    for reference in settings.get("references", ()):
+        if isinstance(reference, str):
+            continue
+        try:
+            with wave.open(io.BytesIO(reference[0])) as wav:
+                # CudaReference::max_frames, codec hop and native sample rate.
+                if wav.getnframes() * 44100 > 192 * 2048 * wav.getframerate():
+                    return False
+        except (EOFError, wave.Error):
+            return False
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 10
@@ -157,8 +175,33 @@ class Handler(BaseHTTPRequestHandler):
         buffered = req.fmt != "pcm" or self.headers.get("X-FD3-Complete") == "1"
         if buffered and "max_frames" not in req.settings:
             req.settings["complete"] = True
-        finish = self.server.pool.speak(req.text, output.write, wait_s=wait,
-                                        cancelled=self._cancelled, **req.settings)
+        server = self.server
+        speculative = server.preview_library and self.headers.get("X-FD3-Warmup") == "1"
+        if speculative and not _short_references(req.settings):
+            return self._headers(204, mime, 0)
+        cancelled = self._cancelled
+        if server.preview_library:
+            with server.priority_lock:
+                if speculative:
+                    if server.foreground or server.priming or req.settings.get("max_frames") != 1:
+                        raise Busy("引擎忙")
+                    server.priming = True
+                    epoch = server.generation
+                    cancelled = lambda: epoch != server.generation or self._cancelled()
+                    wait = 0
+                else:
+                    server.foreground += 1
+                    server.generation += 1
+        try:
+            finish = server.pool.speak(req.text, output.write, wait_s=wait,
+                                      cancelled=cancelled, **req.settings)
+        finally:
+            if server.preview_library:
+                with server.priority_lock:
+                    if speculative:
+                        server.priming = False
+                    else:
+                        server.foreground -= 1
         if self._cancelled():
             raise ConnectionAbortedError
         if finish == Finish.CANCELLED:
@@ -317,6 +360,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
             result = references(self.server.preview_library, body)
             queue = self.server.import_queue
+            if body["action"] == "preferences":
+                self.server.auto_asr = result["values"].get("asr", True)
+                if queue and self.server.auto_asr and "values" in body:
+                    queue.wake.set()
             if queue and (body["action"] in ("enqueue", "priority") or
                           body["action"] == "catalog" and any(not r["transcript"] and not r["failed"]
                                                               for r in result["items"])):
@@ -448,6 +495,11 @@ class Server(ThreadingHTTPServer):
                        else dict(phase="skipped", mode="off"))
         self.idle_control = idle_control
         self.preview_library = preview_library
+        self.auto_asr = True
+        self.foreground = 0
+        self.generation = 0
+        self.priming = False
+        self.priority_lock = Lock()
         self.transcriber = transcriber
         self.asr_lock = Lock()
         self.instance_id = uuid4().hex
@@ -672,6 +724,12 @@ def _run(args):
         raise ValueError("Expected port 0 to 65535")
     voices = args.pop("voices_dir")
     preview_library = args.pop("preview_library", None)
+    preferences = {}
+    if preview_library:
+        from ._references import references
+        preferences = references(preview_library, {"action": "preferences"})["values"]
+        if not preferences.get("startup", True):
+            icl = "off"
     release_warmup = args.get("idle_s") == 0
     idle_control = args["device"] == "cuda" and args.get("idle_s") is None
     owner = None
@@ -705,6 +763,7 @@ def _run(args):
                     transcriber=transcriber, idle_control=idle_control, preview_library=preview_library,
                     startup_slots=slots) as server:
             server.workspace = workspace
+            server.auto_asr = preferences.get("asr", True)
             port = server.server_port
             if owner is not None:
                 server.watch_stdin(owner)
@@ -733,6 +792,8 @@ def _run(args):
                     elapsed = round((monotonic() - began) * 1000, 1)
                 else:
                     elapsed = 0
+                if server.idle_control and preferences.get("resident") is False:
+                    pool._set_idle_timeout(60)
                 server.warmup = dict(phase="ready" if mode != "off" else "skipped", mode=mode,
                                      elapsed_ms=elapsed)
                 if listener.is_alive():

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { VoiceWarmup } from '../python/faster_drama3/web/voice-warmup.js';
+import { SmartWarmup, VoiceWarmup } from '../python/faster_drama3/web/voice-warmup.js';
 
 function fixture(t) {
   let active = false;
@@ -87,5 +87,45 @@ test('a later selection aborts a warmup that has already reached the service', a
   assert.ok(warm.pending);
   await sleep(15);
   assert.deepEqual(errors, []);
+  assert.equal(warm.pending, false);
+});
+
+test('smart warmup snapshots, favors the selection and yields to real work', async t => {
+  const calls = [];
+  let ready = true;
+  const warm = new SmartWarmup({
+    ready: () => ready,
+    changed: () => warm.resume(),
+    resolve: key => ({ voice: key }),
+  });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const key = JSON.parse(init.body).voice;
+    calls.push(key);
+    if (key === 'B' && calls.length === 2)
+      await new Promise((_,reject) => init.signal.addEventListener('abort', () => reject(Error())));
+    return new Response(new Uint8Array(4));
+  });
+  warm.select('A');
+  await sleep(260);
+  warm.select('B');
+  await sleep(260);
+  warm.select('A');
+  assert.equal(warm.current, false);
+  assert.equal(warm.running.key, 'B');
+  ready = false;
+  warm.interrupt();
+  warm.select('C');
+  warm.select('D');
+  warm.select('C');
+  await sleep(240);
+  assert.deepEqual(calls, ['A','B']);
+  ready = true;
+  warm.resume();
+  await sleep(800);
+  assert.deepEqual(calls, ['A','B','C','D','B']);
+  warm.select('A');
+  assert.equal(warm.pending, false);
+  warm.reset('off');
+  warm.select('E');
   assert.equal(warm.pending, false);
 });

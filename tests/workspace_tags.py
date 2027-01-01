@@ -56,6 +56,10 @@ def exercise(port):
             page.get_by_role("button", name=section).click()
             click(manager, "＋ 新建分组")
             form.locator("input").fill("场景")
+            for dark in (True, False):
+                page.evaluate("v => document.body.classList.toggle('dark', v)", dark)
+                assert form.locator(".cuePrimary").evaluate(
+                    "b => getComputedStyle(b).color !== getComputedStyle(b).backgroundColor")
             click(form, "新建")
             add(tag)
             save()

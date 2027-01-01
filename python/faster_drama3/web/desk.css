@@ -643,7 +643,7 @@ textarea::placeholder {
 .cueFooter span {
   color: var(--muted);
 }
-.cueFooter button:nth-of-type(2):not([hidden]) {
+.cueFooter button:nth-of-type(2):not([hidden], .cuePrimary) {
   color: var(--accent);
 }
 .cuePrimary,
@@ -1803,3 +1803,23 @@ a:hover,
 #voiceList .keep.on {
   color: var(--accent);
 }
+
+#settings { width: min(560px, 94vw); }
+#settings section { overflow:auto; padding:2px 6px 2px 2px; min-height:0; }
+#settings[open] { grid-template-rows:auto auto minmax(0,1fr) auto; }
+#settings #engineForm { gap:9px }
+#settings #compute { gap:10px }
+#settings #compute select, #settings #compute input[type=number] { padding:5px }
+#settings #compute .row { flex-wrap:wrap }
+#settings #compute #modelHint { margin-top:-5px }
+#settings[open], #settings section:not([hidden]) { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); }
+#settings section[hidden], #settings form[hidden], #settings label[hidden] { display:none }
+#prefTabs { flex-wrap:wrap; border-bottom:1px solid var(--line); gap:16px }
+#prefTabs button { border-radius:0; padding:0 0 8px; color:var(--muted); border-bottom:2px solid transparent }
+#prefTabs button[aria-pressed=true] { color:var(--ink); border-color:var(--accent) }
+#settings input[type=checkbox] { justify-self:end; width:17px; height:17px; accent-color:var(--accent) }
+#settings small { white-space:normal; overflow-wrap:anywhere; line-height:1.55 }
+#settings section button:not(.primary) { color:var(--accent); justify-self:end }
+#settings form { border-top:1px solid var(--line); padding-top:14px }
+#settings textarea { width:100%; background:var(--side); color:var(--ink); border:1px solid var(--line); padding:10px }
+#settings > .row:last-child { border-top:1px solid var(--line); padding-top:14px }
