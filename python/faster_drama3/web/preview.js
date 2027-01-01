@@ -1,6 +1,6 @@
 // Adapted from speech.cpp's Speak panel (see LICENSE-speech.txt).
 import { batch, releaseRows, trimmer } from './workbench.js';
-import { recordings } from './recordings.js';
+import { recordings, clipLabel } from './recordings.js';
 import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
@@ -34,13 +34,13 @@ const takes = [], pinned = [];
 let nextBatch;
 
 const labels = {
-  import: '+ 导入参考', from: '起点（秒）', to: '终点（秒）',
-  library: '参考库 · 目录导入与试听', folder: '导入文件夹', stopFolder: '本条完成后停止',
+  import: '上传音频', from: '起点（秒）', to: '终点（秒）',
+  library: '参考音频', notes: '导入台词文件 (.jsonl)', applyGuide: '选中台词中的几个字，再点耳语、放慢或重读。方括号里可照例句改写语气。', folder: '上传文件夹', stopFolder: '本条完成后停止',
   skipped: '查看跳过原因', role: '说话人', updateClip: '保存修改', useClip: '设为主参考', appendClip: '追加到组合',
   moreRefs: '追加参考', combine: '记住组合',
   pinned: '已保留', keepHint: '仅本页有效，刷新前请下载', nextBatch: '换种子再抽一批',
   one: '单条', three: '抽 3 条', five: '抽 5 条',
-  text: '试听文本', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
+  text: '配音台词', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
   seed: '随机种子', random: '随机', wav: '拖入音频或视频 · 建议选取 3–5 秒人声', transcribe: '本地转写',
   generate: '生成并播放', stop: '停止', save: '下载 WAV',
   warmup: '预热', resident: '常驻显存', idle: '空闲 60 秒释放',
@@ -64,6 +64,7 @@ const t = (en, cn) => zh ? cn : en;
 function loadPrompt(value) {
   text.value = value;
   text.setSelectionRange(0, 0);
+  text.dispatchEvent(new Event('input'));
 }
 
 function translate() {
@@ -340,7 +341,7 @@ async function preview(action) {
   const count = Number($('count').value);
   const multiple = speak && count > 1;
   const warmup = action === 'warmup';
-  const label = saved ? [voice.selectedOptions[0].dataset.name, ...selected.map(clipName)].join(' + ')
+  const label = saved ? [clipLabel(voice.selectedOptions[0].dataset), ...selected.map(clipName)].join(' + ')
     : voice.value ? voice.selectedOptions[0].textContent : wav.files[0]?.name;
   const body = {
     input: warmup ? t('This is a short warm-up.', '你好，欢迎来试听。') : text.value,
@@ -389,6 +390,7 @@ async function preview(action) {
       body.references = [saved];
       for (const id of selected) {
         const {audio, transcript} = await library({action: 'read', id}, t, signal);
+        if (!transcript) throw new Error(t('Waiting for transcript: ', '录音还在转写：') + clipName(id));
         body.references.push({audio, transcript});
       }
       if (JSON.stringify(body).length > 31 * 1024 * 1024) {
@@ -405,7 +407,7 @@ async function preview(action) {
       if (!transcript.value.trim()) throw new Error(t('Enter the transcript.', '请填写录音里的原话。'));
       if (action === 'remember') {
         const item = await library({action: 'save', name: voiceName.value, audio, transcript: transcript.value}, t, signal);
-        addFavorite(item, true);
+        addFavorite({...item, transcript: transcript.value}, true);
         saved = {audio, transcript: transcript.value};
         selected = remembered = [];
         clip = null;
@@ -485,12 +487,14 @@ async function preview(action) {
 let selected = [], remembered = [];
 
 function clipName(id) {
-  return [...$('favorites').children].find(o => o.value === '#' + id)?.dataset.name || t('Missing', '已失效');
+  const option = [...$('favorites').children].find(o => o.value === '#' + id);
+  return option ? clipLabel(option.dataset) : t('Missing', '已失效');
 }
 
 function describe(option, n) {
   option.dataset.extra = n;
-  option.textContent = option.dataset.name + (n ? t(' (' + (n + 1) + ' clips)', '（组合 ' + (n + 1) + ' 段）') : '');
+  option.title = option.dataset.name;
+  option.textContent = clipLabel(option.dataset) + (n ? t(' (' + (n + 1) + ' clips)', '（组合 ' + (n + 1) + ' 段）') : '');
 }
 
 function renderMix() {
@@ -498,10 +502,10 @@ function renderMix() {
   $('mix').hidden = !saved || (!options.length && !selected.length);
   if (!saved) return;
   const extra = $('extra');
-  extra.replaceChildren(new Option(t('Choose another recording…', '选择同一角色的其他录音…'), ''));
+  extra.replaceChildren(new Option(t('Choose another recording…', '选择其他录音…'), ''));
   for (const opt of options) {
     const id = opt.value.slice(1);
-    if (!selected.includes(id)) extra.append(new Option(opt.dataset.name, id));
+    if (!selected.includes(id)) extra.append(new Option(clipLabel(opt.dataset), id));
   }
   extra.disabled = selected.length >= 15 || extra.options.length === 1;
   releaseRows($('chosen'));
@@ -587,6 +591,8 @@ function showVoice() {
 function addFavorite(item, select = false) {
   const option = new Option(item.name, '#' + item.id);
   option.dataset.name = item.name;
+  option.dataset.transcript = item.transcript || '';
+  option.dataset.failed = item.failed ? '1' : '';
   describe(option, item.extra || 0);
   $('favorites').hidden = false;
   if (select) $('favorites').prepend(option);
@@ -617,6 +623,10 @@ async function changeVoice(remove = false) {
       const data = await library({action: 'read', id: voice.value.slice(1)}, t);
       const bytes = Uint8Array.from(atob(data.audio), c => c.charCodeAt(0));
       const {clips = [], ...ref} = data;
+      if (!ref.transcript) {
+        await library({action:'priority', id:voice.value.slice(1)}, t);
+        throw new Error(t('Transcribing. Try again shortly.', '正在优先转写，请稍后再选择这条录音。'));
+      }
       saved = ref;
       selected = remembered = clips;
       describe(voice.selectedOptions[0], clips.length);
@@ -756,8 +766,8 @@ voiceName.onkeydown = event => {
 };
 loadPrompt(examples[example][Number(zh)]);
 const shelf = recordings($, t, {
-  read: readWav, recognize, asr: () => asr, busy: () => !!job,
-  add: addFavorite, finish: renderMix,
+  read: readWav, asr: () => asr, busy: () => !!job,
+  add: addFavorite, finish: renderMix, describe,
   edited(value, words) {
     if (saved && voice.value === value) saved.transcript = transcript.value = words;
   },
@@ -782,7 +792,7 @@ const shelf = recordings($, t, {
       text.focus();
     }
     $('clip-status').textContent = t('Selected: ', '当前组合：') +
-      [voice.selectedOptions[0].dataset.name, ...selected.map(clipName)].join(' + ');
+      [clipLabel(voice.selectedOptions[0].dataset), ...selected.map(clipName)].join(' + ');
   },
 });
 translate();
@@ -804,9 +814,9 @@ fetch('/v1/audio/voices').then(async (response) => {
   }
   if (canSave) {
     try {
-      const {items} = await library({action: 'list'}, t);
+      const {items} = await library({action: 'catalog'}, t);
       for (const item of items) addFavorite(item);
-      $('library').hidden = false;
+      $('pick-folder').hidden = $('library').hidden = false;
       shelf.render();
       renderMix();
     } catch (error) { showError(error); }

@@ -116,3 +116,26 @@ test('reference cues preserve inline events and default to speaker zero', () => 
     {role:'15', mood:'好奇', words:'怎么啦？[laughs]'});
   assert.equal(cue('1',''), '<|speaker:1|> ');
 });
+
+test('localized scoped cues wrap only selected words', () => {
+  const zh = (_, cn) => cn;
+  for (const [word, tag] of [['耳语','whisper'],['放慢','slow'],['重读','emphasis']]) {
+    const open = '<' + tag + '>';
+    assert.ok(suggestions('<' + word, 3, zh).includes(open));
+    const edit = cueEdit('我说今天', 2, 4, open);
+    assert.equal(edit.token, open + '今天</' + tag + '>');
+  }
+});
+
+import { annotations, matchNotes } from '../python/faster_drama3/web/recordings.js';
+test('JSONL transcripts match by folder, never by ambiguous basename', () => {
+  const records = [{audio:'audio/A/1.wav',text:'hello'}, {audio:'audio/B/1.wav',text:'world'}];
+  const notes = annotations(records.map(r => JSON.stringify(r)).join('\n'));
+  assert.deepEqual([...matchNotes(notes,[{name:'A/1'}])], [['A/1','hello']]);
+  assert.equal(matchNotes(notes,[{name:'1'}]).size, 0);
+});
+test('mood comes after the speaker marker', () => {
+  const text = '<|speaker:1|> 你好';
+  const edit = directionEdit(text,text.length,text.length,'开心');
+  assert.equal(text.slice(0,edit.start) + edit.token + text.slice(edit.end), '<|speaker:1|> [开心]你好');
+});

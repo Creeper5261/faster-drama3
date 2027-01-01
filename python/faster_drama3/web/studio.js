@@ -4,7 +4,8 @@ const groups = [
     ['surprised', '惊讶'], ['nervous', '紧张'], ['dejected', '低落'], ['excited', '兴奋']],
   [['Delivery', '语气'], ['whispering', '小声'], ['smiling', '笑着说'], ['gentle', '温柔'],
     ['serious', '认真'], ['speaking quickly', '语速加快'], ['slowly', '慢慢地说'], ['choked up', '哽咽']],
-  [['Sounds', '动作'], ['laughs', '笑'], ['sighs', '叹气'], ['chuckles', '轻笑'], ['gasps', '倒吸一口气']],
+  [['Sounds', '动作'], ['laughs', '笑'], ['sighs', '叹气'], ['chuckles', '轻笑'], ['gasps', '倒吸一口气'],
+    ['pause', '停顿'], ['clears throat', '清嗓'], ['hesitates', '犹豫']],
 ];
 
 export function directionEdit(value, start, end, tag) {
@@ -13,6 +14,8 @@ export function directionEdit(value, start, end, tag) {
   if (delivery && start === end && start === value.length && start && !value.endsWith(']')) {
     // Typing a complete line and then choosing a mood is the common case.
     start = end = value.lastIndexOf('\n') + 1;
+    start += value.slice(start).match(/^<\|speaker:\d+\|>\s*/)?.[0].length || 0;
+    end = start;
     const existing = value.slice(start).match(/^\[([^\]]+)\]/);
     if (existing && delivery.slice(1).flat().includes(existing[1])) end += existing[0].length;
   }
@@ -35,32 +38,22 @@ export function directions(text, row, more, t) {
     b.type = 'button';
     b.textContent = t(...pair);
     b.onclick = () => {
-      const {start, end, token} = directionEdit(text.value, text.selectionStart, text.selectionEnd, b.textContent);
+      const {start, end, token} = directionEdit(text.value, text.selectionStart, text.selectionEnd, groups[2].includes(pair) ? pair[0] : b.textContent);
       text.focus({preventScroll: true});
       text.setRangeText(token, start, end, 'end');
       text.dispatchEvent(new Event('input', {bubbles: true}));
     };
     return b;
   };
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.className = 'quiet';
-  toggle.setAttribute('aria-controls', more.id);
-  function caption() {
-    toggle.setAttribute('aria-expanded', String(!more.hidden));
-    toggle.textContent = more.hidden ? t('More tags ▾', '更多标签 ▾') : t('Less ▴', '收起 ▴');
-  }
-  toggle.onclick = () => { more.hidden = !more.hidden; caption(); };
-  caption();
   const common = [groups[0][1], groups[0][2], groups[0][3], groups[1][1], groups[1][2], groups[2][2]];
-  row.replaceChildren(...common.map(button), toggle);
+  row.replaceChildren(...common.map(button));
   more.replaceChildren();
   for (const [category, ...tags] of groups) {
     const line = document.createElement('div');
     line.className = 'directions';
     const label = document.createElement('span');
     label.textContent = t(...category);
-    line.append(label, ...tags.filter(pair => !common.includes(pair)).map(button));
+    line.append(label, ...tags.map(button));
     more.append(line);
   }
 }
@@ -87,18 +80,32 @@ export function audition(audio, blob) {
 }
 
 // Examples follow Fish Audio's Drama 3 "How to direct" panel. Wording is free-form.
-const whisper = '<whisper>';
+const effects = [
+  ['<whisper>', 'Whisper', '耳语', 'Keep it quiet', '小声说', 'Tell me, ', '悄悄告诉你，', 'it was me', '是我干的'],
+  ['<slow>', 'Slow down', '放慢', 'Say it slowly', '拉慢语速', 'Take it ', '别着急，', 'step by step', '慢慢来'],
+  ['<emphasis>', 'Emphasize', '重读', 'Stress these words', '加重语气', 'I said ', '我说的是', 'today', '今天'],
+];
+const scoped = effects.map(e => e[0]);
 const speaker = i => '<|speaker:' + i + '|>';
+
+export function cueName(tag, t) {
+  const effect = effects.find(e => e[0] === tag);
+  if (effect) return t(effect[1], effect[2]);
+  const turn = tag.match(/^<\|speaker:(\d+)\|>$/);
+  if (turn) return t('Speaker ', '说话人 ') + turn[1];
+  const sound = groups[2].slice(1).find(([name]) => tag === '[' + name + ']');
+  return sound ? t(...sound) : '';
+}
 
 export function suggestions(value, caret, t) {
   const match = value.slice(0, caret).match(/(\[|<)([^\[\]<>\n]*)$/);
   if (!match) return [];
   const query = match[2].toLowerCase();
   const options = match[1] === '<'
-    ? [whisper, ...Array.from({length: 16}, (_, i) => speaker(i))]
+    ? [...scoped, ...Array.from({length: 16}, (_, i) => speaker(i))]
     : [...new Set(['laughs', 'sighs', ...groups.flatMap(g => g.slice(1).map(pair => t(...pair))),
       ...groups.flatMap(g => g.slice(1).map(pair => pair[0]))])].map(s => '[' + s + ']');
-  return options.filter(s => s.slice(1, -1).includes(query)).slice(0, 7);
+  return options.filter(s => s.slice(1, -1).includes(query) || cueName(s, t).toLowerCase().includes(query)).slice(0, 7);
 }
 
 export function cueEdit(value, start, end, tag) {
@@ -111,12 +118,24 @@ export function cueEdit(value, start, end, tag) {
     if (rest?.[0].endsWith(close)) end += rest[0].length;
   }
   const cursor = start + tag.length;
-  if (tag !== whisper) return {start, end: inside ? end : start, token: tag, cursor};
+  if (!scoped.includes(tag)) return {start, end: inside ? end : start, token: tag, cursor};
   const words = inside ? '' : value.slice(start, end);
-  return {start, end, token: tag + words + '</whisper>', cursor: cursor + words.length};
+  return {start, end, token: tag + words + '</' + tag.slice(1), cursor: cursor + words.length};
 }
 
 export function cueEditor(text, menu, guide, t) {
+  const meanings = document.getElementById('meanings');
+  function explain() {
+    const tags = new Set(text.value.match(/<[^<>\n]+>|\[[^\[\]\n]+\]/g) || []);
+    const labels = [];
+    for (const tag of tags) {
+      const label = cueName(tag, t);
+      if (label) labels.push(tag + ' ' + label);
+    }
+    meanings.textContent = labels.join('  ·  ');
+    meanings.hidden = !labels.length;
+  }
+  explain();
   let active = 0;
   function hide() {
     menu.hidden = true;
@@ -127,9 +146,11 @@ export function cueEditor(text, menu, guide, t) {
     text.setRangeText(edit.token, edit.start, edit.end, 'end');
     text.setSelectionRange(edit.cursor, edit.cursor);
     text.focus({preventScroll: true});
+    explain();
     hide();
   }
   function render() {
+    explain();
     hide();
     if (text.selectionStart !== text.selectionEnd) return;
     const options = suggestions(text.value, text.selectionStart, t);
@@ -138,7 +159,8 @@ export function cueEditor(text, menu, guide, t) {
     for (const tag of options) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = tag;
+      const label = cueName(tag, t);
+      b.textContent = label ? label + '  ' + tag : tag;
       b.onmousedown = e => e.preventDefault();
       b.onclick = () => insert(tag);
       menu.append(b);
@@ -164,9 +186,9 @@ export function cueEditor(text, menu, guide, t) {
     const pair = text.value.slice(i - 1, i + 1);
     if (i === text.selectionEnd && (e.key === ']' || e.key === '>') && text.value[i] === e.key) {
       e.preventDefault();
-      if (e.key === '>' && text.value.slice(0, i + 1).endsWith(whisper) &&
-          !text.value.slice(i + 1).includes('</whisper>')) {
-        insert(whisper);
+      const opening = scoped.find(tag => text.value.slice(0, i + 1).endsWith(tag));
+      if (e.key === '>' && opening && !text.value.slice(i + 1).includes('</' + opening.slice(1))) {
+        insert(opening);
       } else {
         text.setSelectionRange(i + 1, i + 1);
         hide();
@@ -190,20 +212,28 @@ export function cueEditor(text, menu, guide, t) {
   };
   hide();
   const rows = [
-    [t('Line style', '整句语气'), t('[quietly, a little nervous]', '[轻声，有点紧张]'), t('Before a line. Describe it freely.', '放在句首，可以自己写。')],
-    [t('Event', '动作'), '[sighs]', t('Sigh here. Try [laughs] for laughter.', '在这里叹气。笑声可用 [laughs]。')],
-    [t('Whisper', '局部耳语'), whisper, t('Select words first to wrap them.', '先选中台词，再点击包住这几个字。')],
-    [t('Speaker', '说话人'), speaker(0), t('Start a turn (0–15). This panel combines clips of one voice.', '换人时放在句首，编号 0–15。追加参考用于同一音色。')],
+    ...effects.map(([tag,en,zh,a,b,c,d,e,f]) => [t(en,zh), tag, t(c,d), t(e,f), t(a,b)]),
+    [t('Tone', '语气'), t('[quiet, a little nervous]', '[压低声音，有点紧张]'), '', t('Is that you?', '是你吗？')],
+    [t('Pacing', '节奏'), t('[starts fast, then slows down]', '[先急促，再慢下来]'), '', t('Wait, I remember.', '等等，我想起来了。')],
+    [t('Pause', '停顿'), '[pause]', t('Wait.', '等一下。'), t('Now!', '好了！')],
+    [t('Laugh', '笑声'), '[laughs]', '', t('Really?', '真的吗？')],
+    [t('Dialogue', '换人'), speaker(1), '', t('Second voice', '换成说话人 1')],
   ];
   guide.replaceChildren();
-  for (const [label, tag, note] of rows) {
+  for (const [label, tag, before, words, hint] of rows) {
     const row = guide.insertRow();
-    row.insertCell().textContent = label;
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.textContent = label;
+    name.onclick = () => insert(tag);
+    row.insertCell().append(name);
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = tag === whisper ? tag + t('hello', '你好') + '</whisper>' : tag;
-    b.onclick = () => insert(tag);
+    const accent = document.createElement('strong');
+    accent.textContent = hint ? words : tag;
+    b.append(before, accent, hint ? '' : words);
+    b.title = hint || tag;
+    b.onclick = name.onclick;
     row.insertCell().append(b);
-    row.insertCell().textContent = note;
   }
 }

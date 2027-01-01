@@ -29,50 +29,23 @@
     </div>
   </header>
   <main>
-    <section class="panel">
-      <form id="speak-form" autocomplete="off">
-        <div class="field">
+    <aside id="sources" class="panel">
+      <div class="line"><h2 data-label="library">Reference audio</h2><span class="meta" id="total"></span></div>
+      <div class="line uploads">
+        <button type="button" id="import" data-label="import">Upload audio</button>
+        <button id="pick-folder" class="primary" type="button" data-label="folder" hidden>Import folder</button>
+      </div>
+        <div id="library" hidden>
           <div class="line">
-            <label for="speak-text" data-label="text">Text to speak</label>
-            <button type="button" class="quiet" id="import" data-label="import">+ Reference</button>
-            <button class="quiet" type="button" id="example" data-label="example">Next example</button>
-          </div>
-          <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
-          <div class="directions" id="completions" hidden></div>
-          <div class="directions" id="directions"></div>
-          <div class="more-directions" id="more-directions" hidden></div>
-          <details class="tag-guide">
-            <summary data-label="guide">Tag examples</summary>
-            <table><tbody id="tag-table"></tbody></table>
-          </details>
-        </div>
-        <div class="fields">
-          <div class="field">
-            <label for="voice" data-label="voice">Voice</label>
-            <select id="voice">
-              <option value="default" data-label="default">Default voice</option>
-              <option value="" data-label="custom">Use a reference WAV…</option>
-              <optgroup id="favorites" label="Saved voices" hidden></optgroup>
-              <optgroup id="registered" label="Server voices" hidden></optgroup>
-            </select>
-          </div>
-          <div class="field">
-            <label for="seed" data-label="seed">Seed</label>
-            <div class="line">
-              <input id="seed" type="number" value="17" min="0" max="4294967295" required>
-              <button type="button" id="random" data-label="random">Random</button>
-            </div>
-          </div>
-        </div>
-        <details id="library" hidden>
-          <summary data-label="library">Reference library · Import folder</summary>
-          <div class="line">
-            <button id="pick-folder" type="button" data-label="folder">Import folder</button>
+            <button type="button" id="pick-notes" data-label="notes">Load transcripts (.jsonl)</button>
+            <input type="file" accept=".jsonl" hidden id="notes">
+            <span id="notes-status" class="meta"></span>
             <input type="file" webkitdirectory multiple hidden id="folder">
             <button type="button" id="stop-folder" hidden data-label="stopFolder">Stop after this file</button>
             <span id="import-progress" role="status"></span>
           </div>
           <small id="folder-tip"></small>
+          <div class="meta" id="queue-info" role="status"></div>
           <details hidden id="skipped"><summary data-label="skipped">Skipped files</summary><ul></ul></details>
           <input id="find-clip" type="search" autocomplete="off">
           <div id="clip-list"></div>
@@ -93,7 +66,52 @@
             </div>
           </div>
           <div id="clip-status" role="status"></div>
-        </details>
+        </div>
+    </aside>
+    <div class="center">
+    <section class="panel">
+      <form id="speak-form" autocomplete="off">
+        <div class="field">
+          <div class="line">
+            <label for="speak-text" data-label="text">Text to speak</label>
+            <button class="quiet" type="button" id="example" data-label="example">Next example</button>
+          </div>
+          <textarea id="speak-text" rows="6" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+          <div id="meanings" class="meta" hidden></div>
+          <div class="directions" id="completions" hidden></div>
+          <div class="directions" id="directions"></div>
+        </div>
+        <div class="fields">
+          <div class="field">
+            <label for="voice" data-label="voice">Voice</label>
+            <select id="voice">
+              <option value="default" data-label="default">Default voice</option>
+              <option value="" data-label="custom">Use a reference WAV…</option>
+              <optgroup id="favorites" label="Saved voices" hidden></optgroup>
+              <optgroup id="registered" label="Server voices" hidden></optgroup>
+            </select>
+          </div>
+          <div class="field">
+            <label for="seed" data-label="seed">Seed</label>
+            <div class="line">
+              <input id="seed" type="number" value="17" min="0" max="4294967295" required>
+              <button type="button" id="random" data-label="random">Random</button>
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <select id="count" aria-label="Takes">
+            <option value="1" data-label="one">Single</option>
+            <option value="3" data-label="three">3 takes</option>
+            <option value="5" data-label="five">5 takes</option>
+          </select>
+          <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
+          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
+          <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
+          <p class="status" role="status" id="speak-status"></p>
+          <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
+        </div>
+        <p class="error" id="speak-error" role="alert" hidden></p>
         <fieldset id="reference" disabled hidden>
           <div class="field" id="upload">
             <label for="wav" data-label="wav">Drop audio or video · Choose 3–5 s of speech</label>
@@ -132,19 +150,6 @@
             <div id="chosen"></div>
           </div>
         </fieldset>
-        <div class="actions">
-          <select id="count" aria-label="Takes">
-            <option value="1" data-label="one">Single</option>
-            <option value="3" data-label="three">3 takes</option>
-            <option value="5" data-label="five">5 takes</option>
-          </select>
-          <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
-          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
-          <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
-          <p class="status" role="status" id="speak-status"></p>
-          <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
-        </div>
-        <p class="error" id="speak-error" role="alert" hidden></p>
       </form>
       <section id="batch" hidden>
         <div class="line"><strong id="batch-label"></strong><span class="meta" id="batch-progress"></span></div>
@@ -184,6 +189,15 @@
       </div>
       <div id="takes"></div>
     </section>
+    </div>
+    <aside id="examples" class="panel">
+      <h2 data-label="guide">Tag examples</h2>
+      <div class="more-directions" id="more-directions"></div>
+      <div class="tag-guide">
+        <strong data-label="applyGuide">Select words or click an example to insert a cue</strong>
+        <table><tbody id="tag-table"></tbody></table>
+      </div>
+    </aside>
   </main>
 </body>
 </html>
