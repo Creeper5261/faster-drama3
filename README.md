@@ -98,6 +98,8 @@ Open [the local preview](http://127.0.0.1:8000/) in your browser to try streamin
 
 Place the cursor before a line and click **playful** to insert `[playful]`, or type your own direction. Try another seed to compare takes. This page keeps up to five previous takes. Click a line to restore its text and seed with the currently selected voice. Download any WAV you want to keep before refreshing.
 
+Type `[` or `<` to pair brackets. Use ↑ ↓ to select, Enter or Tab to complete and Esc to dismiss. Select words and click the whisper example under **Tag examples** to wrap them in `<whisper>…</whisper>`. See the [Fish Audio demo](https://huggingface.co/spaces/fishaudio/Drama-3) and [speaker tags](https://huggingface.co/fishaudio/drama-3).
+
 The Windows WebUI bundle enables saved voices by default. Preview a reference, check the transcript, give it a name and click **Save voice** to reuse it after restarting. For a standalone server, add `--preview-library ./voices`. Only explicitly saved recordings and transcripts go into the library. Keep your private `voices/` directory when upgrading and exclude it when sharing the bundle.
 
 **Warm up** silently runs the selected voice and keeps your last take. The engine status shows when it's ready. CUDA sessions stay in VRAM by default. You can switch the server to release them after 60 seconds of inactivity. An explicit `--idle-seconds` locks the policy at startup.

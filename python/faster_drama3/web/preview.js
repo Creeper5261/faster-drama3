@@ -3,7 +3,7 @@ import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
 import { samples } from './pcm.js';
-import { audition, directions, library } from './studio.js';
+import { audition, cueEditor, directions, library } from './studio.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('speak-form');
@@ -36,7 +36,7 @@ const labels = {
   generate: '生成并播放', stop: '停止', save: '下载 WAV',
   warmup: '预热', resident: '常驻显存', idle: '空闲 60 秒释放',
   source: '原音', remember: '保存音色', remove: '移除音色', again: '换种子生成',
-  recent: '之前的试听', clear: '清空',
+  guide: '标签示例', recent: '之前的试听', clear: '清空',
 };
 const examples = [
   ['How about a movie this weekend?', '周末一起去看电影吧！'],
@@ -65,6 +65,7 @@ function translate() {
     el.textContent = t(english.get(el), labels[el.dataset.label]);
   }
   if (examples[example][Number(!zh)] === text.value) loadPrompt(examples[example][Number(zh)]);
+  cueEditor(text, $('completions'), $('tag-table'), t);
   directions(text, $('directions'), $('more-directions'), t);
   $('favorites').label = t('Saved voices', '常用音色');
   $('registered').label = t('Server voices', '服务音色');

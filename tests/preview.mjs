@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { samples } from '../python/faster_drama3/web/pcm.js';
 import { wavFile } from '../python/faster_drama3/web/wav.js';
-import { directionEdit } from '../python/faster_drama3/web/studio.js';
+import { cueEdit, directionEdit, suggestions } from '../python/faster_drama3/web/studio.js';
 
 test('directions preserve words, change the last mood and keep delivery cues', () => {
   function edit(text, from, to, cue) {
@@ -46,4 +46,20 @@ test('PCM and downloaded WAV preserve samples across arbitrary HTTP boundaries',
 
 test('reject an incomplete last sample', async () => {
   await assert.rejects(decode([Uint8Array.of(0, 0, 1)]), /Incomplete PCM/);
+});
+
+test('complete point, scoped and speaker tags without losing dialogue', () => {
+  const en = s => s;
+  assert.ok(suggestions('[lau]', 4, en).includes('[laughs]'));
+  assert.deepEqual(suggestions('<|speaker:15>', 12, en), ['<|speaker:15|>']);
+  assert.deepEqual(suggestions('好。', 2, en), []);
+  function insert(value, start, end, tag) {
+    const edit = cueEdit(value, start, end, tag);
+    return [value.slice(0, edit.start) + edit.token + value.slice(edit.end), edit.cursor];
+  }
+  assert.deepEqual(insert('[si]你好', 3, 3, '[sighs]'), ['[sighs]你好', 7]);
+  assert.deepEqual(insert('<wh>你好', 3, 3, '<whisper>'), ['<whisper></whisper>你好', 9]);
+  assert.deepEqual(insert('请保密。', 1, 3, '<whisper>'), ['请<whisper>保密</whisper>。', 12]);
+  assert.deepEqual(insert('听我说', 0, 3, '[laughs]'), ['[laughs]听我说', 8]);
+  assert.deepEqual(insert('a<wh', 4, 4, '<whisper>'), ['a<whisper></whisper>', 10]);
 });

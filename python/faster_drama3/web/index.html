@@ -37,8 +37,13 @@
             <button class="quiet" type="button" id="example" data-label="example">Next example</button>
           </div>
           <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+          <div class="directions" id="completions" hidden></div>
           <div class="directions" id="directions"></div>
           <div class="more-directions" id="more-directions" hidden></div>
+          <details class="tag-guide">
+            <summary data-label="guide">Tag examples</summary>
+            <table><tbody id="tag-table"></tbody></table>
+          </details>
         </div>
         <div class="fields">
           <div class="field">

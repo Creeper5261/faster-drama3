@@ -458,3 +458,16 @@ button.primary, button.stop { padding: 10px 22px; }
   #speak-text-hint { display: none; }
   .fields { grid-template-columns: 1fr; }
 }
+
+#completions { padding: 6px; background: var(--sunken); border-radius: var(--radius-small); }
+#completions button.current { border-color: var(--accent); color: var(--accent); }
+.tag-guide { color: var(--muted); font-size: .85rem; }
+.tag-guide summary { cursor: pointer; width: fit-content; }
+.tag-guide table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.tag-guide td { padding: 7px 4px; border-top: 1px solid var(--border); }
+.tag-guide td:first-child { color: var(--text); white-space: nowrap; }
+.tag-guide button { font: inherit; color: var(--accent); padding: 4px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+@media (max-width: 560px) {
+  .tag-guide tr { display: grid; grid-template-columns: auto 1fr; }
+  .tag-guide td:last-child { grid-column: 1 / -1; border: none; padding-top: 0; }
+}
