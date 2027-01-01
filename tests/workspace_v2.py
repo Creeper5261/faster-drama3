@@ -12,6 +12,41 @@ from http_service import BASE, Engine, request, serving
 import workspace_books
 import workspace_production
 
+def check_theme(port, folder, backend):
+    from faster_drama3.server import interface_preferences
+    root = Path(folder) / "Faster-Drama3"
+    url = f"http://127.0.0.1:{port}/"
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="msedge")
+        page = browser.new_page(color_scheme="dark")
+        page.goto(url)
+        expect(page.locator("body.dark")).to_have_count(1)
+        with page.expect_response(lambda r: r.url.endswith("/window") and "theme" in r.request.post_data):
+            page.click("#theme")
+        page.reload()
+        expect(page.locator("body.dark")).to_have_count(0)
+        browser.close()
+        assert interface_preferences(root, {})["theme"] == "light"
+        interface_preferences(root, {"batchListen": False, "refSeconds": 3.5, "autoplay": False})
+        with subprocess.Popen(
+            ["node", "preview.mjs"], cwd=Path(__file__).resolve().parents[1] / "webui",
+            env=dict(os.environ, PORT="0", LOCALAPPDATA=folder, FD3_PORT=str(backend)),
+            stdout=subprocess.PIPE, text=True,
+        ) as proc:
+            try:
+                browser = driver.chromium.launch(channel="msedge")
+                page = browser.new_page(color_scheme="dark")
+                page.goto(proc.stdout.readline().strip())
+                expect(page.locator("body.dark")).to_have_count(0)
+                page.click("#engineSettings")
+                expect(page.locator("#refSeconds")).to_have_value("3.5")
+                expect(page.locator("#batchListen")).not_to_be_checked()
+                expect(page.locator("#playMode")).to_have_value("off")
+                browser.close()
+            finally:
+                proc.terminate()
+
+
 def check_mode(port):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="msedge")
@@ -53,6 +88,7 @@ if __name__ == "__main__":
                 try:
                     port = int(proc.stdout.readline().strip().split(":")[-1])
                     if suite is workspace_books:
+                        check_theme(port, folder, backend)
                         check_mode(port)
                     suite.exercise(port)
                     print(suite.__name__, "passed", flush=True)

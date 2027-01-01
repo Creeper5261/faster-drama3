@@ -61,6 +61,33 @@ def interface_gpu(root, enabled=None):
         return False
 
 
+def interface_preferences(root, body):
+    valid = {
+        "enabled": lambda v: type(v) is bool,
+        "theme": lambda v: v in ("light", "dark"),
+        "autoplay": lambda v: type(v) is bool,
+        "batchListen": lambda v: type(v) is bool,
+        "refSeconds": lambda v: type(v) in (int, float) and 1 <= v <= 8.9,
+    }
+    if any(k not in valid or not valid[k](v) for k, v in body.items()):
+        raise Problem("Invalid interface preference")
+    result = {"enabled": interface_gpu(root, body.get("enabled"))}
+    for key in ("theme", "autoplay", "batchListen", "refSeconds"):
+        path = root / ("ui-" + key)
+        if key in body:
+            root.mkdir(parents=True, exist_ok=True)
+            temp = root / (path.name + "-" + uuid4().hex)
+            temp.write_text(json.dumps(body[key]), encoding="utf8")
+            temp.replace(path)
+        try:
+            value = json.loads(path.read_text(encoding="utf8"))
+        except (FileNotFoundError, ValueError):
+            continue
+        if valid[key](value):
+            result[key] = value
+    return result
+
+
 class Deadline(TimeoutError):
     """The utterance deadline expired, independently of the socket timeout."""
 
@@ -375,10 +402,7 @@ class Handler(BaseHTTPRequestHandler):
             if origins != ["http://" + hosts[0].lower()] or self.command != "POST":
                 raise Problem("Local preview only", status=403, code="forbidden")
             body = self._body()
-            if body and (set(body) != {"enabled"} or type(body["enabled"]) is not bool):
-                raise Problem("Expected a boolean setting")
-            enabled = interface_gpu(interface_root(), body.get("enabled"))
-            return self._json(200, {"enabled": enabled})
+            return self._json(200, interface_preferences(interface_root(), body))
         if (self.command == "POST" and self.path == "/preview/timing" and self.server.preview_library
                 and monotonic() < self.server.trace_until):
             if origins != ["http://" + hosts[0].lower()]:

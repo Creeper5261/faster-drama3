@@ -32,23 +32,39 @@ export function openWindow(origin) {
 // Called only after the preview server verifies Host and Origin.
 export async function windowPreference(req,res) {
   if(req.method!=='POST' || !process.env.LOCALAPPDATA) return res.writeHead(404).end()
-  if(req.headers['content-type']!=='application/json' || !(Number(req.headers['content-length'])<=64))
+  if(req.headers['content-type']!=='application/json' || !(Number(req.headers['content-length'])<=256))
     return res.writeHead(400).end()
   try {
     let raw=''
     for await(const chunk of req) raw+=chunk
     const data=JSON.parse(raw)
+    const valid = (key,value) => {
+      switch(key) {
+        case 'theme': return value==='light'||value==='dark'
+        case 'refSeconds': return typeof value==='number' && value>=1 && value<=8.9
+        case 'enabled': case 'autoplay': case 'batchListen': return typeof value==='boolean'
+        default: return false
+      }
+    }
     if(!data || Array.isArray(data) || typeof data!=='object' ||
-       Object.keys(data).some(key=>key!=='enabled'||typeof data.enabled!=='boolean'))
+       Object.keys(data).some(key=>!valid(key,data[key])))
       return res.writeHead(400).end()
     const root=join(process.env.LOCALAPPDATA,'Faster-Drama3')
-    if(data.enabled!==undefined) {
-      mkdirSync(root,{recursive:true})
-      const temp=join(root,'ui-gpu-'+randomUUID())
-      writeFileSync(temp,data.enabled?'1':'0')
-      renameSync(temp,join(root,'ui-gpu'))
+    if(Object.keys(data).length) mkdirSync(root,{recursive:true})
+    for(const [key,value] of Object.entries(data)) {
+      const file=join(root,key==='enabled'?'ui-gpu':'ui-'+key)
+      const temp=file+'-'+randomUUID()
+      writeFileSync(temp,key==='enabled'?String(Number(value)):JSON.stringify(value))
+      renameSync(temp,file)
     }
-    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({enabled:readGpu(root)}))
+    const result={enabled:readGpu(root)}
+    for(const key of ['theme','autoplay','batchListen','refSeconds']) {
+      try {
+        const value=JSON.parse(readFileSync(join(root,'ui-'+key),'utf8'))
+        if(valid(key,value)) result[key]=value
+      } catch(e) { if(e.code!=='ENOENT' && !(e instanceof SyntaxError)) throw e }
+    }
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(result))
   } catch(e) { res.writeHead(e instanceof SyntaxError?400:500).end() }
 }
 

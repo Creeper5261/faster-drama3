@@ -12,7 +12,29 @@ import { SmartWarmup } from './voice-warmup.js';
 import { logger } from './timing.js';
 const logPerf = logger(notify);
 import { openHistory } from './history.js';
-document.body.classList.toggle('dark', matchMedia('(prefers-color-scheme: dark)').matches);
+function cached(key) {
+  try { return localStorage.getItem('fd3.' + key); } catch { return null; }
+}
+function cache(values) {
+  try {
+    for (const [key,value] of Object.entries(values)) localStorage.setItem('fd3.' + key, String(value));
+  } catch { /* Browser storage can be disabled. */ }
+}
+async function windowPrefs(values) {
+  const r = await fetch('/window', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(values), keepalive:true});
+  if (!r.ok) throw Error('无法保存本机偏好');
+  return r.json();
+}
+let writes = Promise.resolve();
+function remember(values) {
+  cache(values);
+  writes = writes.then(() => windowPrefs(values)).catch(() => notify('本机设置保存失败，请在当前浏览器中使用'));
+  return writes;
+}
+let themeChanged = false;
+const initialTheme = cached('theme');
+document.body.classList.toggle('dark', initialTheme ? initialTheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
 const $ = (id) => document.getElementById(id);
 const icons = {
   pen: 'M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11',
@@ -46,7 +68,8 @@ function themeIcon() {
 }
 themeIcon();
 $('theme').onclick = () => {
-  document.body.classList.toggle('dark');
+  themeChanged = true;
+  remember({theme:document.body.classList.toggle('dark') ? 'dark' : 'light'});
   themeIcon();
 };
 const script = $('text');
@@ -1701,13 +1724,10 @@ production({
       if (!response.ok) throw Error('显存策略切换失败');
       await status();
     }
-    // Older servers accept a fixed set of engine preferences. Playback is browser-local.
     const {autoplay, batchListen, refSeconds, ...shared} = values;
     await referenceAPI({action:'preferences', values:shared}, lang);
-    localStorage.setItem('fd3.autoplay', String(autoplay));
-    localStorage.setItem('fd3.batchListen', String(batchListen));
+    await remember({autoplay,batchListen,refSeconds});
     $('bAuto').checked = batchListen;
-    localStorage.setItem('fd3.refSeconds', String(refSeconds));
     engine.seconds = refSeconds;
     if (values.warm !== preferences.warm || refSeconds !== preferences.refSeconds) {
       autoVoice.reset(values.warm);
@@ -2223,6 +2243,14 @@ $('pack').onclick = async () => {
 };
 
 async function init() {
+  const loading = windowPrefs({}).catch(() => ({}));
+  loading.then(({theme}) => {
+    if (theme && !themeChanged) {
+      cache({theme});
+      document.body.classList.toggle('dark', theme === 'dark');
+      themeIcon();
+    }
+  });
   const [prefs,catalog,folders,presets] = await Promise.all([
     ...['preferences','catalog','folder_aliases','presets'].map(action =>
       referenceAPI({action},lang).catch(e=>{notify(e.message);return {}})),
@@ -2231,13 +2259,15 @@ async function init() {
   Object.assign(preferences,prefs.values);
   count = preferences.copies;
   autoVoice.reset(preferences.warm);
-  const seconds = Number(localStorage.getItem('fd3.refSeconds'));
+  const ui = await loading;
+  const seconds = Number(ui.refSeconds ?? cached('refSeconds'));
   engine.seconds = preferences.refSeconds = seconds >= 1 && seconds <= 8.9 ? seconds : 8;
-  preferences.autoplay = preferences.stream || localStorage.getItem('fd3.autoplay') !== 'false';
-  $('bAuto').checked = preferences.batchListen = localStorage.getItem('fd3.batchListen') !== 'false';
+  preferences.autoplay = preferences.stream || (ui.autoplay ?? (cached('autoplay') !== 'false'));
+  $('bAuto').checked = preferences.batchListen = ui.batchListen ?? (cached('batchListen') !== 'false');
+  cache({autoplay:preferences.autoplay,batchListen:preferences.batchListen,refSeconds:preferences.refSeconds});
   $('bAuto').addEventListener('change', () => {
     preferences.batchListen = $('bAuto').checked;
-    localStorage.setItem('fd3.batchListen', String(preferences.batchListen));
+    remember({batchListen:preferences.batchListen});
   });
   shelf.setAliases(folders.aliases || {});
   for (const item of catalog.items || []) addRef(item);
