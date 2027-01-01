@@ -56,10 +56,10 @@ struct Paged {
     }
 };
 
-template<bool q8,class Routes>
+template<bool q8,int lanes=32,class Routes>
 __global__ void gated(const Byte* bank, Routes selection, const Activation* input, float* mid) {
     constexpr size_t projection=4096*expert_block<q8>, stride=3*projection;
-    int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
+    int j = (blockIdx.x*blockDim.x+threadIdx.x)/lanes;
     int slot=0;
     if constexpr (std::is_same_v<Routes,Paged>) {
         bank=selection.resolve(bank);
@@ -73,9 +73,9 @@ __global__ void gated(const Byte* bank, Routes selection, const Activation* inpu
         input+=(selection[blockIdx.y].rank/8)*8;
     }
     auto gate = bank + size_t(slot)*stride + j*8*expert_block<q8>;
-    float g = row_dot<8,false,q8>(gate,input);
-    float u = row_dot<8,false,q8>(gate+projection,input);
-    if (threadIdx.x%32==0) mid[blockIdx.y*512+j] = expert_activation(g,u);
+    float g = row_dot<8,false,q8,lanes>(gate,input);
+    float u = row_dot<8,false,q8,lanes>(gate+projection,input);
+    if (threadIdx.x%lanes==0) mid[blockIdx.y*512+j] = expert_activation(g,u);
 }
 
 template<bool q8,class Routes>
@@ -105,6 +105,7 @@ void project(bool q8,const Byte* bank, Routes routes, const float* x, float* mid
     auto hidden=input+8*tokens;
     if (x) gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
     if (q8) gated<true><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
+    else if (!x) gated<false,16><<<dim3(128,ranks),64,0,stream>>>(bank,routes,input,mid);
     else gated<false><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
     gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,slots);
     if (q8) down<true><<<dim3(512,ranks),128,0,stream>>>(bank,routes,hidden,y);
@@ -577,7 +578,7 @@ __global__ void pair_rows(const int* slots,Pair* pairs,unsigned* stats) {
     if (stats && before%2) atomicAdd(stats,1u);
 }
 
-template<bool up,bool q8>
+template<bool up,bool q8,int lanes>
 __global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activation* input,
                                    float* output) {
     int i=blockIdx.y;
@@ -585,26 +586,38 @@ __global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activ
     if (slot<0) return;
     constexpr int blocks=up ? 8 : 2;
     constexpr int rows=up ? 512 : 2048;
-    int j=blockIdx.x*4+threadIdx.x/32;
+    int j=((blockIdx.z*gridDim.x+blockIdx.x)*blockDim.x+threadIdx.x)/lanes;
     constexpr size_t projection=4096*expert_block<q8>, stride=3*projection;
     auto w=bank+size_t(slot)*stride+(up ? 0 : 2*projection)+j*blocks*expert_block<q8>;
     auto x=input+(up ? i/8 : i)*blocks;
     float a,b;
     if (other<0) {
-        a=row_dot<blocks,false,q8>(w,x);
-        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8>(w+projection,x));
+        a=row_dot<blocks,false,q8,lanes>(w,x);
+        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8,lanes>(w+projection,x));
     } else {
         auto y=input+(up ? other/8 : other)*blocks;
-        a=row_dot<blocks,true,q8>(w,x,y,&b);
+        a=row_dot<blocks,true,q8,lanes>(w,x,y,&b);
         if constexpr (up) {
             float v;
-            float u=row_dot<blocks,true,q8>(w+projection,x,y,&v);
+            float u=row_dot<blocks,true,q8,lanes>(w+projection,x,y,&v);
             a=expert_activation(a,u);
             b=expert_activation(b,v);
         }
-        if (threadIdx.x%32==0) output[other*rows+j]=b;
+        if (threadIdx.x%lanes==0) output[other*rows+j]=b;
     }
-    if (threadIdx.x%32==0) output[i*rows+j]=a;
+    if (threadIdx.x%lanes==0) output[i*rows+j]=a;
+}
+
+// Visit a slice of each expert before moving to its next slice. Repeated
+// pairs can reuse those rows in L2 without permuting the output ranks.
+template<bool up,bool q8>
+void project_pairs(const Byte* bank,const Pair* pairs,const Activation* x,float* out,
+                   int ranks,cudaStream_t stream) {
+    constexpr int rows=up ? 512 : 2048;
+    constexpr int lanes=up && !q8 ? 16 : 32;
+    const int slices=!q8 && ranks>=128 ? 4 : 1;
+    dim3 grid(rows*lanes/128/slices,ranks,slices);
+    paired_projection<up,q8,lanes><<<grid,128,0,stream>>>(bank,pairs,x,out);
 }
 
 __global__ void index_rows(const int* slots,Pair* pairs) {
@@ -631,11 +644,11 @@ void Experts::capture_group(ResidentBank bank,const int* table,int count,const f
         auto x=reinterpret_cast<Activation*>(scratch);
         auto hidden=x+8*count;
         gpu::pack_activation<<<8*count,64,0,stream>>>(input,x,nullptr);
-        if (bank.q8) paired_projection<true,true><<<dim3(128,ranks),128,0,stream>>>(bank.data,pairs,x,mid);
-        else paired_projection<true,false><<<dim3(128,ranks),128,0,stream>>>(bank.data,pairs,x,mid);
+        if (bank.q8) project_pairs<true,true>(bank.data,pairs,x,mid,ranks,stream);
+        else project_pairs<true,false>(bank.data,pairs,x,mid,ranks,stream);
         gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
-        if (bank.q8) paired_projection<false,true><<<dim3(512,ranks),128,0,stream>>>(bank.data,pairs,hidden,out);
-        else paired_projection<false,false><<<dim3(512,ranks),128,0,stream>>>(bank.data,pairs,hidden,out);
+        if (bank.q8) project_pairs<false,true>(bank.data,pairs,hidden,out,ranks,stream);
+        else project_pairs<false,false>(bank.data,pairs,hidden,out,ranks,stream);
     } else {
         index_rows<<<1,ranks,0,stream>>>(slots,pairs);
         project(bank.q8,bank.data,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);

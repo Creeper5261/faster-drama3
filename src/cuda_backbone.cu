@@ -916,7 +916,9 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
     while(!inputs.empty()) {
         // Keep a full eight-position projection tile per half. Preserve
         // one dense stream and strict A0 B0 A1 B1 order for GDN and KV.
-        bool split=use_hot && b.io.ready && inputs.size()>=16;
+        // A resident bank has no host dispatch to overlap. Fill one tile
+        // before starting another so more prompt rows can share experts.
+        bool split=!resident && use_hot && b.io.ready && inputs.size()>=16;
         int n=int(std::min<size_t>(split ? 2*chunk : chunk,inputs.size()));
         int second=split ? n/2 : 0;
         int first=n-second;

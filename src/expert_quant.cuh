@@ -76,16 +76,19 @@ __device__ float q8_row_dot(const unsigned char* p,const Activation* x,
     return acc;
 }
 
-// One warp per Q4_K row. Each quarter handles two 32-element groups.
+// A warp or half warp per Q4_K row. Each octet handles 2 or 4 groups.
 // Reunite integer partial products before conversion. Eight float lanes
 // then perform exactly the AVX2 scale/min FMAs and 4,2,1 reduction.
-template<int blocks,bool paired=false,bool q8=false>
+template<int blocks,bool paired=false,bool q8=false,int lanes=32>
 __device__ float row_dot(const unsigned char* p,const Activation* x,
                          const Activation* other=nullptr,float* second=nullptr) {
     if constexpr (q8) return q8_row_dot<blocks,paired>(p,x,other,second);
-    int lane=threadIdx.x%32, col=lane%8;
+    static_assert(lanes==32 || (lanes==16 && !q8));
+    constexpr int groups=64/lanes;
+    constexpr int unroll=lanes==32 ? 2 : 1;
+    int lane=threadIdx.x%lanes, col=lane%8;
     float acc=0,acc2=0;
-    #pragma unroll 2
+    #pragma unroll unroll
     for (int i=0;i<blocks;++i,p+=144) {
         // Each Q4_K block starts with four aligned words. Extract all
         // scale/min selectors by register shifts, even for groups 4..7.
@@ -94,26 +97,26 @@ __device__ float row_dot(const unsigned char* p,const Activation* x,
         unsigned upper_scale=(header.w&0x0f0f0f0fu)|((header.y>>2)&0x30303030u);
         unsigned upper_min=((header.w>>4)&0x0f0f0f0fu)|((header.z>>2)&0x30303030u);
         int minimum=((col<4 ? header.z : upper_min)>>(8*(col%4)))&63;
-        unsigned w=reinterpret_cast<const unsigned*>(p+16)[lane];
         int product=0,product2=0;
         #pragma unroll
-        for (int j=0;j<2;++j) {
-            int g=lane/8*2+j;
+        for (int j=0;j<groups;++j) {
+            int g=lane/8*groups+j;
+            unsigned w=reinterpret_cast<const unsigned*>(p+16)[g/2*8+col];
             int scale=((g<4 ? header.y : upper_scale)>>(8*(g%4)))&63;
-            int v=int((w>>(j*4))&0x0f0f0f0fu);
+            int v=int((w>>((j%2)*4))&0x0f0f0f0fu);
             int at=g*8+col;
             int dot=128*__dp4a(v,x[i].high[at],0)+__dp4a(v,x[i].low[at],0);
             product+=scale*dot;
             if constexpr (paired)
                 product2+=scale*(128*__dp4a(v,other[i].high[at],0)+__dp4a(v,other[i].low[at],0));
         }
-        product+=__shfl_xor_sync(0xffffffff,product,16);
+        if constexpr (lanes==32) product+=__shfl_xor_sync(0xffffffff,product,16);
         product+=__shfl_xor_sync(0xffffffff,product,8);
         float offset=__fmul_rn(x[i].sums[col],float(minimum));
         acc=__fmaf_rn(float(product),__fmul_rn(dm.x,x[i].scale),acc);
         acc=__fmaf_rn(-offset,__fmul_rn(dm.y,x[i].scale),acc);
         if constexpr (paired) {
-            product2+=__shfl_xor_sync(0xffffffff,product2,16);
+            if constexpr (lanes==32) product2+=__shfl_xor_sync(0xffffffff,product2,16);
             product2+=__shfl_xor_sync(0xffffffff,product2,8);
             float offset2=__fmul_rn(other[i].sums[col],float(minimum));
             acc2=__fmaf_rn(float(product2),__fmul_rn(dm.x,other[i].scale),acc2);
