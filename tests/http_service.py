@@ -350,6 +350,42 @@ with Server(Engine()) as server:
         self.assertFalse(self.engine.calls)
         self.assertFalse(self.engine.voices())
 
+    def test_background_import_keeps_manual_edits_and_resumes(self):
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(PCM)
+        data = base64.b64encode(output.getvalue()).decode()
+        started, release = Event(), Event()
+
+        def recognize(wav):
+            started.set()
+            release.wait(2)
+            return "automatic"
+
+        def call(**body):
+            code, _, result = request(port, path="/preview/references", body=body,
+                                      Origin=f"http://127.0.0.1:{port}")
+            self.assertEqual(code, 200)
+            return result
+
+        with TemporaryDirectory() as tmp:
+            with serving(self.engine, preview_library=tmp, transcriber=recognize) as port:
+                key = call(action="enqueue", name="p", audio=data)["id"]
+                self.assertTrue(started.wait(1))
+                self.assertEqual(call(action="read", id=key)["audio"], data)
+                call(action="edit", id=key, transcript="manual")
+                release.set()
+            with serving(self.engine, preview_library=tmp, transcriber=recognize) as port:
+                self.assertEqual(call(action="catalog")["items"][0]["transcript"], "manual")
+                call(action="enqueue", name="q", audio=data)
+                for _ in range(100):
+                    if call(action="catalog")["items"][0]["transcript"] == "automatic":
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail("no background transcription")
+
     def test_preview_assets(self):
         for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),

@@ -295,7 +295,15 @@ class Handler(BaseHTTPRequestHandler):
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
             from ._references import references
-            result = references(self.server.preview_library, self._body())
+            body = self._body()
+            if body.get("action") in ("enqueue", "priority") and not self.server.transcriber:
+                raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
+            result = references(self.server.preview_library, body)
+            queue = self.server.import_queue
+            if queue and (body["action"] in ("enqueue", "priority") or
+                          body["action"] == "catalog" and any(not r["transcript"] and not r["failed"]
+                                                              for r in result["items"])):
+                queue.wake.set()
             self._prepare_write()
             return self._json(200, result)
         # Browser access is limited to the preview's own origin and endpoints.
@@ -411,6 +419,15 @@ class Server(ThreadingHTTPServer):
         self.stats_lock = Lock()
         self.disconnects = 0
         self._slots = BoundedSemaphore(capacity)
+        self.import_queue = None
+        if preview_library and transcriber is not None:
+            from ._references import TranscriptionQueue
+            self.import_queue = TranscriptionQueue(self)
+
+    def server_close(self):
+        if getattr(self, "import_queue", None):
+            self.import_queue.close()
+        super().server_close()
 
     def watch_stdin(self, fd):
         """An owning process can close its private input pipe to request shutdown."""
