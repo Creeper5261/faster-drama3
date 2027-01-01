@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <list>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 
@@ -51,7 +52,17 @@ public:
     bool share(const PrefixKey& key, size_t count, Load&& load, Compute&& compute, Save&& store) {
         if (restore(key,load,true)) return true;
         if (save(key,count,[&](auto dst) {
+            // A new snapshot owns ordinary, initially uncommitted host pages.
+            // Fault them in while prefill runs, before the DMA destination is
+            // needed. The entry stays private until both writes have finished.
+            std::future<void> prepare;
+            if (dst.size_bytes() >= (16u << 20)) {
+                prepare=std::async([dst] {
+                    for (size_t i=0;i<dst.size();i+=4096/sizeof(float)) dst[i]=0;
+                });
+            }
             compute();
+            if (prepare.valid()) prepare.get();
             store(dst);
         })) return false;
         if (restore(key,load,true,false)) return true;
