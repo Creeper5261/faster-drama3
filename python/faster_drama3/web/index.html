@@ -64,6 +64,36 @@
             </div>
           </div>
         </div>
+        <details id="library" hidden>
+          <summary data-label="library">Reference library · Import folder</summary>
+          <div class="line">
+            <button id="pick-folder" type="button" data-label="folder">Import folder</button>
+            <input type="file" webkitdirectory multiple hidden id="folder">
+            <button type="button" id="stop-folder" hidden data-label="stopFolder">Stop after this file</button>
+            <span id="import-progress" role="status"></span>
+          </div>
+          <small id="folder-tip"></small>
+          <details hidden id="skipped"><summary data-label="skipped">Skipped files</summary><ul></ul></details>
+          <input id="find-clip" type="search" autocomplete="off">
+          <div id="clip-list"></div>
+          <div id="inspect" hidden>
+            <strong id="clip-name"></strong>
+            <audio controls id="quick-play"></audio>
+            <small id="cue-tip"></small>
+            <textarea id="words" rows="2" dir="auto"></textarea>
+            <div class="line">
+              <label for="role" data-label="role">Speaker</label><select id="role"></select>
+              <input id="mood" maxlength="80">
+              <button type="button" id="update-clip" data-label="updateClip">Save changes</button>
+            </div>
+            <div class="line">
+              <button type="button" id="use-clip" data-label="useClip">Use as main</button>
+              <button type="button" id="append-clip" data-label="appendClip">Add to selection</button>
+              <button type="button" id="insert-cue"></button>
+            </div>
+          </div>
+          <div id="clip-status" role="status"></div>
+        </details>
         <fieldset id="reference" disabled hidden>
           <div class="field" id="upload">
             <label for="wav" data-label="wav">Drop audio or video · Choose 3–5 s of speech</label>

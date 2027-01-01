@@ -498,3 +498,17 @@ button.primary, button.stop { padding: 10px 22px; }
   .take { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
   .take audio { grid-column: 1 / -1; grid-row: 2; }
 }
+
+#library { padding: 10px 0; border-block: 1px solid var(--border); }
+#library summary { cursor: pointer; color: var(--accent); }
+#library .line { flex-wrap: wrap; margin: 8px 0; gap: 6px; }
+#library small, #import-progress { color: var(--muted); }
+#library input[type=search], #quick-play { width: 100%; margin: 8px 0; }
+#library #role { width: auto; }
+#library #mood { min-width: 110px; flex: 1; }
+#clip-list, #skipped ul { max-height: 155px; overflow: auto; }
+#clip-list button { text-align: left; width: 100%; border: 0; background: transparent; }
+#clip-list button:hover, #clip-list button[aria-pressed=true] { background: var(--sunken); color: var(--accent); }
+#library { overflow-wrap: anywhere; }
+#library button { white-space: normal; }
+#inspect { padding-top: 8px; }

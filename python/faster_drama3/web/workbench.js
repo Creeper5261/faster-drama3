@@ -158,16 +158,10 @@ export function trimmer($, t, changed) {
       if (!source || !source.size || source.size > 128 * 1024 * 1024) {
         throw new Error(t('Choose one non-empty file up to 128 MiB.', '请选择一个非空且不超过 128 MiB 的文件。'));
       }
-      const decoder = new OfflineAudioContext(1, 1, rate);
-      const audio = await decoder.decodeAudioData(await source.arrayBuffer());
+      const decoded = await decodeMono(source, 600, t);
       if (source !== file) return;
-      if (audio.duration < .01 || audio.duration > 600) throw new Error(t('Choose a clip up to 10 minutes.', '请先截取 10 分钟内的片段。'));
-      samples = new Float32Array(audio.length);
-      for (let c = 0; c < audio.numberOfChannels; c++) {
-        const channel = audio.getChannelData(c);
-        for (let i = 0; i < channel.length; i++) samples[i] += channel[i] / audio.numberOfChannels;
-      }
-      const end = Math.floor(audio.length / 441) / 100;
+      samples = decoded;
+      const end = Math.floor(samples.length / 441) / 100;
       from.max = to.max = end;
       from.value = 0;
       to.value = end > 30 ? 5 : end;
@@ -176,4 +170,18 @@ export function trimmer($, t, changed) {
       refresh();
     }
   };
+}
+
+export async function decodeMono(source, maxSeconds, t) {
+  const decoder = new OfflineAudioContext(1, 1, 44100);
+  const audio = await decoder.decodeAudioData(await source.arrayBuffer());
+  if (audio.duration < .01 || audio.duration > maxSeconds) {
+    throw new Error(t('Choose a clip up to ' + maxSeconds + ' s.', '请选择 ' + maxSeconds + ' 秒内的片段。'));
+  }
+  const samples = new Float32Array(audio.length);
+  for (let c = 0; c < audio.numberOfChannels; c++) {
+    const channel = audio.getChannelData(c);
+    for (let i = 0; i < channel.length; i++) samples[i] += channel[i] / audio.numberOfChannels;
+  }
+  return samples;
 }

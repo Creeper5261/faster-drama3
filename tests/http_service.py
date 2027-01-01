@@ -354,7 +354,7 @@ with Server(Engine()) as server:
         for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
-                             for name in ("preview", "studio", "workbench", "pcm", "player", "waveform", "wav"))):
+                             for name in ("preview", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))
             self.assertTrue(data)

@@ -45,7 +45,7 @@ def speak(port, text, **extra):
 
 
 def exercise(port):
-    for url in ("/", "/preview.js", "/studio.js", "/workbench.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
+    for url in ("/", "/preview.js", "/studio.js", "/recordings.js", "/workbench.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
         assert request(port, url)
     initial = request(port, "/health")
     assert initial["ready"] and initial["placement"]["device"] == "cuda"

@@ -99,3 +99,20 @@ test('trim ranges stay inside the source and server limit', () => {
     assert.equal(clipBounds(...pair, 4000, 100), null);
   }
 });
+
+import { folderEntries, parseCue, cue } from '../python/faster_drama3/web/recordings.js';
+
+test('import pairs notes within each folder and ignores unrelated files', () => {
+  const files = ['A/1.mp3','B/1.WAV','A/1.txt','B/1.lab','A/2.flac','A/readme.md']
+    .map(webkitRelativePath => ({webkitRelativePath}));
+  const items = folderEntries(files);
+  assert.deepEqual(items.map(i => i.name), ['A/1','B/1','A/2']);
+  assert.deepEqual(items.map(i => i.note), [files[2], files[3], undefined]);
+});
+
+test('reference cues preserve inline events and default to speaker zero', () => {
+  assert.deepEqual(parseCue('[轻快] 早上好！'), {role:'0', mood:'轻快', words:'早上好！'});
+  assert.deepEqual(parseCue(cue('15','好奇') + '怎么啦？[laughs]'),
+    {role:'15', mood:'好奇', words:'怎么啦？[laughs]'});
+  assert.equal(cue('1',''), '<|speaker:1|> ');
+});

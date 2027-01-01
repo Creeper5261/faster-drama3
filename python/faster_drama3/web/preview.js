@@ -1,5 +1,6 @@
 // Adapted from speech.cpp's Speak panel (see LICENSE-speech.txt).
 import { batch, releaseRows, trimmer } from './workbench.js';
+import { recordings } from './recordings.js';
 import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
@@ -34,6 +35,8 @@ let nextBatch;
 
 const labels = {
   import: '+ 导入参考', from: '起点（秒）', to: '终点（秒）',
+  library: '参考库 · 目录导入与试听', folder: '导入文件夹', stopFolder: '本条完成后停止',
+  skipped: '查看跳过原因', role: '说话人', updateClip: '保存修改', useClip: '设为主参考', appendClip: '追加到组合',
   moreRefs: '追加参考', combine: '记住组合',
   pinned: '已保留', keepHint: '仅本页有效，刷新前请下载', nextBatch: '换种子再抽一批',
   one: '单条', three: '抽 3 条', five: '抽 5 条',
@@ -71,6 +74,7 @@ function translate() {
     el.textContent = t(english.get(el), labels[el.dataset.label]);
   }
   if (examples[example][Number(!zh)] === text.value) loadPrompt(examples[example][Number(zh)]);
+  shelf.translate();
   countLabel();
   renderMix();
   cueEditor(text, $('completions'), $('tag-table'), t);
@@ -109,6 +113,7 @@ function renderEngine() {
   $('warmup').disabled = !health?.ready || idle === 0 || !!job || missing;
   $('speak-start').disabled = !!job || offline || missing;
   $('import').disabled = $('count').disabled = !!job;
+  for (const id of ['use-clip', 'append-clip', 'insert-cue', 'update-clip']) $(id).disabled = !!job;
   $('next-batch').disabled = $('reroll').disabled = !!job || offline || missing;
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
@@ -272,6 +277,11 @@ function showError(error) {
 async function transcribe(audio, signal) {
   status.textContent = health?.asr?.loaded ? t('Transcribing locally…', '正在本机转写…')
     : t('Loading local transcription…', '正在加载转写模型…');
+  const value = await recognize(audio, signal);
+  if (!signal.aborted) transcript.value = value;
+}
+
+async function recognize(audio, signal) {
   const response = await fetch('/preview/transcribe', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({audio}), signal,
   });
@@ -287,7 +297,7 @@ async function transcribe(audio, signal) {
     throw new Error(t('Could not transcribe. Enter the words or try a speech WAV up to 30 seconds.',
       '转写失败。请手动填写原文，或换一段 30 秒内的清晰人声 WAV。'));
   }
-  if (!signal.aborted) transcript.value = data.text;
+  return data.text;
 }
 
 function reuse(prompt, seed) {
@@ -582,6 +592,7 @@ function addFavorite(item, select = false) {
   if (select) $('favorites').prepend(option);
   else $('favorites').append(option);
   option.selected = select;
+  if (select) shelf.render();
 }
 
 async function changeVoice(remove = false) {
@@ -596,6 +607,8 @@ async function changeVoice(remove = false) {
     if (remove) {
       await library({action: 'remove', id: voice.value.slice(1)}, t);
       voice.selectedOptions[0].remove();
+      shelf.reset();
+      shelf.render();
       $('favorites').hidden = !$('favorites').childElementCount;
       voice.value = 'default';
     }
@@ -742,6 +755,36 @@ voiceName.onkeydown = event => {
   }
 };
 loadPrompt(examples[example][Number(zh)]);
+const shelf = recordings($, t, {
+  read: readWav, recognize, asr: () => asr, busy: () => !!job,
+  add: addFavorite, finish: renderMix,
+  edited(value, words) {
+    if (saved && voice.value === value) saved.transcript = transcript.value = words;
+  },
+  async choose(value, action, tag) {
+    if (job) throw new Error(t('Try again when idle.', '请等当前任务结束后再试。'));
+    const id = value.slice(1);
+    if (action === 'use' || (!saved && action === 'insert')) {
+      voice.value = value;
+      await changeVoice();
+      if (!saved) throw new Error(t('Select the recording again.', '请重新选择录音。'));
+    } else {
+      if (!saved) throw new Error(t('Choose a main reference first.', '请先设为主参考，再追加其他录音。'));
+      if (voice.value !== value && !selected.includes(id)) {
+        if (selected.length >= 15) throw new Error(t('Up to 16 clips.', '最多选取 16 段。'));
+        selected = [...selected, id];
+        renderMix();
+      }
+    }
+    if (action === 'insert') {
+      text.setRangeText(tag, text.selectionStart, text.selectionStart, 'end');
+      text.dispatchEvent(new Event('input'));
+      text.focus();
+    }
+    $('clip-status').textContent = t('Selected: ', '当前组合：') +
+      [voice.selectedOptions[0].dataset.name, ...selected.map(clipName)].join(' + ');
+  },
+});
 translate();
 showVoice();
 refreshEngine();
@@ -763,6 +806,8 @@ fetch('/v1/audio/voices').then(async (response) => {
     try {
       const {items} = await library({action: 'list'}, t);
       for (const item of items) addFavorite(item);
+      $('library').hidden = false;
+      shelf.render();
       renderMix();
     } catch (error) { showError(error); }
   }
