@@ -187,6 +187,7 @@ def launch(options):
 
         print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
         serve(["-m", str(model), "--asr", str(asr), "--port", "0", "--positions", "512",
+               "--preview-library", str(APP.parent / "voices"),
                "--vram", "4G", "--compact-tower"], address, options)
 
 

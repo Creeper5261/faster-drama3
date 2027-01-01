@@ -27,12 +27,13 @@ _PAGES = {
     "/": ("index.html", "text/html"),
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
-       for name in ("preview", "pcm", "player", "wav", "waveform")},
+       for name in ("preview", "studio", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"
 _TRANSCRIBE = "/preview/transcribe"
 _RESIDENCY = "/preview/residency"
+_REFERENCES = "/preview/references"
 _MIME = {"pcm": "audio/pcm", "wav": "audio/wav", "mp3": "audio/mpeg"}
 
 
@@ -280,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == _VOICES:
             names = ["default", *pool.voices()]
             headers = {"X-FD3-ASR": "SenseVoiceSmall"} if self.server.transcriber is not None else {}
+            if self.server.preview_library:
+                headers["X-FD3-References"] = "1"
             return self._json(200, {"voices": [dict(id=v, name=v) for v in names]}, **headers)
         raise Problem("Unexpected path", status=404, code="not_found")
 
@@ -288,6 +291,13 @@ class Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
+        if self.command == "POST" and self.path == _REFERENCES and self.server.preview_library:
+            if origins != ["http://" + hosts[0].lower()]:
+                raise Problem("Local preview only", status=403, code="forbidden")
+            from ._references import references
+            result = references(self.server.preview_library, self._body())
+            self._prepare_write()
+            return self._json(200, result)
         # Browser access is limited to the preview's own origin and endpoints.
         preview = (self.command == "GET" and (self.path in _PAGES or self.path in (_VOICES, "/health"))
                    or self.command == "POST" and self.path in ("/v1/audio/speech", _TRANSCRIBE, _RESIDENCY))
@@ -381,7 +391,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, pool, port=0, *, queue_wait_ms=10000, max_queue_wait_ms=60000,
-                 transcriber=None, idle_control=False):
+                 transcriber=None, idle_control=False, preview_library=None):
         if type(queue_wait_ms) is not int or not 0 <= queue_wait_ms <= 60000:
             raise ValueError("Expected a queue wait between 0 and 60000 ms")
         self.max_queue_wait_ms = _int("max_queue_wait_ms", max_queue_wait_ms, 0, 60000)
@@ -394,6 +404,7 @@ class Server(ThreadingHTTPServer):
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
         self.pool = pool
         self.idle_control = idle_control
+        self.preview_library = preview_library
         self.transcriber = transcriber
         self.asr_lock = Lock()
         self.instance_id = uuid4().hex
@@ -445,6 +456,8 @@ def _parser():
     parser.add_argument("-m", "--model", required=True)
     runtime_options(parser)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--preview-library", metavar="DIR",
+                        help="Allow the local preview to save recordings and transcripts in DIR")
     parser.add_argument("--asr", nargs="?", const="", metavar="DIR",
                         help="Enable CPU transcription in the preview. Load SenseVoiceSmall on first "
                              "transcription, downloading it if needed unless DIR is supplied")
@@ -517,6 +530,7 @@ def _run(args):
     if not 0 <= port <= 65535:
         raise ValueError("Expected port 0 to 65535")
     voices = args.pop("voices_dir")
+    preview_library = args.pop("preview_library", None)
     release_warmup = args.get("idle_s") == 0
     idle_control = args["device"] == "cuda" and args.get("idle_s") is None
     owner = None
@@ -541,7 +555,7 @@ def _run(args):
         # A successful TCP connection must not sit in the backlog while
         # the potentially lengthy reference encoding pass is in progress.
         with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
-                    transcriber=transcriber, idle_control=idle_control) as server:
+                    transcriber=transcriber, idle_control=idle_control, preview_library=preview_library) as server:
             if owner is not None:
                 server.watch_stdin(owner)
             print(json.dumps(dict(port=server.server_port, **pool.state())), flush=True)

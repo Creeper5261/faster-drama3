@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 from threading import Event, Thread
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from types import SimpleNamespace
@@ -297,11 +298,45 @@ with Server(Engine()) as server:
         self.assertEqual(self.call("GET", "/unknown")[0], 404)
         self.assertFalse(self.engine.calls)
 
+    @unittest.skipUnless(MP3 and importlib.util.find_spec("numpy"), "Install server audio dependencies")
+    def test_preview_library_is_local_explicit_and_survives_port_change(self):
+        path = "/preview/references"
+        self.assertEqual(self.call(path=path, body={"action": "list"})[0], 404)
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(PCM)
+        clip = dict(audio=base64.b64encode(output.getvalue()).decode(), transcript="测试。")
+        save = dict(action="save", name="旁白 · 开心", **clip)
+        with TemporaryDirectory() as tmp:
+            with serving(self.engine, preview_library=tmp) as port:
+                origin = f"http://127.0.0.1:{port}"
+                self.assertEqual(request(port, "GET", VOICES)[1]["X-FD3-References"], "1")
+                self.assertEqual(request(port, "GET", path)[0], 404)
+                self.assertEqual(request(port, path=path, body=save)[0], 403)
+                self.assertEqual(request(port, path=path, body=save, Origin="null")[0], 403)
+                for bad in (dict(name=" "), dict(transcript=""), dict(audio="AA=="), dict(file="path")):
+                    self.assertEqual(request(port, path=path, body=save | bad, Origin=origin)[0], 400)
+                status, _, rec = request(port, path=path, body=save, Origin=origin)
+                self.assertEqual((status, rec["name"]), (200, save["name"]))
+                self.assertEqual(request(port, path=path, body=save, Origin=origin)[0], 409)
+            with serving(self.engine, preview_library=tmp) as port:
+                def call(**body):
+                    return request(port, path=path, body=body, Origin=f"http://127.0.0.1:{port}")
+
+                self.assertEqual(call(action="list")[2], {"items": [rec]})
+                self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                self.assertEqual(call(action="remove", id=rec["id"])[0], 200)
+                self.assertEqual(call(action="read", id=rec["id"])[0], 404)
+                self.assertEqual(call(action="list")[2], {"items": []})
+        self.assertFalse(self.engine.calls)
+        self.assertFalse(self.engine.voices())
+
     def test_preview_assets(self):
         for path, mime in (("/", "text/html"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
-                             for name in ("preview", "pcm", "player", "waveform", "wav"))):
+                             for name in ("preview", "studio", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))
             self.assertTrue(data)

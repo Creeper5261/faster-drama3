@@ -27,6 +27,27 @@ class EmptyAudio(RuntimeError):
     """The decoder finished a piece without emitting any samples."""
 
 
+def reference_samples(wav):
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise ValueError("Expected WAV")
+    import numpy as np
+    import soundfile as sf
+
+    try:
+        with sf.SoundFile(io.BytesIO(wav)) as audio:
+            rate = audio.samplerate
+            if (not 8000 <= rate <= 192000 or not 1 <= audio.channels <= 8
+                    or not 0 < audio.frames <= 30 * rate
+                    or audio.subtype not in {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT"}):
+                raise ValueError("Unsupported reference WAV")
+            samples = audio.read(dtype="float32", always_2d=True).mean(axis=1)
+    except sf.SoundFileError as exc:
+        raise ValueError("Invalid WAV") from exc
+    if not samples.size or not np.isfinite(samples).all():
+        raise ValueError("Invalid samples")
+    return samples, rate
+
+
 def available_frames(lane, text):
     try:
         return min(_MAX_FRAMES, lane.placement.positions - lane.prompt_rows(text))

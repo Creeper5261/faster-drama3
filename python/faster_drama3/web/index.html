@@ -37,6 +37,8 @@
             <button class="quiet" type="button" id="example" data-label="example">Next example</button>
           </div>
           <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+          <div class="directions" id="directions"></div>
+          <div class="more-directions" id="more-directions" hidden></div>
         </div>
         <div class="fields">
           <div class="field">
@@ -44,6 +46,8 @@
             <select id="voice">
               <option value="default" data-label="default">Default voice</option>
               <option value="" data-label="custom">Use a reference WAV…</option>
+              <optgroup id="favorites" label="Saved voices" hidden></optgroup>
+              <optgroup id="registered" label="Server voices" hidden></optgroup>
             </select>
           </div>
           <div class="field">
@@ -55,9 +59,14 @@
           </div>
         </div>
         <fieldset id="reference" disabled hidden>
-          <div class="field">
+          <div class="field" id="upload">
             <label for="wav" data-label="wav">Reference WAV · Try 3–5 s of speech (max 16 MiB)</label>
             <input id="wav" type="file" accept=".wav,audio/wav" required>
+          </div>
+          <div class="line" id="audition" hidden>
+            <span data-label="source">Original</span>
+            <audio id="original" controls preload="metadata"></audio>
+            <button type="button" class="quiet" data-label="remove" id="remove-voice" hidden>Remove voice</button>
           </div>
           <div class="field">
             <div class="line">
@@ -65,6 +74,10 @@
               <button type="button" class="quiet" id="transcribe" data-label="transcribe" hidden disabled>Transcribe locally</button>
             </div>
             <textarea id="transcript" rows="2" dir="auto" required></textarea>
+          </div>
+          <div class="line" id="favorite" hidden>
+            <input id="voice-name" maxlength="64" autocomplete="off" aria-label="Voice name" placeholder="Voice name, e.g. Alex · Calm">
+            <button type="button" id="save-voice" data-label="remember">Save voice</button>
           </div>
         </fieldset>
         <div class="actions">
@@ -90,9 +103,17 @@
         </div>
         <div class="result-actions">
           <p class="meta" id="speech-meta"></p>
+          <button type="button" class="quiet" id="reroll" data-label="again" hidden>Try another seed</button>
           <button type="button" id="speech-save" data-label="save">Download WAV</button>
         </div>
       </div>
+    </section>
+    <section id="recent" hidden>
+      <div class="line">
+        <h2 data-label="recent">Previous takes</h2>
+        <button type="button" id="clear-takes" class="quiet" data-label="clear">Clear</button>
+      </div>
+      <div id="takes"></div>
     </section>
   </main>
 </body>

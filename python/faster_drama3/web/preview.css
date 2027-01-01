@@ -397,6 +397,46 @@ label[for="speak-text"] { font-size: 1.1rem; font-weight: 650; }
   gap: 12px;
 }
 #random { white-space: nowrap; }
+#favorite button, #audition button { white-space: nowrap; }
+#voice-name, audio { min-width: 0; }
+audio { height: 34px; width: 100%; }
+#audition, .directions { color: var(--muted); font-size: 0.85rem; }
+#audition span { white-space: nowrap; }
+.directions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.directions span { min-width: 3em; }
+.directions button:not(.quiet) {
+  padding: 4px 10px;
+  border-color: transparent;
+  background: var(--sunken);
+  color: var(--text);
+}
+.directions button:not(.quiet):hover { border-color: var(--accent); color: var(--accent); }
+.more-directions { display: grid; gap: 8px; }
+#recent { padding: 0 4px; }
+#recent h2 { font-size: 1rem; font-weight: 600; margin: 0; }
+.take {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 40%) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.take .copy { text-align: start; min-width: 0; }
+.take span, .take small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.take span { color: var(--text); margin-bottom: 4px; }
+.take .copy:hover span { color: var(--accent); }
+.result-actions #reroll { margin-left: auto; }
 button.quiet {
   padding: 4px;
   border: 0;
@@ -409,6 +449,11 @@ button.primary, button.stop { padding: 10px 22px; }
 .wave:has(input:disabled) input { cursor: default; }
 
 @media (max-width: 520px) {
+  .take { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .take audio { grid-column: 1 / -1; grid-row: 2; }
+  #audition { flex-wrap: wrap; }
+  #audition audio { order: 1; }
+  .result-actions #reroll { margin-left: 0; }
   .player { gap: 8px; }
   #speak-text-hint { display: none; }
   .fields { grid-template-columns: 1fr; }

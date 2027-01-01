@@ -3,6 +3,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { samples } from '../python/faster_drama3/web/pcm.js';
 import { wavFile } from '../python/faster_drama3/web/wav.js';
+import { directionEdit } from '../python/faster_drama3/web/studio.js';
+
+test('directions preserve words, change the last mood and keep delivery cues', () => {
+  function edit(text, from, to, cue) {
+    const {start, end, token} = directionEdit(text, from, to, cue);
+    return text.slice(0, start) + token + text.slice(end);
+  }
+  assert.equal(edit('你好', 0, 0, '开心'), '[开心]你好');
+  assert.equal(edit('你好，朋友', 3, 5, '小声'), '你好，[小声]朋友');
+  assert.equal(edit('[开心]你好', 4, 4, '俏皮'), '[俏皮]你好');
+  assert.equal(edit('[开心]你好', 4, 4, '小声'), '[开心][小声]你好');
+  assert.equal(edit('[自定义]你好', 5, 5, '俏皮'), '[自定义][俏皮]你好');
+  assert.equal(edit('[happy]Hey', 0, 7, 'gentle'), '[gentle]Hey');
+  assert.equal(edit('Hello. Hi.', 7, 7, 'sighs'), 'Hello. [sighs]Hi.');
+});
 
 async function decode(parts) {
   const stream = new ReadableStream({
