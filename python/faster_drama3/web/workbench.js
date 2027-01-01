@@ -1,4 +1,4 @@
-import { save } from './wav.js';
+import { save, wavFile } from './wav.js';
 import { audition } from './studio.js';
 
 // Stable slots, even if a shorter take overtakes the first one.
@@ -81,4 +81,85 @@ export async function batch(body, count, lanes, signal, request, t, reuse) {
   if (signal.aborted) {
     for (const {state} of slots) if (!state.className) state.textContent = t('Stopped', '已停止');
   }
+}
+
+// The browser decodes the source. Only the chosen mono PCM interval crosses HTTP.
+export function clipBounds(start, end, length, rate) {
+  const first = Math.round(start * rate), last = Math.round(end * rate);
+  if (!(first >= 0 && last <= length && last > first && last - first <= rate * 30)) return null;
+  return [first, last];
+}
+
+export function trimmer($, t, changed) {
+  const from = $('from'), to = $('to'), graph = $('trim-graph');
+  let samples, file;
+  const rate = 44100;
+  const bounds = () => clipBounds(from.valueAsNumber, to.valueAsNumber, samples.length, rate);
+  function draw() {
+    const ctx = graph.getContext('2d');
+    const {width, height} = graph;
+    const scale = width * rate / samples.length;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#ff844030';
+    ctx.fillRect(from.value * scale, 0, (to.value - from.value) * scale, height);
+    const step = samples.length / width;
+    for (let i = 0; i < width; i += 2) {
+      let peak = 0;
+      for (let j = 0; j < 48; j++) peak = Math.max(peak, Math.abs(samples[Math.floor((i + j/24) * step)]));
+      ctx.fillStyle = i >= from.value * scale && i < to.value * scale ? '#e77440' : '#858991';
+      const h = Math.min(height, 2 + peak * height);
+      ctx.fillRect(i, (height - h) / 2, 1.6, h);
+    }
+  }
+  function refresh() {
+    const range = bounds();
+    const duration = (samples.length / rate).toFixed(2);
+    const selected = range ? ((range[1] - range[0]) / rate).toFixed(2) : '—';
+    $('trim-time').textContent = selected + ' / ' + duration + ' s';
+    to.setCustomValidity(range ? '' : t('Choose up to 30 seconds within the file.', '请在录音范围内选择不超过 30 秒的片段。'));
+    changed(range ? wavFile(samples.subarray(...range), rate) : null);
+    draw();
+  }
+  from.oninput = to.oninput = refresh;
+  graph.onclick = e => {
+    if (from.matches(":disabled")) return;
+    const at = e.offsetX / graph.clientWidth * samples.length / rate;
+    const distance = Math.min(5, to.value - from.value > 0 ? to.value - from.value : 5);
+    from.value = Math.max(0, Math.min(at, samples.length / rate - distance)).toFixed(2);
+    to.value = Math.min(Number(from.value) + distance, Math.floor(samples.length / 441) / 100).toFixed(2);
+    refresh();
+  };
+  function reset() {
+    samples = file = null;
+    $('trim').hidden = true;
+    from.disabled = to.disabled = true;
+    to.setCustomValidity('');
+  }
+  reset();
+  return {
+    reset,
+    async load(source) {
+      reset();
+      file = source;
+      if (!source || !source.size || source.size > 128 * 1024 * 1024) {
+        throw new Error(t('Choose one non-empty file up to 128 MiB.', '请选择一个非空且不超过 128 MiB 的文件。'));
+      }
+      const decoder = new OfflineAudioContext(1, 1, rate);
+      const audio = await decoder.decodeAudioData(await source.arrayBuffer());
+      if (source !== file) return;
+      if (audio.duration < .01 || audio.duration > 600) throw new Error(t('Choose a clip up to 10 minutes.', '请先截取 10 分钟内的片段。'));
+      samples = new Float32Array(audio.length);
+      for (let c = 0; c < audio.numberOfChannels; c++) {
+        const channel = audio.getChannelData(c);
+        for (let i = 0; i < channel.length; i++) samples[i] += channel[i] / audio.numberOfChannels;
+      }
+      const end = Math.floor(audio.length / 441) / 100;
+      from.max = to.max = end;
+      from.value = 0;
+      to.value = end > 30 ? 5 : end;
+      from.disabled = to.disabled = false;
+      $('trim').hidden = false;
+      refresh();
+    }
+  };
 }

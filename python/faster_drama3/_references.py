@@ -27,6 +27,23 @@ def _query(db, action, item):
     db.execute("""CREATE TABLE IF NOT EXISTS recordings (
         id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, wav BLOB NOT NULL, transcript TEXT NOT NULL
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS companions (
+        owner TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+        clip TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, PRIMARY KEY(owner, clip)
+    )""")
+    if action == "combine":
+        import sqlite3
+        owner, clips = item
+        if not db.execute("SELECT 1 FROM recordings WHERE id=?", (owner,)).fetchone():
+            raise Problem("Recording no longer available", status=404, code="reference_missing")
+        db.execute("DELETE FROM companions WHERE owner=?", (owner,))
+        try:
+            db.executemany("INSERT INTO companions VALUES (?, ?, ?)",
+                           [(owner, clip, position) for position, clip in enumerate(clips)])
+        except sqlite3.IntegrityError as exc:
+            raise Problem("Recording no longer available", status=404, code="reference_missing") from exc
+        return {"clips": clips}
     if action == "save":
         db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item)
         return {"id": item[0], "name": item[1]}
@@ -36,7 +53,12 @@ def _query(db, action, item):
     if action == "read":
         row = db.execute("SELECT wav, transcript FROM recordings WHERE id = ?", (item,)).fetchone()
         if row:
-            return dict(audio=b64encode(row[0]).decode("ascii"), transcript=row[1])
+            result = dict(audio=b64encode(row[0]).decode("ascii"), transcript=row[1])
+            clips = [r[0] for r in db.execute(
+                "SELECT clip FROM companions WHERE owner=? ORDER BY position", (item,))]
+            if clips:
+                result["clips"] = clips
+            return result
     if action == "remove":
         db.execute("PRAGMA secure_delete = ON")
         if db.execute("DELETE FROM recordings WHERE id = ?", (item,)).rowcount:
@@ -52,6 +74,13 @@ def references(directory, body):
             item = _saved_reference(body)
         except (ImportError, OSError) as exc:
             raise Problem("Install faster-drama3[server]", status=503, code="codec_unavailable") from exc
+    elif action == "combine" and set(body) == {"action", "id", "clips"}:
+        owner, clips = body["id"], body["clips"]
+        if (not isinstance(clips, list) or len(clips) > 15
+                or not all(isinstance(i, str) and len(i) == 32 and i.isascii() for i in [owner, *clips])
+                or len(set([owner, *clips])) != len(clips) + 1):
+            raise Problem("Invalid reference combination")
+        item = owner, clips
     elif action in ("read", "remove") and set(body) == {"action", "id"}:
         item = body["id"]
         if not isinstance(item, str) or len(item) != 32 or not item.isascii():
@@ -69,6 +98,7 @@ def references(directory, body):
             return {"items": []}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "references.sqlite3", timeout=2)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
             return _query(db, action, item)
     except sqlite3.IntegrityError as exc:
         raise Problem("Name already taken", "name", status=409, code="name_taken") from exc

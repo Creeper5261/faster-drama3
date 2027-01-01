@@ -326,6 +326,16 @@ with Server(Engine()) as server:
 
                 self.assertEqual(call(action="list")[2], {"items": [rec]})
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                extra = call(**(save | {"name": "other"}))[2]["id"]
+                def combine(ids):
+                    return call(action="combine", id=rec["id"], clips=ids)[0]
+                self.assertEqual(combine([extra]), 200)
+                self.assertEqual(combine([extra, extra]), 400)
+                self.assertEqual(combine([rec["id"]]), 400)
+                self.assertEqual(combine(["0" * 32]), 404)
+                self.assertEqual(call(action="read", id=rec["id"])[2]["clips"], [extra])
+                self.assertEqual(call(action="remove", id=extra)[0], 200)
+                self.assertEqual(call(action="read", id=rec["id"])[2], clip)
                 self.assertEqual(call(action="remove", id=rec["id"])[0], 200)
                 self.assertEqual(call(action="read", id=rec["id"])[0], 404)
                 self.assertEqual(call(action="list")[2], {"items": []})

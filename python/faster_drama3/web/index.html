@@ -34,6 +34,7 @@
         <div class="field">
           <div class="line">
             <label for="speak-text" data-label="text">Text to speak</label>
+            <button type="button" class="quiet" id="import" data-label="import">+ Reference</button>
             <button class="quiet" type="button" id="example" data-label="example">Next example</button>
           </div>
           <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
@@ -65,8 +66,16 @@
         </div>
         <fieldset id="reference" disabled hidden>
           <div class="field" id="upload">
-            <label for="wav" data-label="wav">Reference WAV · Try 3–5 s of speech (max 16 MiB)</label>
-            <input id="wav" type="file" accept=".wav,audio/wav" required>
+            <label for="wav" data-label="wav">Drop audio or video · Choose 3–5 s of speech</label>
+            <input id="wav" type="file" accept="audio/*,video/*,.flac,.m4a,.mp3,.wav" required>
+            <div id="trim" hidden>
+              <canvas id="trim-graph" width="1200" height="90"></canvas>
+              <div class="line">
+                <label><span data-label="from">From (s)</span><input id="from" type="number" min="0" step="0.01" required></label>
+                <label><span data-label="to">To (s)</span><input id="to" type="number" min="0" step="0.01" required></label>
+                <span id="trim-time" class="meta"></span>
+              </div>
+            </div>
           </div>
           <div class="line" id="audition" hidden>
             <span data-label="source">Original</span>
@@ -83,6 +92,14 @@
           <div class="line" id="favorite" hidden>
             <input id="voice-name" maxlength="64" autocomplete="off" aria-label="Voice name" placeholder="Voice name, e.g. Alex · Calm">
             <button type="button" id="save-voice" data-label="remember">Save voice</button>
+          </div>
+          <div id="mix" hidden>
+            <div class="line">
+              <label for="extra" data-label="moreRefs">Additional references</label>
+              <select id="extra"></select>
+              <button type="button" id="combine" data-label="combine">Save selection</button>
+            </div>
+            <div id="chosen"></div>
           </div>
         </fieldset>
         <div class="actions">

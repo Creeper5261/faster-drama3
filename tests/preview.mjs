@@ -64,7 +64,7 @@ test('complete point, scoped and speaker tags without losing dialogue', () => {
   assert.deepEqual(insert('a<wh', 4, 4, '<whisper>'), ['a<whisper></whisper>', 10]);
 });
 
-import { runTakes } from '../python/faster_drama3/web/workbench.js';
+import { clipBounds, runTakes } from '../python/faster_drama3/web/workbench.js';
 
 test('parallel takes respect capacity, ordered seed wrap and partial errors', async () => {
   const slots = [];
@@ -88,4 +88,11 @@ test('stopping a single lane prevents dispatch of queued takes', async () => {
     if (seed === 18) c.abort();
   }, () => {});
   assert.deepEqual(jobs, [17, 18]);
+});
+
+test('trim ranges stay inside the source and server limit', () => {
+  assert.deepEqual(clipBounds(.25, 1.5, 88200, 44100), [11025, 66150]);
+  for (const pair of [[2,1], [-1,2], [1,1], [0,31], [NaN,1], [35,41]]) {
+    assert.equal(clipBounds(...pair, 4000, 100), null);
+  }
 });
