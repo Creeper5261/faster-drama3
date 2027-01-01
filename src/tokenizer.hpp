@@ -19,7 +19,13 @@ public:
     Tokenizer& operator=(const Tokenizer&) = delete;
     Prompt encode(const char* text, std::span<const Reference> refs={}) const;
     std::vector<int> reference_header() const;
-    static size_t header_rows(std::span<const int>);
+    // The first speaker tag is structural. Stop before it, independent of
+    // the speaker number, transcription, reference codes and target text.
+    static size_t header_rows(std::span<const int> ids) {
+        for (size_t i=0;i<ids.size();++i)
+            if (ids[i]>=248083 && ids[i]<248099) return i;
+        return 0;
+    }
     std::vector<int> prompt(const char* text) const { return encode(text).tokens; }
 private:
     void* handle_;
