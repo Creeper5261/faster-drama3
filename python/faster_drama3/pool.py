@@ -5,6 +5,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, replace
 import heapq
 import itertools
+import logging
 import math
 import os
 from pathlib import Path
@@ -131,7 +132,8 @@ class Pool:
                 while self.capacity < target:
                     try:
                         peer = first.fork()
-                    except Error:
+                    except Error as exc:
+                        logging.getLogger(__name__).info("Keeping %d session(s): %s", self.capacity, exc)
                         # Budget or live device headroom refused this sibling.
                         # Keep the original bank and every admitted lane.
                         break

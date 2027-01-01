@@ -456,8 +456,10 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     auto pool=cost.fit(limit,plan.sessions);
     // Desktop auto leaves room for the compositor. Do not downsize a fully
     // resident bank, a manually capped plan or a card near the minimum.
-    if (elastic && !plan.vram_mib && pool && pool->slots<256 && free>1024*unit) {
-        auto desktop=cost.fit(free-1024*unit,1);
+    // Leave another 256 MiB for reference encoding and display activity.
+    constexpr size_t desktop_reserve=1280*unit;
+    if (elastic && !plan.vram_mib && pool && pool->slots<256 && free>desktop_reserve) {
+        auto desktop=cost.fit(free-desktop_reserve,1);
         if (desktop && desktop->slots) pool=desktop;
     }
     if (!pool) {
