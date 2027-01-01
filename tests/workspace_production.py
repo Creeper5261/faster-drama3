@@ -32,6 +32,12 @@ def exercise(port):
                 calls.append(req.post_data_json)
 
         page.on("request", track)
+        page.add_init_script("""window.starts=0;
+          const play=HTMLMediaElement.prototype.play;
+          HTMLMediaElement.prototype.play=function(...args) {
+            this.addEventListener('playing',()=>window.starts++,{once:true});
+            return play.apply(this,args);
+          };""")
         page.goto(origin)
         q = page.locator
         expect(q("#generate")).to_be_enabled()
@@ -79,6 +85,9 @@ def exercise(port):
         page.keyboard.press("Escape")
         q("#studio").click()
         q("#engineSettings").click()
+        expect(q("#playMode")).to_have_value("after")
+        expect(q("#batchListen")).to_be_checked()
+        q("#batchListen").uncheck()
         q("#temperature").fill("0.8")
         q("#top_k").fill("42")
         q("#savePrefs").click()
@@ -97,6 +106,7 @@ def exercise(port):
         q("#text").fill("回来吧。")
         q("#generate").click()
         expect(q(".wave")).to_have_count(1)
+        page.wait_for_function("window.starts===1", timeout=4000)
         q("#generate").click()
         expect(q(".wave")).to_have_count(2)
         page.reload()
@@ -116,15 +126,24 @@ def exercise(port):
         q("#manage").click()
         q("#text").fill("尚未提交的修改")
         q("#engineSettings").click()
+        expect(q("#batchListen")).not_to_be_checked()
+        q("#playMode").select_option("off")
         q("#style").select_option(index=0)
         q("#savePrefs").click()
         expect(q("#settings")).to_be_hidden()
         q(".take [title='更多操作']").first.click()
+        expect(q("#again .retryCount")).to_have_text("1")
+        page.keyboard.press("Escape")
+        q("#counts").get_by_text("自定义").click()
+        q("#customCount").fill("4")
+        q(".take [title='更多操作']").first.click()
+        expect(q("#again .retryCount")).to_have_text("4")
         q("#again").click()
         expect(q("#jobs")).to_have_text("")
         expect(q("#text")).to_have_value("尚未提交的修改")
-        expect(q(".wave")).to_have_count(5)
-        assert len(calls) == 8, calls
+        expect(q(".wave")).to_have_count(6)
+        assert page.evaluate("window.starts") == 0
+        assert len(calls) == 9, calls
         assert all(c["temperature"] == 0.8 and c["top_k"] == 42 and c["input"] == "回来吧。" for c in calls[3:])
         assert not errors, errors
         browser.close()

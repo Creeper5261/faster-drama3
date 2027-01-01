@@ -992,6 +992,11 @@ dialog p {
   border-radius: 4px;
   color: var(--ink);
 }
+#again .retryCount {
+  display:inline-block; min-width:1.6em; padding:0 4px; line-height:1.45;
+  border-radius:5px; font-weight:600; font-variant-numeric:tabular-nums;
+  text-align:center; background:var(--press); color:var(--accent);
+}
 #options .danger {
   color: #c84237;
 }

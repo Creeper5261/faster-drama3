@@ -429,7 +429,10 @@ function state(t) {
     node.wave.anim = null;
   }
 }
+let autoPlaying = false;
 function halt() {
+  autoPlaying = false;
+  previewAfter = null;
   playId++;
   const old = playing;
   playing = null;
@@ -442,7 +445,7 @@ function halt() {
   }
   if (old) state(old);
 }
-async function play(t, ratio) {
+async function play(t, ratio, automatic = false) {
   if (t === playing && ratio == null) {
     halt();
     return;
@@ -451,6 +454,7 @@ async function play(t, ratio) {
   $('quick-play').pause();
   halt();
   playing = t;
+  autoPlaying = automatic;
   loading = true;
   state(t);
   const id = playId,
@@ -510,6 +514,7 @@ const lang = (en, zh) => zh;
 const engine = new SpeechEngine();
 const stream = new Player();
 let pendingStream = false;
+let previewAfter = null;
 let live = null,
   asr = false;
 function readWav(file) {
@@ -860,7 +865,7 @@ let workspaceLoaded = false, bookBusy = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
 const preferences = {
-  resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
+  autoplay: true, batchListen: true, resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
   audioKey: 'audio', textKey: 'text', match: 'path', naming: 'Drama3-{line}-{take}-{seed}',
 };
 function voiceKey(task) {
@@ -1347,6 +1352,7 @@ function dropTasks(items) {
     active.get(t)?.abort();
     active.delete(t);
     if (live === t) stopLive();
+    if (previewAfter === t) previewAfter = null;
     t.job = 'cancelled';
     const n = byLine.get(t.line) - 1;
     if (n) byLine.set(t.line, n);
@@ -1381,6 +1387,11 @@ function complete(t, state) {
     paintGroupStar(t.line);
   }
   refreshTask(t);
+  if (previewAfter === t) {
+    previewAfter = null;
+    if (!state && preferences.autoplay && !playing && !stream.playing && $('quick-play').paused)
+      void play(t, 0, true);
+  }
   pump();
 }
 let resizing = false,
@@ -1508,7 +1519,7 @@ $('customCount').oninput = () => {
 function submit(items, copies, source = null) {
   if ($('generate').disabled) throw Error('请等引擎就绪后再生成');
   if (!source && !$('seed').reportValidity()) throw Error('请检查种子');
-  const stay = playing || managing || hasFilter() || $('results').scrollTop > 0;
+  const stay = (playing && !autoPlaying) || managing || hasFilter() || $('results').scrollTop > 0;
   const scriptMode = !source && !!items[0].scriptLine;
   const base = source || draft();
   const time = Date.now();
@@ -1524,6 +1535,7 @@ function submit(items, copies, source = null) {
       throw Error('参考原话已修改，请填回编辑器后重新生成');
     return d;
   });
+  if (autoPlaying) halt();
   let seed = source ? crypto.getRandomValues(new Uint32Array(1))[0] : base.seed;
   let maxRound = 0;
   for (const [index, d] of prepared.entries()) {
@@ -1595,6 +1607,7 @@ function submit(items, copies, source = null) {
   }
   showBook();
   persist(batch);
+  previewAfter = preferences.autoplay && !preferences.stream ? batch[0] : null;
   if (
     !pendingStream &&
     preferences.stream &&
@@ -1648,7 +1661,12 @@ production({
       if (!response.ok) throw Error('显存策略切换失败');
       await status();
     }
-    await referenceAPI({action:'preferences', values}, lang);
+    // Older servers accept a fixed set of engine preferences. Playback is browser-local.
+    const {autoplay, batchListen, ...shared} = values;
+    await referenceAPI({action:'preferences', values:shared}, lang);
+    localStorage.setItem('fd3.autoplay', String(autoplay));
+    localStorage.setItem('fd3.batchListen', String(batchListen));
+    $('bAuto').checked = batchListen;
     if (values.warm !== preferences.warm) {
       autoVoice.reset(values.warm);
       selectVoiceWarmup();
@@ -1857,15 +1875,19 @@ function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem, take) 
     closeMenu(true);
     restoreItem();
   };
-  $('again').textContent = take?.scriptLine
-    ? '只重做第 ' + take.scriptLine + ' 句 · 再试 3 版'
-    : '沿用原参数再试 3 版';
+  const retryCount = count;
+  $('again').replaceChildren(
+    take?.scriptLine ? '只重做第 ' + take.scriptLine + ' 句 · 再试 ' : '沿用原参数再试 ',
+    el('span', 'retryCount', String(retryCount)), ' 条',
+  );
+  $('again').title = '条数跟随配音区的「一次生成」，沿用原参考和采样参数，换一组种子';
   $('again').hidden = !take;
   $('again').onclick = () => {
     closeMenu();
     if (library) page(false);
+    if (!$('customCount').hidden && !$('customCount').reportValidity()) return;
     try {
-      submit([{ ...take, role: take.actor }], 3, take);
+      submit([{ ...take, role: take.actor }], retryCount, take);
     } catch (e) {
       notify(e.message);
     }
@@ -2167,7 +2189,12 @@ async function init() {
   Object.assign(preferences,prefs.values);
   count = preferences.copies;
   autoVoice.reset(preferences.warm);
-  $('stream').checked = preferences.stream;
+  preferences.autoplay = preferences.stream || localStorage.getItem('fd3.autoplay') !== 'false';
+  $('bAuto').checked = preferences.batchListen = localStorage.getItem('fd3.batchListen') !== 'false';
+  $('bAuto').addEventListener('change', () => {
+    preferences.batchListen = $('bAuto').checked;
+    localStorage.setItem('fd3.batchListen', String(preferences.batchListen));
+  });
   shelf.setAliases(folders.aliases || {});
   for (const item of catalog.items || []) addRef(item);
   for (const p of presets.items || []) bank.set(p.id,p);
@@ -2219,7 +2246,7 @@ const explanations = {
   bPrev:'转到筛选结果的上一句，未保存修改临时保留',bNext:'转到筛选结果的下一句，未保存修改临时保留',
   bEdit:'保存当前句修改，原录音保留为修改前版本',bOne:'只生成当前句，条数由左侧数量决定',
   bListen:'从当前句开始按顺序播放已选录音',
-  bAuto:'批量完成后按本次任务顺序连听每句已选录音',
+  bAuto:'批量完成后按台词顺序连听本次生成的录音，每句听第一条',
   bRun:'按选定范围生成，每句取所选条数。暂停后可继续',bPause:'本轮生成完成后暂停，保留进度',bCancel:'结束本次队列，保留已完成的录音',
   fill:'将这条录音的台词和设置填回编辑器',again:'用这条录音的原设置重新生成',trash:'删除这条录音',unstarAll:'取消这组录音的收藏',
   folderModels:'打开存放模型的本地目录',scanModels:'重新检查模型目录里可用的模型',savePrefs:'保存偏好和当前配音采样参数，模型切换需另点重新加载引擎',

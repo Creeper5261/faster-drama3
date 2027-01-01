@@ -600,7 +600,7 @@ export function books(h) {
     await player.play();
   }
   click('Listen', () => listen());
-  async function listen(selected) {
+  async function listen(selected, generated) {
     const was = $('Listen').textContent === '停止试听';
     stopAudio();
     if (was && !selected) return;
@@ -619,7 +619,7 @@ export function books(h) {
       const n = seq[cursor++];
       go(n, true);
       try {
-        await play(n, rows[n].pick, id);
+        await play(n, generated?.get(n) ?? rows[n].pick, id);
       } catch (e) {
         if (id === playId) {
           stopAudio();
@@ -800,6 +800,7 @@ export function books(h) {
     lock();
     message('正在生成');
     let lanes = 1;
+    const generated = new Map();
     try {
       await persist();
       if (job.total - job.pos > 1) lanes = await h.resize(Math.min(8, job.total - job.pos));
@@ -819,6 +820,7 @@ export function books(h) {
           if (result.status === 'rejected') throw result.reason;
           const { n, info, audio } = result.value;
           const { id } = await api('store', { book, n, info, audio, token: job.token, pos: job.pos + 1 });
+          if (!generated.has(n)) generated.set(n, id);
           if (!info.continuous && !rows[n].pick) {
             rows[n].pick = id;
             done++;
@@ -843,7 +845,7 @@ export function books(h) {
             ' 条' +
             (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
         );
-        if (autoplay) await listen(job.ids).catch(report);
+        if (autoplay) await listen(job.ids, generated).catch(report);
       } else message('已暂停，进度已保存');
     } catch (e) {
       message('第 ' + (job.ids[Math.floor(job.pos / job.copies)] + 1) + ' 句已暂停 · ' + e.message);

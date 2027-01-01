@@ -235,7 +235,7 @@
       ></dialog
     ><div id="options" hidden role="menu" aria-label="更多操作"
       ><small id="which"></small><button role="menuitem" id="fill"></button
-      ><button role="menuitem" id="again">沿用原参数再抽 3 条</button><button role="menuitem" id="trash" class="danger"></button></div
+      ><button role="menuitem" id="again">沿用原参数再试</button><button role="menuitem" id="trash" class="danger"></button></div
     ><dialog id="unstar"
       ><h2>取消整句收藏？</h2><p id="unstarText"></p
       ><form method="dialog" class="row"
@@ -256,8 +256,14 @@
         <button data-page="imports">参考与导出</button>
       </nav>
       <section id="general">
-        <label>生成时播放<input type="checkbox" id="stream" /></label>
-        <small>批量生成时只播放第一条。</small>
+        <label>配音播放方式<select id="playMode">
+          <option value="after">生成后自动播放</option>
+          <option value="live">边生成边播放</option>
+          <option value="off">仅生成</option>
+        </select></label>
+        <small>一次生成多条时，自动试听第一条。</small>
+        <label>批量配音完成后连听<input type="checkbox" id="batchListen" /></label>
+        <small>按台词顺序播放本次生成的录音，每句听第一条。</small>
         <label>默认生成数量<select id="defaultCopies"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
         <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">保持不变</option></select></label>
         <label hidden id="gpuLabel">界面 GPU 加速<input type="checkbox" id="uiGpu" aria-describedby="gpuHelp" /></label>

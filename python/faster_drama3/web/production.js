@@ -56,7 +56,7 @@ export function production({ importDialogue, preferences, save, pause, state, re
           : '固定并行会占用额外显存，可能降低单条速度。';
   }
   device.onchange = budget.onchange = lanes.onchange = explain;
-  const fields = {stream:'stream', seed:'seedPolicy', copies:'defaultCopies', warm:'warmMode',
+  const fields = {seed:'seedPolicy', copies:'defaultCopies', warm:'warmMode',
     startup:'startup', asr:'autoAsr', audioKey:'audioKey', textKey:'textKey', match:'match', naming:'naming'};
   function page(id) {
     for (const tab of $('prefTabs').children) {
@@ -92,6 +92,9 @@ export function production({ importDialogue, preferences, save, pause, state, re
       values[key] = el.type === 'checkbox' ? el.checked : el.value.trim();
       if (values[key] === '') return void ($('prefStatus').textContent = '请填写参考与导出中的字段');
     }
+    values.stream = $('playMode').value === 'live';
+    values.autoplay = $('playMode').value !== 'off';
+    values.batchListen = $('batchListen').checked;
     values.resident = $('idleLabel').hidden ? preferences.resident : $('residency').value === 'resident';
     const invalid = keys.find(k => !$(k).validity.valid);
     if (invalid) {
@@ -146,6 +149,8 @@ export function production({ importDialogue, preferences, save, pause, state, re
       if (el.type === 'checkbox') el.checked = preferences[key];
       else el.value = preferences[key];
     }
+    $('playMode').value = preferences.stream ? 'live' : preferences.autoplay ? 'after' : 'off';
+    $('batchListen').checked = preferences.batchListen;
     showSampling(draft().sampling);
     $('warmMode').onchange();
     $('naming').oninput();
