@@ -1,6 +1,7 @@
 """Check an extracted Windows WebUI with real CUDA inference and local ASR."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.client import HTTPConnection
 import io
@@ -69,6 +70,22 @@ def exercise(port):
     with wave.open(io.BytesIO(result)) as audio:
         assert audio.readframes(audio.getnframes()) == speak(port, text, references=[ref], response_format="pcm")
     assert wav == speak(port, "周末一起去看电影吧！")
+
+    # Exercise the same HTTP path and seed order as the three-take selector.
+    refs = [ref, dict(audio=base64.b64encode(result).decode(), transcript=text)]
+    before = request(port, "/health")["voices"]
+    lanes = min(2, initial["placement"]["sessions"])
+
+    def take(seed):
+        return speak(port, "我们一起出发。", references=refs, seed=seed)
+
+    with ThreadPoolExecutor(lanes) as pool:
+        group = list(pool.map(take, range(17, 20)))
+    after = request(port, "/health")["voices"]
+    assert after["encodes"] - before["encodes"] == 1
+    assert after["hits"] - before["hits"] == 5
+    assert group == [take(seed) for seed in range(17, 20)]
+    print(f"Verified three two-reference takes across {lanes} session(s)", flush=True)
 
 
 def instrument(root, dest):
