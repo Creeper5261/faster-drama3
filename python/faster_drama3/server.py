@@ -27,7 +27,7 @@ _PAGES = {
     "/": ("index.html", "text/html"),
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
-       for name in ("preview", "studio", "pcm", "player", "wav", "waveform")},
+       for name in ("preview", "studio", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }
 _VOICES = "/v1/audio/voices"

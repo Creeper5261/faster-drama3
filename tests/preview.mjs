@@ -63,3 +63,29 @@ test('complete point, scoped and speaker tags without losing dialogue', () => {
   assert.deepEqual(insert('听我说', 0, 3, '[laughs]'), ['[laughs]听我说', 8]);
   assert.deepEqual(insert('a<wh', 4, 4, '<whisper>'), ['a<whisper></whisper>', 10]);
 });
+
+import { runTakes } from '../python/faster_drama3/web/workbench.js';
+
+test('parallel takes respect capacity, ordered seed wrap and partial errors', async () => {
+  const slots = [];
+  let active = 0, peak = 0;
+  await runTakes(5, 2, 4294967294, new AbortController().signal, async seed => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (seed === 0) throw Error('failed');
+    return seed;
+  }, (i, seed, phase) => { slots[i] = [seed, phase]; });
+  assert.equal(peak, 2);
+  assert.deepEqual(slots, [[4294967294, 'done'], [4294967295, 'done'], [0, 'failed'], [1, 'done'], [2, 'done']]);
+});
+
+test('stopping a single lane prevents dispatch of queued takes', async () => {
+  const c = new AbortController();
+  const jobs = [];
+  await runTakes(5, 1, 17, c.signal, async seed => {
+    jobs.push(seed);
+    if (seed === 18) c.abort();
+  }, () => {});
+  assert.deepEqual(jobs, [17, 18]);
+});

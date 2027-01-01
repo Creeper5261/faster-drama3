@@ -124,6 +124,10 @@ def stop(child):
         child.wait(timeout=5)
 
 
+class StartupFailed(RuntimeError):
+    pass
+
+
 def serve(args, address, options):
     stopping = Event()
     if options.exit_on_stdin_eof:
@@ -144,7 +148,7 @@ def serve(args, address, options):
     try:
         ready = child.stdout.readline()
         if not ready:
-            raise RuntimeError("服务未能启动，请查看上面的错误信息。")
+            raise StartupFailed("服务未能启动，请查看上面的错误信息。")
         port = json.loads(ready)["port"]
         tmp = address.with_suffix(".tmp")
         tmp.write_text(str(port), encoding="ascii")
@@ -186,9 +190,14 @@ def launch(options):
         model, asr = prepare(MODELS, source)
 
         print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
-        serve(["-m", str(model), "--asr", str(asr), "--port", "0", "--positions", "512",
+        args = ["-m", str(model), "--asr", str(asr), "--port", "0", "--positions", "512",
                "--preview-library", str(APP.parent / "voices"),
-               "--vram", "4G", "--compact-tower"], address, options)
+               "--vram", "4G", "--compact-tower"]
+        try:
+            serve([*args, "--sessions", "2"], address, options)
+        except StartupFailed:
+            print("双路启动失败，正在尝试单路…", flush=True)
+            serve(args, address, options)
 
 
 def main():

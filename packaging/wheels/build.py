@@ -32,7 +32,7 @@ def build(pure, platform, native, notices, output):
                 continue
             if not re.fullmatch(
                 r"faster_drama3/(?:\w+\.py|web/(?:index\.html|preview\.css|LICENSE-speech\.txt|"
-                r"(?:preview|studio|pcm|wav|player|waveform)\.js))|"
+                r"(?:preview|studio|workbench|pcm|wav|player|waveform)\.js))|"
                 r"faster_drama3-[\w.]+\.dist-info/(?:METADATA|WHEEL|entry_points.txt|top_level.txt|licenses/LICENSE)",
                 path,
             ):

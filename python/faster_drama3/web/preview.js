@@ -1,4 +1,5 @@
 // Adapted from speech.cpp's Speak panel (see LICENSE-speech.txt).
+import { batch, releaseRows } from './workbench.js';
 import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
@@ -31,6 +32,7 @@ let draft = '';
 const takes = [];
 
 const labels = {
+  one: '单条', three: '抽 3 条', five: '抽 5 条',
   text: '试听文本', example: '换个例句', voice: '音色', default: '默认音色', custom: '使用参考音频…',
   seed: '随机种子', random: '随机', wav: '参考录音 · 建议 3–5 秒人声，WAV 最大 16 MiB', transcribe: '本地转写',
   generate: '生成并播放', stop: '停止', save: '下载 WAV',
@@ -65,6 +67,7 @@ function translate() {
     el.textContent = t(english.get(el), labels[el.dataset.label]);
   }
   if (examples[example][Number(!zh)] === text.value) loadPrompt(examples[example][Number(zh)]);
+  countLabel();
   cueEditor(text, $('completions'), $('tag-table'), t);
   directions(text, $('directions'), $('more-directions'), t);
   $('favorites').label = t('Saved voices', '常用音色');
@@ -98,6 +101,7 @@ function renderEngine() {
   const offline = health === null || health?.ready === false;
   $('warmup').disabled = !health?.ready || idle === 0 || !!job;
   $('speak-start').disabled = !!job || offline;
+  $('count').disabled = !!job;
   $('reroll').disabled = !!job || offline;
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
@@ -194,8 +198,7 @@ function stopOtherAudio(except) {
 // Only this tab's completed takes are kept. The library never receives them.
 function renderTakes() {
   const list = $('takes');
-  for (const audio of list.querySelectorAll('audio')) audition(audio, null);
-  list.replaceChildren();
+  releaseRows(list);
   $('recent').hidden = !takes.length;
   for (const take of takes) {
     const row = document.createElement('div');
@@ -209,11 +212,7 @@ function renderTakes() {
     const meta = document.createElement('small');
     meta.textContent = take.label + ' · Seed ' + take.seed;
     copy.append(caption, meta);
-    copy.onclick = () => {
-      loadPrompt(take.prompt);
-      $('seed').value = take.seed;
-      text.focus();
-    };
+    copy.onclick = () => reuse(take.prompt, take.seed);
     const audio = document.createElement('audio');
     audio.controls = true;
     audio.preload = 'metadata';
@@ -266,10 +265,40 @@ async function transcribe(audio, signal) {
   if (!signal.aborted) transcript.value = data.text;
 }
 
+function reuse(prompt, seed) {
+  loadPrompt(prompt);
+  $('seed').value = seed;
+  text.focus();
+}
+
+function countLabel() {
+  $('count').ariaLabel = t('Takes', '生成数量');
+  $('speak-start').textContent = $('count').value === '1' ? t('Generate & play', '生成并播放') : t('Generate takes', '批量生成');
+}
+$('count').onchange = countLabel;
+
+async function requestAudio(body, signal) {
+  const response = await fetch('/v1/audio/speech', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
+  });
+  if (!response.ok) {
+    const problem = (await response.json()).error;
+    if (problem.code === 'invalid_request' && !problem.param) {
+      throw new Error(t('Try a shorter text or reference and check the WAV format.',
+        '请缩短文本或参考录音，并确认上传的是有效 WAV。'));
+    }
+    throw new Error(problem.message);
+  }
+  if (Number(response.headers.get('X-Sample-Rate')) !== rate) throw new Error('Unexpected sample rate');
+  return response;
+}
+
 async function preview(action) {
   if (job) return;
   clearTimeout(noticeTimer);
   const speak = action === 'speak';
+  const count = Number($('count').value);
+  const multiple = speak && count > 1;
   const warmup = action === 'warmup';
   const label = voice.value ? voice.selectedOptions[0].textContent : wav.files[0]?.name;
   const body = {
@@ -302,8 +331,11 @@ async function preview(action) {
       $('speech-result').hidden = true;
       $('speech-meta').textContent = '';
       // Unlock Web Audio inside the user gesture, before awaiting a file or HTTP.
-      await player.begin(rate);
-      paint();
+      player.pause();
+      if (!multiple) {
+        await player.begin(rate);
+        paint();
+      }
     }
     if (saved) {
       body.voice = 'default';
@@ -328,18 +360,13 @@ async function preview(action) {
     }
     if (warmup) status.textContent = t('Warming up this voice…', '正在预热当前音色…');
     const start = performance.now();
-    const response = await fetch('/v1/audio/speech', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
-    });
-    if (!response.ok) {
-      const problem = (await response.json()).error;
-      if (problem.code === 'invalid_request' && !problem.param) {
-        throw new Error(t('Try a shorter text or reference and check the WAV format.',
-          '请缩短文本或参考录音，并确认上传的是有效 WAV。'));
-      }
-      throw new Error(problem.message);
+    if (multiple) {
+      const lanes = Math.max(1, Math.min(count, (health?.placement?.sessions || 1) - (health?.retired || 0)));
+      status.textContent = t('Generating takes…', '正在抽卡…');
+      await batch(body, count, lanes, signal, requestAudio, t, reuse);
+      return;
     }
-    if (Number(response.headers.get('X-Sample-Rate')) !== rate) throw new Error('Unexpected sample rate');
+    const response = await requestAudio(body, signal);
     if (warmup) {
       // Consume the complete bounded response without touching the last take.
       const audio = await response.arrayBuffer();
@@ -374,7 +401,7 @@ async function preview(action) {
         '连接中断，请检查 fd3-server 是否在运行。')) : error);
     }
   } finally {
-    if (speak && !result) {
+    if (speak && !multiple && !result) {
       player.pause();
       $('speech-result').hidden = true;
     }

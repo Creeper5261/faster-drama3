@@ -86,6 +86,11 @@
           </div>
         </fieldset>
         <div class="actions">
+          <select id="count" aria-label="Takes">
+            <option value="1" data-label="one">Single</option>
+            <option value="3" data-label="three">3 takes</option>
+            <option value="5" data-label="five">5 takes</option>
+          </select>
           <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
           <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
           <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
@@ -94,6 +99,10 @@
         </div>
         <p class="error" id="speak-error" role="alert" hidden></p>
       </form>
+      <section id="batch" hidden>
+        <div class="line"><strong id="batch-label"></strong><span class="meta" id="batch-progress"></span></div>
+        <div id="variants"></div>
+      </section>
       <div class="result speech-result" id="speech-result" hidden>
         <div class="player">
           <button type="button" class="icon-button" id="speech-play" aria-label="Play">

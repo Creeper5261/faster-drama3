@@ -471,3 +471,9 @@ button.primary, button.stop { padding: 10px 22px; }
   .tag-guide tr { display: grid; grid-template-columns: auto 1fr; }
   .tag-guide td:last-child { grid-column: 1 / -1; border: none; padding-top: 0; }
 }
+
+#count { width: auto; }
+#batch { margin-top: 18px; }
+#batch-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#batch-progress { white-space: nowrap; }
+.take span.failed { color: var(--danger); white-space: normal; grid-column: 2 / -1; }
