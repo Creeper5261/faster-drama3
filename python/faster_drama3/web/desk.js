@@ -1555,13 +1555,13 @@ function pump() {
       .run({...t, retrySilent:t.retrySilent && allowSeedRetry(), live: live === t,
         prepared: () => { if (active.get(t) === controller) preparingRefs.delete(t); },
       }, controller.signal, (chunk) => {
+        if (live === t) stream.push(chunk);
         if (awaitingAudio.has(t) && active.get(t) === controller) {
           clearTimeout(probe);
           awaitingAudio.delete(t);
           markEncoding(t, false);
         }
         if (live === t) {
-          stream.push(chunk);
           livePeaks.push(chunk);
           if (livePeaks.count === chunk.length) paintLive();
         }

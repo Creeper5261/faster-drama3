@@ -35,6 +35,8 @@ export async function requestAudio(body, signal, t, progressive = false, step = 
   return response;
 }
 
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 // FD3 returns little-endian mono PCM. Fetch can split even a single sample
 // across reads; do not treat network chunks as complete audio frames.
 export async function* samples(body) {
@@ -44,6 +46,12 @@ export async function* samples(body) {
     for (;;) {
       const {done, value} = await reader.read();
       if (done) break;
+      // Aligned little-endian response chunks can back the live player
+      // and the final Blob directly. Retain the split-sample path below.
+      if (low === undefined && !(value.byteOffset & 1) && !(value.length & 1) && littleEndian) {
+        if (value.length) yield new Int16Array(value.buffer, value.byteOffset, value.length / 2);
+        continue;
+      }
       const prefix = low === undefined ? 0 : 1;
       const count = Math.floor((value.length + prefix) / 2);
       const pcm = new Int16Array(count);

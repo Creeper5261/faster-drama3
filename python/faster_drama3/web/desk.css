@@ -896,7 +896,7 @@ textarea::placeholder {
   cursor: pointer;
 }
 .wave svg {display:block;width:100%;height:100%;stroke:var(--wave);pointer-events:none}
-.wave.growing {cursor:default}
+.wave.growing {cursor:default;contain:layout paint}
 .wave.growing:not([hidden]) ~ .status {flex:none}
 .wave.growing + .duration {font-variant-numeric:tabular-nums}
 .wave path:last-child {stroke:var(--accent);clip-path:inset(0 100% 0 0)}

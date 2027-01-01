@@ -446,7 +446,13 @@ def worker_priority(level):
         import ctypes
         kernel = ctypes.WinDLL("kernel32")
         kernel.GetCurrentThread.restype = ctypes.c_void_p
-        kernel.SetThreadPriority(ctypes.c_void_p(kernel.GetCurrentThread()), level)
+        thread = ctypes.c_void_p(kernel.GetCurrentThread())
+        kernel.SetThreadPriority(thread, level)
+        # ThreadPowerThrottling, EXECUTION_SPEED. Let Windows favor efficiency
+        # cores for background ASR and latency for the live CUDA feeder.
+        if hasattr(kernel, "SetThreadInformation"):
+            policy = (ctypes.c_ulong * 3)(1, 1, int(level < 0))
+            kernel.SetThreadInformation(thread, 3, ctypes.byref(policy), ctypes.sizeof(policy))
 
 
 class TranscriptionQueue:
