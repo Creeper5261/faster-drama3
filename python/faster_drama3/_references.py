@@ -448,10 +448,10 @@ def worker_priority(level):
         kernel.GetCurrentThread.restype = ctypes.c_void_p
         thread = ctypes.c_void_p(kernel.GetCurrentThread())
         kernel.SetThreadPriority(thread, level)
-        # ThreadPowerThrottling, EXECUTION_SPEED. Let Windows favor efficiency
-        # cores for background ASR and latency for the live CUDA feeder.
-        if hasattr(kernel, "SetThreadInformation"):
-            policy = (ctypes.c_ulong * 3)(1, 1, int(level < 0))
+        # ThreadPowerThrottling, EXECUTION_SPEED. Opt the CUDA feeder into
+        # high QoS. Leave frequency selection to Windows for low priority ASR.
+        if level > 0 and hasattr(kernel, "SetThreadInformation"):
+            policy = (ctypes.c_ulong * 3)(1, 1, 0)
             kernel.SetThreadInformation(thread, 3, ctypes.byref(policy), ctypes.sizeof(policy))
 
 
