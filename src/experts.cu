@@ -592,14 +592,14 @@ __global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activ
     auto x=input+(up ? i/8 : i)*blocks;
     float a,b;
     if (other<0) {
-        a=row_dot<blocks,false,q8,lanes>(w,x);
-        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8,lanes>(w+projection,x));
+        a=row_dot<blocks,false,q8,lanes,!q8>(w,x);
+        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8,lanes,!q8>(w+projection,x));
     } else {
         auto y=input+(up ? other/8 : other)*blocks;
-        a=row_dot<blocks,true,q8,lanes>(w,x,y,&b);
+        a=row_dot<blocks,true,q8,lanes,!q8>(w,x,y,&b);
         if constexpr (up) {
             float v;
-            float u=row_dot<blocks,true,q8,lanes>(w+projection,x,y,&v);
+            float u=row_dot<blocks,true,q8,lanes,!q8>(w+projection,x,y,&v);
             a=expert_activation(a,u);
             b=expert_activation(b,v);
         }
@@ -614,7 +614,7 @@ template<bool up,bool q8>
 void project_pairs(const Byte* bank,const Pair* pairs,const Activation* x,float* out,
                    int ranks,cudaStream_t stream) {
     constexpr int rows=up ? 512 : 2048;
-    constexpr int lanes=up && !q8 ? 16 : 32;
+    constexpr int lanes=q8 ? 32 : 16;
     const int slices=!q8 && ranks>=128 ? 4 : 1;
     dim3 grid(rows*lanes/128/slices,ranks,slices);
     paired_projection<up,q8,lanes><<<grid,128,0,stream>>>(bank,pairs,x,out);
@@ -643,12 +643,14 @@ void Experts::capture_group(ResidentBank bank,const int* table,int count,const f
         pair_rows<<<1,ranks,0,stream>>>(slots,pairs,stats);
         auto x=reinterpret_cast<Activation*>(scratch);
         auto hidden=x+8*count;
-        gpu::pack_activation<<<8*count,64,0,stream>>>(input,x,nullptr);
-        if (bank.q8) project_pairs<true,true>(bank.data,pairs,x,mid,ranks,stream);
-        else project_pairs<true,false>(bank.data,pairs,x,mid,ranks,stream);
-        gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
-        if (bank.q8) project_pairs<false,true>(bank.data,pairs,hidden,out,ranks,stream);
-        else project_pairs<false,false>(bank.data,pairs,hidden,out,ranks,stream);
+        auto run=[&]<bool q8>() {
+            gpu::pack_activation<!q8><<<8*count,64,0,stream>>>(input,x,nullptr);
+            project_pairs<true,q8>(bank.data,pairs,x,mid,ranks,stream);
+            gpu::pack_activation<!q8><<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
+            project_pairs<false,q8>(bank.data,pairs,hidden,out,ranks,stream);
+        };
+        if (bank.q8) run.operator()<true>();
+        else run.operator()<false>();
     } else {
         index_rows<<<1,ranks,0,stream>>>(slots,pairs);
         project(bank.q8,bank.data,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);

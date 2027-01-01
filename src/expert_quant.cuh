@@ -5,11 +5,12 @@
 namespace fd3::gpu {
 // Same integer lanes as expert_quant::Block on the host. Four consecutive
 // signed activations occupy two words of packed bytes, q = 128*high + low.
-struct Activation {
+struct alignas(16) Activation {
     int high[64], low[64];
     float sums[8], scale;
 };
 
+template<bool interleave=false>
 __device__ inline void pack_block(const float* src, Activation* dst, int b) {
     int t=threadIdx.x;
     auto x=reinterpret_cast<const float4*>(src)[b*64+t];
@@ -36,15 +37,19 @@ __device__ inline void pack_block(const float* src, Activation* dst, int b) {
         high|=(unsigned(q>>7)&255u)<<(i*8);
         low|=(unsigned(q)&127u)<<(i*8);
     }
-    dst[b].high[t]=int(high);
-    dst[b].low[t]=int(low);
+    // Four groups for a half-warp lane form one aligned int4. Only
+    // resident prompt pairs use this layout. Sums stay in group order.
+    int index=interleave ? (t/32)*32 + (t%8)*4 + (t/8)%4 : t;
+    dst[b].high[index]=int(high);
+    dst[b].low[index]=int(low);
     for (int j=4;j;j/=2) sum+=__shfl_xor_sync(0xffffffff,sum,j);
     if (t%8==0) dst[b].sums[t/8]=float(sum);
 }
 
+template<bool interleave=false>
 __global__ void pack_activation(const float* src, Activation* dst, const int* slots) {
     int b=blockIdx.x;
-    if (!slots || slots[b/2]>=0) pack_block(src,dst,b);
+    if (!slots || slots[b/2]>=0) pack_block<interleave>(src,dst,b);
 }
 
 // A half scale precedes every signed 32-byte group. Only two-byte
@@ -79,7 +84,7 @@ __device__ float q8_row_dot(const unsigned char* p,const Activation* x,
 // A warp or half warp per Q4_K row. Each octet handles 2 or 4 groups.
 // Reunite integer partial products before conversion. Eight float lanes
 // then perform exactly the AVX2 scale/min FMAs and 4,2,1 reduction.
-template<int blocks,bool paired=false,bool q8=false,int lanes=32>
+template<int blocks,bool paired=false,bool q8=false,int lanes=32,bool interleave=false>
 __device__ float row_dot(const unsigned char* p,const Activation* x,
                          const Activation* other=nullptr,float* second=nullptr) {
     if constexpr (q8) return q8_row_dot<blocks,paired>(p,x,other,second);
@@ -98,17 +103,31 @@ __device__ float row_dot(const unsigned char* p,const Activation* x,
         unsigned upper_min=((header.w>>4)&0x0f0f0f0fu)|((header.z>>2)&0x30303030u);
         int minimum=((col<4 ? header.z : upper_min)>>(8*(col%4)))&63;
         int product=0,product2=0;
+        // Load the four signed high words and four low words together.
+        // The integer dot and the subsequent eight FP32 lanes are unchanged.
+        static_assert(!interleave || (lanes==16 && !q8));
+        int4 high{},low{},high2{},low2{};
+        if constexpr (interleave) {
+            high=reinterpret_cast<const int4*>(x[i].high)[lane];
+            low=reinterpret_cast<const int4*>(x[i].low)[lane];
+            if constexpr (paired) {
+                high2=reinterpret_cast<const int4*>(other[i].high)[lane];
+                low2=reinterpret_cast<const int4*>(other[i].low)[lane];
+            }
+        }
         #pragma unroll
         for (int j=0;j<groups;++j) {
             int g=lane/8*groups+j;
             unsigned w=reinterpret_cast<const unsigned*>(p+16)[g/2*8+col];
             int scale=((g<4 ? header.y : upper_scale)>>(8*(g%4)))&63;
             int v=int((w>>((j%2)*4))&0x0f0f0f0fu);
-            int at=g*8+col;
-            int dot=128*__dp4a(v,x[i].high[at],0)+__dp4a(v,x[i].low[at],0);
-            product+=scale*dot;
-            if constexpr (paired)
-                product2+=scale*(128*__dp4a(v,other[i].high[at],0)+__dp4a(v,other[i].low[at],0));
+            auto dot=[&](const Activation& a,const int4& hi,const int4& lo) {
+                int h=interleave ? reinterpret_cast<const int*>(&hi)[j] : a.high[g*8+col];
+                int l=interleave ? reinterpret_cast<const int*>(&lo)[j] : a.low[g*8+col];
+                return 128*__dp4a(v,h,0)+__dp4a(v,l,0);
+            };
+            product+=scale*dot(x[i],high,low);
+            if constexpr (paired) product2+=scale*dot(other[i],high2,low2);
         }
         if constexpr (lanes==32) product+=__shfl_xor_sync(0xffffffff,product,16);
         product+=__shfl_xor_sync(0xffffffff,product,8);
