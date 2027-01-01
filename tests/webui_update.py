@@ -47,7 +47,9 @@ class Check(unittest.TestCase):
         with patch.object(update.c, "CDLL", side_effect=lambda _: actual(str(dll))):
             with patch.object(update.models, "_open",
                               side_effect=[Response(json.dumps(SIGNED).encode()), OSError()]) as remote:
-                self.assertEqual(update.latest(PUBLIC)["version"], "1.2.3")
+                entry, sources = update.latest(PUBLIC)
+                self.assertEqual(entry["version"], "1.2.3")
+                self.assertEqual(sources, [update.HUB])
                 self.assertTrue(all(call.kwargs["anonymous"] for call in remote.call_args_list))
             for delta in ({"size": 43}, {"version": "1.2.4"}, {"sha256": "b" * 64},
                           {"signature": "00" * 64}, {"product": "other"}, {"url": "https://example.org"}):
@@ -63,8 +65,10 @@ class Check(unittest.TestCase):
                 return update.latest(PUBLIC)
 
         older = dict(SIGNED, version="1.2.2")
-        self.assertEqual(compare(older, SIGNED), SIGNED)
-        self.assertEqual(compare(SIGNED, older), SIGNED)
+        github = f"{update.RELEASES}/download/v1.2.3"
+        self.assertEqual(compare(older, SIGNED), (SIGNED, [github]))
+        self.assertEqual(compare(SIGNED, older), (SIGNED, [update.HUB]))
+        self.assertEqual(compare(SIGNED, SIGNED), (SIGNED, [update.HUB, github]))
         with self.assertRaises(ValueError):
             compare(SIGNED, dict(SIGNED, sha256="0" * 64))
 
@@ -75,24 +79,34 @@ class Check(unittest.TestCase):
             (app / "webui-ed25519.pub").write_text(PUBLIC.hex(), encoding="ascii")
             with patch.object(update, "APP", app), patch.object(update, "fetch") as fetch:
                 for value in ("1.2.2", "1.2.3", "1.2.4"):
-                    with patch.object(update, "latest", return_value=dict(SIGNED, version=value)), \
+                    result = dict(SIGNED, version=value), [update.HUB]
+                    with patch.object(update, "latest", return_value=result), \
                          patch("builtins.input", return_value="n") as ask:
                         update.main()
                         self.assertEqual(ask.called, value == "1.2.4")
                         fetch.assert_not_called()
 
     def test_mirror_falls_back_to_versioned_release(self):
+        sources = [update.HUB, f"{update.RELEASES}/download/v1.2.3"]
         with TemporaryDirectory() as tmp:
             with patch.object(update.models, "_fetch", side_effect=[update.models._Interrupted(), None]) as fetch:
-                update.fetch(SIGNED, Path(tmp))
+                update.fetch(SIGNED, Path(tmp), sources)
             first, second = [call.args[1] for call in fetch.call_args_list]
             self.assertEqual(first.url, f"{update.HUB}/{update.ARCHIVE}")
             self.assertEqual(second.url, f"{update.RELEASES}/download/v1.2.3/{update.ARCHIVE}")
             self.assertEqual(first.digest, second.digest)
             with patch.object(update.models, "_fetch", side_effect=ValueError("digest")) as fetch:
                 with self.assertRaises(ValueError):
-                    update.fetch(SIGNED, Path(tmp))
+                    update.fetch(SIGNED, Path(tmp), sources)
                 self.assertEqual(fetch.call_count, 1)
+
+    def test_single_source_never_contacts_an_unconfirmed_mirror(self):
+        for source in (update.HUB, f"{update.RELEASES}/download/v1.2.3"):
+            with patch.object(update.models, "_fetch", side_effect=update.models._Interrupted()) as fetch:
+                with self.assertRaises(update.models._Interrupted):
+                    update.fetch(SIGNED, Path("unused"), [source])
+                self.assertEqual(fetch.call_count, 1)
+                self.assertEqual(fetch.call_args.args[1].url, f"{source}/{update.ARCHIVE}")
 
     def test_side_by_side_install(self):
         with TemporaryDirectory() as tmp:

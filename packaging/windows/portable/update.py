@@ -71,7 +71,7 @@ def decode(raw, public):
 
 
 def latest(public):
-    offers = {}
+    offers = []
     for url in (HUB, RELEASES + "/latest/download"):
         try:
             with models._open(f"{url}/{MANIFEST}", anonymous=True, timeout=6) as response:
@@ -81,13 +81,15 @@ def latest(public):
             entry = decode(raw, public)
         except (OSError, HTTPException, ValueError, RecursionError):
             continue
-        v = version(entry["version"])
-        if v in offers and offers[v] != entry:
-            raise ValueError("同一版本存在不同的发布清单，已取消更新")
-        offers[v] = entry
+        source = HUB if url == HUB else f"{RELEASES}/download/v{entry['version']}"
+        offers.append((entry, source))
     if not offers:
         raise OSError("未获取到可验证的 WebUI 更新清单。可稍后重试。")
-    return offers[max(offers)]
+    # The mirror's ZIP URL is mutable. Never request it for a newer GitHub-only release.
+    newest = max((entry for entry, _ in offers), key=lambda entry: version(entry["version"]))
+    if any(entry["version"] == newest["version"] and entry != newest for entry, _ in offers):
+        raise ValueError("同一版本存在不同的发布清单，已取消更新")
+    return newest, [source for entry, source in offers if entry == newest]
 
 
 class _Program(models._Artifact):
@@ -96,15 +98,16 @@ class _Program(models._Artifact):
         return f"{self.card}/{self.file}"
 
 
-def fetch(entry, folder):
+def fetch(entry, folder, sources):
     target = folder / ARCHIVE
-    for source in (HUB, f"{RELEASES}/download/v{entry['version']}"):
+    for source in sources:
+        print("下载源  " + ("魔搭" if source == HUB else "GitHub Release"), flush=True)
         package = _Program(PRODUCT, entry["version"], ARCHIVE, entry["size"], entry["sha256"], {}, source)
         try:
             models._fetch(target, package)
             return target
         except (models._SourceError, models._Interrupted):
-            if source != HUB:
+            if source == sources[-1]:
                 raise
             print("魔搭暂时不可用，改从 GitHub 续传。")
 
@@ -138,6 +141,7 @@ def install(root, entry, archive):
                 raise ValueError("本地模型不匹配，已保留原安装")
             (stage / "models").mkdir(exist_ok=True)
             os.link(old, stage / "models" / Q4.file)
+            print("已复用本地 Q4 模型，无需重新下载。", flush=True)
         stage.rename(new)
     return new
 
@@ -145,7 +149,7 @@ def install(root, entry, archive):
 def main():
     current = (APP / "version.txt").read_text("ascii").strip()
     print(f"当前整合包版本  {current}    正在检查更新…", flush=True)
-    offer = latest(bytes.fromhex((APP / "webui-ed25519.pub").read_text("ascii")))
+    offer, sources = latest(bytes.fromhex((APP / "webui-ed25519.pub").read_text("ascii")))
     if version(offer["version"]) <= version(current):
         print("已是最新可用版本。")
         return
@@ -154,7 +158,7 @@ def main():
     if input("下载并安装？[Y/N] ").strip().lower() != "y":
         return
     cache = APP / "data" / "updates" / offer["sha256"]
-    archive = fetch(offer, cache)
+    archive = fetch(offer, cache, sources)
     new = install(APP.parent, offer, archive)
     print(f"安装完成，请在新版文件夹中双击「启动配音.cmd」。\n{new}")
     try:
