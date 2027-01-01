@@ -141,22 +141,47 @@ def serve(args, address, options):
     child = subprocess.Popen([APP / "bin/fd3-server.exe", "--exit-on-stdin-eof", "--preview-startup", *args],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+
+    # Keep Ctrl+C and owner EOF effective even during a long CUDA startup.
+    messages = Queue()
+
+    def read_startup():
+        try:
+            for _ in range(2):
+                line = child.stdout.readline()
+                if not line:
+                    break
+                event = json.loads(line)
+                messages.put(event)
+                if event.get("ready") is not False:
+                    break
+        except (ValueError, OSError):
+            pass
+        finally:
+            messages.put(None)
+
     try:
-        ready = child.stdout.readline()
-        if not ready:
-            raise RuntimeError("服务未能启动，请查看上面的错误信息。")
-        event = json.loads(ready)
-        port = event["port"]
-        shown = event.get("ready") is False
-        if shown:
+        Thread(target=read_startup, daemon=True).start()
+        shown = False
+        while True:
+            if stopping.is_set():
+                return
+            try:
+                event = messages.get(timeout=.2)
+            except Empty:
+                continue
+            if stopping.is_set():
+                return
+            if not event:
+                raise RuntimeError("服务未能启动，请查看上面的错误信息。")
+            if shown and (not event.get("ready") or event.get("port") != port):
+                raise RuntimeError("未收到引擎就绪确认。")
+            port = event["port"]
+            if event.get("ready") is not False:
+                break
             print("正在预热引擎…", flush=True)
             show(port, options.browser)
-            line = child.stdout.readline()
-            if not line:
-                raise RuntimeError("引擎预热时退出，请查看上面的错误信息。")
-            event = json.loads(line)
-            if not event.get("ready") or event.get("port") != port:
-                raise RuntimeError("未收到引擎就绪确认。")
+            shown = True
         tmp = address.with_suffix(".tmp")
         tmp.write_text(str(port), encoding="ascii")
         tmp.replace(address)
@@ -168,9 +193,9 @@ def serve(args, address, options):
                 raise RuntimeError(f"服务已退出，退出码 {child.returncode}")
     finally:
         try:
-            child.stdout.close()
             stop(child)
         finally:
+            child.stdout.close()
             address.unlink(missing_ok=True)
 
 
