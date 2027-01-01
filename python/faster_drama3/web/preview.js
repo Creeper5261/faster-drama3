@@ -710,7 +710,10 @@ $('warmup').onclick = () => {
 };
 $('transcribe').onclick = () => preview('transcribe');
 let clip, recording = 0;
-transcript.addEventListener('input', () => selectVoiceWarmup(500));
+transcript.addEventListener('input', () => {
+  if (!job && autoVoice.pending) status.textContent = '';
+  selectVoiceWarmup(500);
+});
 const trim = trimmer($, t, blob => {
   clip = blob;
   recording++;
