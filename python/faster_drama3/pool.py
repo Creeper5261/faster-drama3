@@ -71,13 +71,16 @@ class Pool:
         self._last_use = monotonic()
         self._idle_s = None
         self._idle_watcher = None
+        self._elastic = False
+        self._single = None
         self._releases = self._restores = 0
         self._release_ms = self._restore_ms = None
 
-    def _manage(self, owner, factory, idle_s):
+    def _manage(self, owner, factory, idle_s, elastic=False):
         # Called once before publishing the pool. The owner retains the
         # host model, tokenizer and reference cache across GPU generations.
         self._owner, self._factory = owner, factory
+        self._elastic = elastic
         self._set_idle_timeout(idle_s)
 
     def _set_idle_timeout(self, delay):
@@ -85,7 +88,7 @@ class Pool:
         with self._condition:
             if self._closed or self._factory is None:
                 raise ValueError("Expected a managed CUDA pool")
-            if delay and self._idle_watcher is None:
+            if (delay or self._elastic) and self._idle_watcher is None:
                 watcher = Thread(target=self._watch_idle, daemon=True, name="fd3-idle")
                 watcher.start()
                 self._idle_watcher = watcher
@@ -113,11 +116,61 @@ class Pool:
         return (self._factory is not None and not self._closed and self._phase == "resident"
                 and not self._waiting and not self._active)
 
+    def resize(self, target):
+        """Change an idle desktop pool only. Never replan a live utterance."""
+        _int("lanes", target, 1, 8)
+        with self._condition:
+            if not self._elastic or not self._can_suspend() or self._retired:
+                return self.capacity
+            self._last_use = monotonic()
+            if target == 1:
+                self._trim()
+            elif self.capacity == 1:
+                first = self._idle[0]
+                extra = first._lib.fd3_sibling_mib(self.placement.positions)
+                while self.capacity < target:
+                    try:
+                        peer = first.fork()
+                    except Error:
+                        # Budget or live device headroom refused this sibling.
+                        # Keep the original bank and every admitted lane.
+                        break
+                    if self.capacity == 1:
+                        self._single = (first, self.placement)
+                    self._idle.append(peer)
+                    self.capacity += 1
+                    self.placement = replace(self.placement, sessions=self.capacity,
+                                             estimated_mib=self.placement.estimated_mib + extra)
+                    for lane in self._idle:
+                        lane.placement = self.placement
+            self._condition.notify_all()
+            return self.capacity
+
+    def _trim(self):
+        if self._single is None:
+            return
+        first, self.placement = self._single
+        for lane in self._idle:
+            if lane is not first:
+                lane.close()
+        first.placement = self.placement
+        self._idle = [first]
+        self._single = None
+        self.capacity = 1
+
     def _watch_idle(self):
         while True:
             with self._condition:
                 if self._closed:
                     return
+                if self._single and self._can_suspend() and not self._retired:
+                    # A closed tab cannot send the normal end-of-batch signal.
+                    remaining = 5 - (monotonic() - self._last_use)
+                    if remaining <= 0:
+                        self._trim()
+                    elif not self._idle_s or self._idle_s > 5:
+                        self._condition.wait(remaining)
+                        continue
                 if not self._idle_s or not self._can_suspend():
                     self._condition.wait()
                     continue
@@ -141,6 +194,10 @@ class Pool:
             self._phase = "releasing"
             self._retired = 0
             lanes, self._idle = self._idle, []
+            if self._single:
+                _, self.placement = self._single
+                self._single = None
+                self.capacity = 1
         start = perf_counter()
         try:
             for lane in lanes:
@@ -311,6 +368,7 @@ class Pool:
             self._condition.notify_all()
             while self._phase in ("restoring", "releasing"):
                 self._condition.wait()
+            self._single = None
             release, self._idle = self._idle, []
             self._retired += len(release)
             self._phase = "closed"
@@ -453,6 +511,10 @@ class Pool:
                 else:
                     self._idle.append(session)
                 if not closed and self._factory and self._retired == self.capacity:
+                    if self._single:
+                        _, self.placement = self._single
+                        self._single = None
+                        self.capacity = 1
                     self._retired = 0
                     self._phase = "suspended"
                 refresh = self._retired or self._idle_s == 0
@@ -463,10 +525,10 @@ class Pool:
                 self.suspend()
 
 
-def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
+def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
     rows = first.prompt_rows(warmup)
     plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
-                      compact_tower=compact_tower)
+                      compact_tower=compact_tower, **({"feedback": 16384} if elastic else {}))
     if expert_profile is not None:
         first.rank_experts(expert_profile)
     frames = min(64, plan.positions-rows)
@@ -506,13 +568,13 @@ def _pool_retry(plan, number, pressure, profile, attempts):
     return PoolRetry(number, plan.vram_mib, plan.slots, plan.estimated_mib, free, required, cap)
 
 
-def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile):
+def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
     retries = []
     while True:
         # All unpublished lanes must close before the next calibration.
         with ExitStack() as stack:
             first = stack.enter_context(host.fork())
-            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
+            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
             lanes = [first]
             for number in range(2, sessions + 1):
                 peer, pressure = first._fork_pool()
@@ -534,8 +596,10 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
-              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0):
+              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0, elastic=False):
     """A resident model by default. idle_s=0 releases lanes after the last borrower.
+    elastic=True opts a single desktop session into idle resize() support on
+    compatible runtimes. Strict budgets can leave no room for extra sessions.
 
     If the live CUDA budget shrinks before a sibling can fork, the pool can
     replan twice with fewer expert slots. placement.vram_mib reports the
@@ -552,12 +616,14 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
         if hasattr(host._lib, "fd3_prefix_cache_reset") or cache_mib != 512:
             host.reset_cache(cache_mib)
 
+        elastic = elastic and sessions == 1 and hasattr(host._lib, "fd3_sibling_mib")
+
         def create():
-            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile)
+            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
 
         pool = Pool(create(), max_queue, burst_after_ms=burst_after_ms)
         try:
-            pool._manage(host, create, idle_s)
+            pool._manage(host, create, idle_s, elastic)
             yield pool
         finally:
             pool.close()

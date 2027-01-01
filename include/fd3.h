@@ -169,7 +169,12 @@ FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
 enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, FD3_KV_LEASE=4096,
        /* Retain unreferenced text prompts in the bounded host cache.
           Sampling and decoding always run again. */
-       FD3_CACHE_TEXT=8192 };
+       FD3_CACHE_TEXT=8192,
+       /* Opt-in desktop plan. Start with one lane, permit up to eight via
+          fd3_fork subject to the budget and current device headroom. */
+       FD3_ELASTIC=16384 };
+/* Additional per-lane allowance for an existing automatic plan. */
+FD3_API uint32_t fd3_sibling_mib(uint32_t positions);
 /* KV leases are restricted to a single session. They borrow unused
    attention rows for expert weights until the live history reaches them. */
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);

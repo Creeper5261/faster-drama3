@@ -159,6 +159,26 @@ class Residency(unittest.TestCase):
         self.addCleanup(pool.close)
         return pool
 
+    def test_elastic_borrow_and_return(self):
+        first, peer = Lane(), Lane()
+        first._lib = MagicMock()
+        first._lib.fd3_sibling_mib.return_value = 210
+        first.fork = MagicMock(side_effect=[peer, Error("insufficient CUDA budget for another session")])
+        pool = Pool([first], 2)
+        pool._manage(None, lambda: [first], None, elastic=True)
+        self.addCleanup(pool.close)
+        plan = pool.placement
+        self.assertEqual(pool.resize(4), 2)
+        self.assertEqual(pool.placement.estimated_mib, plan.estimated_mib + 210)
+        with pool.reserve() as a, pool.reserve() as b:
+            self.assertIsNot(a, b)
+            self.assertEqual(pool.resize(1), 2)
+        self.assertEqual(pool.resize(1), 1)
+        self.assertIs(pool.placement, plan)
+        self.assertFalse(peer.reusable)
+        with pool.reserve() as lane:
+            self.assertIs(lane, first)
+
     def test_release_last_lease(self):
         pool = self.managed(2, 0)
         with pool.reserve() as outer:

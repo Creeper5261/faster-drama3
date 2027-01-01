@@ -23,6 +23,7 @@ struct Hybrid {
     bool compact;
     uint32_t flags;
     bool invalid=false;
+    static uint32_t sibling_mib(uint32_t positions);
     Hybrid(Hybrid& source, ShareWeights, fd3_cuda_pressure* pressure=nullptr);
     Hybrid(int prefix, int capacity, size_t budget, bool compact, uint32_t scheduling=0);
     ~Hybrid();

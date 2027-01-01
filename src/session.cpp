@@ -437,7 +437,14 @@ Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) 
         (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
+uint32_t Hybrid::sibling_mib(uint32_t positions) {
+    return uint32_t((session_bytes(rounded(positions))+unit-1)/unit);
+}
 std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan,uint32_t feedback) {
+    const bool elastic=feedback & FD3_ELASTIC;
+    if (elastic && (plan.sessions!=1 || feedback!=FD3_ELASTIC))
+        throw std::invalid_argument("elastic placement requires a single standard session");
+    feedback &= ~uint32_t(FD3_ELASTIC);
     size_t free;
     auto limit=headroom(free);
     if (plan.vram_mib) limit=std::min(limit,size_t(plan.vram_mib)*unit);
@@ -447,6 +454,12 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     auto first=Experts::budget(model,40,1);
     const PoolCost cost{fixed,session_bytes(n),first,Experts::budget(model,40,2)-first};
     auto pool=cost.fit(limit,plan.sessions);
+    // Desktop auto leaves room for the compositor. Do not downsize a fully
+    // resident bank, a manually capped plan or a card near the minimum.
+    if (elastic && !plan.vram_mib && pool && pool->slots<256 && free>1024*unit) {
+        auto desktop=cost.fit(free-1024*unit,1);
+        if (desktop && desktop->slots) pool=desktop;
+    }
     if (!pool) {
         const auto minimum=fixed+(plan.sessions-1)*session_bytes(n);
         throw std::runtime_error(std::string(compact?"Compact":"FP16")+" Tower, "+
@@ -493,7 +506,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     }
     engine->cost.requires_bank=requires_bank;
     engine->fixed_context=n;
-    engine->session_limit=plan.sessions;
+    engine->session_limit=elastic ? 8 : plan.sessions;
     plan.positions=uint32_t(n);
     plan.slots=pool->slots;
     plan.scheduling=flags;

@@ -63,6 +63,8 @@ def load(path=None):
     if hasattr(lib, "fd3_expert_format"):
         declare("expert_format", c.c_char_p, P)
     declare("fork", P, P)
+    if hasattr(lib, "fd3_sibling_mib"):
+        declare("sibling_mib", c.c_uint32, c.c_uint32)
     if hasattr(lib, "fd3_fork_pool"):
         declare("fork_pool", P, P, c.POINTER(Pressure))
     declare("reusable", c.c_int, P)
