@@ -224,14 +224,19 @@ export function cueEditor(text, menu, guide, t) {
     const row = guide.insertRow();
     const name = document.createElement('button');
     name.type = 'button';
-    name.textContent = label;
+    name.textContent = label + t(':', '：');
     name.onclick = () => insert(tag);
     row.insertCell().append(name);
     const b = document.createElement('button');
     b.type = 'button';
-    const accent = document.createElement('strong');
-    accent.textContent = hint ? words : tag;
-    b.append(before, accent, hint ? '' : words);
+    const opening = document.createElement('strong');
+    opening.textContent = tag;
+    b.append(before, opening, words);
+    if (scoped.includes(tag)) {
+      const closing = document.createElement('strong');
+      closing.textContent = '</' + tag.slice(1);
+      b.append(closing);
+    }
     b.title = hint || tag;
     b.onclick = name.onclick;
     row.insertCell().append(b);
