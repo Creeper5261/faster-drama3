@@ -4,9 +4,6 @@
 
 import { wavFile } from './wav.js';
 
-// Initial scheduling margin. Consume this reserve when the network jitters.
-const LEAD = 0.08;
-
 export class Player {
   #context = null;
   #sources = new Set();
@@ -61,15 +58,15 @@ export class Player {
     if (!this.#live) return;
     const buffer = this.#buffer([samples]);
     const now = this.#context.currentTime;
+    // Two Web Audio render quanta for the audio thread to pick up start().
+    const margin = 256 / (this.#context.sampleRate || this.#rate);
     let at = this.#end;
     if (!before) {
-      at = now + LEAD;
+      at = now + margin;
     } else {
       const ahead = this.#end - now;
       this.#minimum = Math.min(this.#minimum, ahead);
       if (ahead < 0) {
-        // Only rebuild a small margin on a real miss, increasing on repeated misses.
-        const margin = Math.min(LEAD, 0.01 * 2 ** Math.min(this.#underruns, 3));
         this.#resumeFloor = before;
         this.#underruns++;
         this.#gap += margin - ahead;

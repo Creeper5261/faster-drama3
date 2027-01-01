@@ -23,6 +23,9 @@ def check_theme(port, folder, backend):
         page = browser.new_page(color_scheme="dark")
         page.goto(url)
         expect(page.locator("body.dark")).to_have_count(1)
+        page.click("#engineSettings")
+        expect(page.locator("#playMode")).to_have_value("live")
+        page.keyboard.press("Escape")
         with page.expect_response(lambda r: r.url.endswith("/window") and "theme" in r.request.post_data):
             page.click("#theme")
         page.reload()

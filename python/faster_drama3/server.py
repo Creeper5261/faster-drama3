@@ -1,6 +1,7 @@
 """Local speech service. Run python -m faster_drama3.server --help."""
 
 import argparse
+from collections import OrderedDict
 from contextlib import contextmanager, ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -110,6 +111,34 @@ def _short_references(settings):
     return True
 
 
+class ClipCache:
+    """Short-lived handles for prepared WAVs on the loopback preview server."""
+
+    def __init__(self, limit=32 * 1024 * 1024):
+        self.lock = Lock()
+        self.items = OrderedDict()
+        self.limit = limit
+        self.size = 0
+
+    def put(self, data):
+        key = "@" + uuid4().hex
+        with self.lock:
+            self.items[key] = data
+            self.size += len(data)
+            while self.size > self.limit or len(self.items) > 128:
+                self.size -= len(self.items.popitem(last=False)[1])
+        return key
+
+    def decode(self, audio):
+        if not isinstance(audio, str) or not audio.startswith("@"):
+            return decode_wav(audio)
+        with self.lock:
+            if audio not in self.items:
+                raise Problem("Prepared clip expired", status=409, code="clip_expired")
+            self.items.move_to_end(audio)
+            return self.items[audio]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 10
@@ -201,7 +230,8 @@ class Handler(BaseHTTPRequestHandler):
     def _speak(self):
         body = self._body()
         self.legacy = legacy_speech(body)
-        req = speech(body, default_wait_ms=self.server.queue_wait_ms)
+        req = speech(body, default_wait_ms=self.server.queue_wait_ms,
+                     decode=self.server.clips.decode if self.server.preview_library else decode_wav)
         self.deadline = self.start + req.timeout_s
         self._remaining()
         mime = "application/octet-stream" if req.legacy else _MIME[req.fmt]
@@ -252,6 +282,10 @@ class Handler(BaseHTTPRequestHandler):
                     server.foreground += 1
                     server.generation += 1
         try:
+            if server.preview_library and req.settings.get("progressive"):
+                # A single-use HTTP thread feeds CUDA and sends live PCM.
+                from ._references import worker_priority
+                worker_priority(1)  # ABOVE_NORMAL, only while streaming
             policy = self.headers.get("X-FD3-Guard")
             guard = (server.preview_library and req.settings.get("complete") and
                      "seed" in req.settings and policy in ("1", "stop"))
@@ -360,11 +394,21 @@ class Handler(BaseHTTPRequestHandler):
         self.deadline = self.start + 300
         queue = self.server.import_queue
         slot = queue.slot(2 if body.get("warm") else 0) if queue else nullcontext()
+        def recognize(wav):
+            if body.get("warm"):
+                from ._references import worker_priority
+                with self.server.priority_lock:
+                    if self.server.foreground or self.server.warming or self._cancelled():
+                        raise Busy("Foreground synthesis has priority")
+                worker_priority(-1)
+            return self._recognize(wav)
+
         clip, transcript, original, cache = prepared_recording(
-            self.server.preview_library, body["id"], frames, slot, self._recognize)
+            self.server.preview_library, body["id"], frames, slot, recognize)
         result = dict(original=original, transcript=transcript, audio=b64encode(clip).decode("ascii"))
         self._prepare_write()
-        self._json(200, result, **{"X-FD3-Reference-Cache": cache})
+        self._json(200, result, **{"X-FD3-Reference-Cache": cache,
+                                   "X-FD3-Clip": self.server.clips.put(clip)})
 
     def _residency(self):
         if not self.server.idle_control:
@@ -659,6 +703,7 @@ class Server(ThreadingHTTPServer):
                        else dict(phase="skipped", mode="off"))
         self.idle_control = idle_control
         self.preview_library = preview_library
+        self.clips = ClipCache()
         self.auto_asr = True
         self.foreground = 0
         self.generation = 0

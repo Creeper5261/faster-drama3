@@ -264,28 +264,19 @@ test('stream consumes initial lead before recovering from an actual underrun', a
   await player.begin(44100);
   const chunk = new Int16Array(8820);
   player.push(chunk);
-  clock.currentTime = .22;
+  clock.currentTime = .18;
   player.push(chunk);
-  assert.deepEqual(starts, [80,280]);
-  assert.deepEqual(player.metrics, {underruns:0,gapMs:0,minAheadMs:60});
+  assert.deepEqual(starts, [6,206]);
+  assert.deepEqual(player.metrics, {underruns:0,gapMs:0,minAheadMs:26});
   clock.currentTime = .51;
   player.push(chunk);
-  assert.deepEqual(starts,[80,280,520]);
+  assert.deepEqual(starts,[6,206,516]);
   assert.equal(player.position,.4);
-  assert.deepEqual(player.metrics, {underruns:1,gapMs:40,minAheadMs:-30});
+  assert.deepEqual(player.metrics, {underruns:1,gapMs:110,minAheadMs:-104});
   await player.begin(44100);
   assert.deepEqual(player.metrics, {underruns:0,gapMs:0,minAheadMs:null});
 });
 
-test('slow startup measures PCM delivery and caps prebuffering', async () => {
-  const {startBuffer} = await import('../python/faster_drama3/web/speech-engine.js');
-  assert.equal(startBuffer(550,0,.1,0), true);
-  assert.equal(startBuffer(1400,0,.1,0), false);
-  assert.equal(startBuffer(1400,250,.7,.5), true);
-  assert.equal(startBuffer(1400,620,.7,.5), false);
-  assert.equal(startBuffer(1400,1900,2,1.75), true);
-  assert.equal(startBuffer(1400,2200,.9,.7), true);
-});
 
 test('cue removal unwraps only the selected pair and preserves adjacent directions', () => {
   const value = '[小声][轻笑]<slow>甲<slow>乙</slow>丙</slow><|speaker:1|>丁';
@@ -301,4 +292,50 @@ test('cue removal unwraps only the selected pair and preserves adjacent directio
   assert.equal(erase(6),value.replace('<|speaker:1|>',''));
   assert.equal(cueElements('<slow>你好')[0].partner,undefined);
   assert.equal(cueElements('你好[未完成').length,0);
+});
+
+test('expired preview handles retry once with the original WAV and stream the first sample', async t => {
+  const {SpeechEngine} = await import('../python/faster_drama3/web/speech-engine.js');
+  const refs = [];
+  const original = globalThis.fetch;
+  t.after(() => {globalThis.fetch = original});
+  let release;
+  const gate = new Promise(resolve => {release = resolve});
+  globalThis.fetch = async (url, options) => {
+    if (url === '/preview/references') {
+      return Response.json({audio:'wav',original:'source',transcript:'clip'}, {headers:{'X-FD3-Clip':'@old'}});
+    }
+    refs.push(JSON.parse(options.body).references);
+    if (refs.length === 1) return Response.json({error:{code:'clip_expired'}},{status:409});
+    return new Response(new ReadableStream({
+      async start(c) {
+        c.enqueue(new Uint8Array([7,0]));
+        await gate;
+        c.close();
+      }
+    }), {headers:{'X-FD3-Complete':'1','X-Sample-Rate':'44100'}});
+  };
+  const engine = new SpeechEngine();
+  await engine.run({text:'a',seed:17,live:true,refs:['id'],transcripts:['source'],speakers:[2]},
+    new AbortController().signal, chunk => {assert.equal(chunk[0],7);release()}, true);
+  assert.deepEqual(refs, ['@old','wav'].map(audio => [{audio,transcript:'<|speaker:2|>clip'}]));
+  assert.equal(engine.refs.size,0);
+});
+
+test('foreground preparation bypasses a blocked warm request and retains its own result', async t => {
+  const {SpeechEngine} = await import('../python/faster_drama3/web/speech-engine.js');
+  const engine = new SpeechEngine();
+  let rejectWarm, calls = 0;
+  t.mock.method(globalThis,'fetch', async (_,opts) => {
+    calls++;
+    if (JSON.parse(opts.body).warm) return new Promise(resolve => {rejectWarm = resolve});
+    return Response.json({audio:'wav', transcript:'clip', original:'source'});
+  });
+  const task = {refs:['one'],transcripts:['source']};
+  const warm = engine.references({...task,warm:true});
+  const ready = await engine.references(task);
+  rejectWarm(Response.json({error:{code:'busy'}},{status:503}));
+  await assert.rejects(warm);
+  assert.deepEqual(await engine.references(task),ready);
+  assert.equal(calls,2);
 });

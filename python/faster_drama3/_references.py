@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 import json
 import re
 from pathlib import Path
+import sys
 from threading import Condition, Event, Thread
 from uuid import uuid4
 
@@ -439,6 +440,15 @@ def _run(directory, action, item=None):
         raise Problem("Recording library unavailable", status=503, code="library_unavailable") from exc
 
 
+def worker_priority(level):
+    # Dedicated import worker or a single-use preview request thread.
+    if sys.platform == "win32":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentThread.restype = ctypes.c_void_p
+        kernel.SetThreadPriority(ctypes.c_void_p(kernel.GetCurrentThread()), level)
+
+
 class TranscriptionQueue:
     """One CPU recognizer per server. Committed imports survive tab and process exits."""
 
@@ -478,33 +488,38 @@ class TranscriptionQueue:
         self.worker.join(timeout=2)
 
     def _run(self):
+        worker_priority(-1)
         server = self.server
         directory = server.preview_library
         while self.wake.wait() and not self.stop.is_set():
             self.wake.clear()
             while not self.stop.is_set() and not self.paused.is_set():
                 try:
-                    if getattr(server, "warming", False):
+                    if server.warming or server.foreground or server.priming:
                         self.stop.wait(.2)
                         continue
                     state = server.pool.state()
-                    if state.get("active") or state.get("waiting") or server.foreground:
+                    if state.get("active") or state.get("waiting"):
                         self.stop.wait(.2)
                         continue
                     row = _run(directory, "next", getattr(server, "auto_asr", True))
                     if not row:
                         break
                     key, wav, manual = row
-                    with self.slot(1 if manual else 3):
+                    with self.slot(1 if manual else 3), server.asr_lock:
                         if self.paused.is_set() or self.stop.is_set():
                             break
-                        if server.foreground or (not manual and not server.auto_asr):
+                        if not manual and not server.auto_asr:
                             continue
-                        with server.asr_lock:
-                            try:
-                                text = server.transcriber(wav)
-                            except (ImportError, OSError, ValueError, RuntimeError):
-                                text = ""
+                        # TTS may have arrived while we waited for the ASR slot.
+                        # Serialize admission only, never hold this lock for decode.
+                        with server.priority_lock:
+                            if server.foreground or server.priming or server.warming:
+                                continue
+                        try:
+                            text = server.transcriber(wav)
+                        except (ImportError, OSError, ValueError, RuntimeError):
+                            text = ""
                     _run(directory, "finish", (key, text))
                 except Problem:
                     if self.stop.wait(1):

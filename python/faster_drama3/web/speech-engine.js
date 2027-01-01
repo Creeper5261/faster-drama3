@@ -10,19 +10,12 @@ async function prepareReference(id, seconds, count, warm) {
     signal:AbortSignal.timeout(60000),
   });
   const data = await response.json();
-  if (response.ok) return data;
+  if (response.ok) {
+    data.handle = response.headers.get('X-FD3-Clip');
+    return data;
+  }
   if (data.error?.code === 'busy') throw Error('引擎正在启动，请稍后重试');
   throw Error('参考准备失败，请检查录音和转写，或改用较短的参考');
-}
-
-// Slow first packets can reflect either cold setup or slow decoding. Measure
-// the following PCM before spending more than the initial scheduling margin.
-export function startBuffer(firstMs, elapsedMs, delivered, following) {
-  if (firstMs <= 700 || delivered >= 2 || elapsedMs >= 2200) return true;
-  if (following < .35) return false;
-  const cost = elapsedMs / 1000 / following;
-  // Reserve up to two seconds for a sustained shortfall, release fast streams early.
-  return delivered >= Math.min(2, .45 + Math.max(0, cost - .85) * 7);
 }
 
 export class SpeechEngine {
@@ -40,19 +33,22 @@ export class SpeechEngine {
   ref(id, count, warm) {
     const key = [this.seconds, this.positions, count].join('/');
     const hit = this.refs.get(id);
-    if (hit?.key === key) return hit.promise;
+    if (hit?.key === key && (warm || !hit.speculative)) return hit.promise;
+    // A foreground take must not inherit a queued or rejected speculative job.
+    // The server checks the persistent clip cache again after taking the ASR slot.
     const promise = prepareReference(id, this.seconds, count, warm);
-    this.refs.set(id, {key, promise});
-    promise.catch(() => {
-      if (this.refs.get(id)?.promise === promise) this.refs.delete(id);
+    const entry = {key, promise, speculative:!!warm};
+    this.refs.set(id, entry);
+    promise.then(() => {entry.speculative = false}, () => {
+      if (this.refs.get(id) === entry) this.refs.delete(id);
     });
     if (this.refs.size > 16) this.refs.delete(this.refs.keys().next().value);
     return promise;
   }
-  async references(task) {
+  async references(task, handles = false) {
     const refs = await Promise.all(task.refs.map(id => this.ref(id, task.refs.length, task.warm)));
     if (refs.some((r,i) => r.original !== task.transcripts[i])) throw Error('参考原话已修改，请重新提交');
-    return refs.map(({audio,transcript}) => ({audio,transcript}));
+    return handles ? refs : refs.map(({audio,transcript}) => ({audio,transcript}));
   }
   async run(task, signal, onChunk, warm = false) {
     const body = {
@@ -67,35 +63,34 @@ export class SpeechEngine {
     };
     if (warm) body.max_frames = 8;
     if (task.refs.length) {
-      body.references = await this.references(task);
+      body.references = await this.references(task, true);
       task.prepared?.();
     }
     if (task.speakers) body.references = body.references.map((ref,i) => ({
       ...ref, transcript: '<|speaker:' + task.speakers[i] + '|>' + ref.transcript.replace(/^\s*<\|speaker:\d+\|>\s*/, ''),
     }));
     signal.throwIfAborted();
-    const requestedAt = performance.now();
-    const r = await requestAudio(body, signal, t, task.live, task.seedStep, task.retrySilent);
-    let count = 0, sent = 0, firstAt = 0, firstSamples = 0;
+    const send = () => requestAudio(body, signal, t, task.live, task.seedStep, task.retrySilent);
+    const refs = body.references;
+    if (refs) body.references = refs.map(({audio, transcript, handle}) => ({audio:handle || audio, transcript}));
+    let r;
+    try {
+      r = await send();
+    } catch (error) {
+      // Eviction or a server restart. No inference has started yet.
+      if (error.code !== 'clip_expired' || !refs) throw error;
+      for (const id of task.refs) this.refs.delete(id);
+      body.references = refs.map(({audio, transcript}) => ({audio, transcript}));
+      r = await send();
+    }
+    let count = 0;
     const chunks = [];
-    const flush = () => {
-      while (sent < chunks.length) onChunk(chunks[sent++]);
-    };
     try {
       for await (const chunk of samples(r.body)) {
         signal.throwIfAborted();
         chunks.push(chunk);
         count += chunk.length;
-        if (!onChunk) continue;
-        if (task.live && !sent) {
-          const now = performance.now();
-          if (chunks.length === 1) {
-            firstAt = now;
-            firstSamples = count;
-          }
-          if (!startBuffer(firstAt - requestedAt, now - firstAt, count / rate, (count - firstSamples) / rate)) continue;
-        }
-        flush();
+        onChunk?.(chunk);
       }
     } catch (error) {
       signal.throwIfAborted();
@@ -103,7 +98,6 @@ export class SpeechEngine {
       throw error;
     }
     if (!count) throw Error('没有收到音频');
-    if (onChunk) flush();
     if (warm) return;
     const [total, used] = (r.headers.get('X-FD3-Context') || '').split(',').map(Number);
     const hint = document.getElementById('contextUse');

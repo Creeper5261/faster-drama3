@@ -198,6 +198,29 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(cached, dict(results[0], original="corrected"))
                 self.assertEqual(len(order), 3)
 
+    def test_preview_clip_handles(self):
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(PCM)
+        with TemporaryDirectory() as tmp:
+            with serving(self.engine, preview_library=tmp) as port:
+                def call(**body):
+                    return request(port, path="/preview/references", body=body, Origin=f"http://127.0.0.1:{port}")
+                _, _, rec = call(action="save", name="voice", transcript="test",
+                                 audio=base64.b64encode(output.getvalue()).decode())
+                _, headers, _ = call(action="prepare", id=rec["id"], seconds=8, count=1)
+                origin = f"http://127.0.0.1:{port}"
+                handle = headers["X-FD3-Clip"]
+                named = dict(audio=handle, transcript="alternate transcript")
+                self.assertEqual(request(port, body=dict(RAW, references=[named]), Origin=origin)[0], 200)
+                self.assertEqual(self.engine.calls[-1][2]["references"],
+                                 ((output.getvalue(), named["transcript"]),))
+                named["audio"] = "@expired"
+                self.assertEqual(request(port, body=dict(RAW, references=[named]), Origin=origin)[0], 409)
+                self.assertEqual(self.call(body=dict(RAW, references=[named]))[0], 400)
+                self.assertEqual(len(self.engine.calls), 1)
+
     def test_long_reference_only_skips_speculative_encoding(self):
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav:

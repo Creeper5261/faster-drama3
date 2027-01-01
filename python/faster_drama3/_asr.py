@@ -1,6 +1,7 @@
 """Optional local transcription for the preview. The speech API always takes a transcript."""
 
 from pathlib import Path
+import sys
 
 from . import models
 from ._audio import reference_samples
@@ -45,7 +46,9 @@ class Transcriber:
                 root = _weights(self.directory)
                 self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=str(root / "model.int8.onnx"), tokens=str(root / "tokens.txt"),
-                    provider="cpu", num_threads=2, use_itn=True,
+                    # On Windows keep CPU inference on the caller so the import
+                    # worker's lower priority also applies during recognition.
+                    provider="cpu", num_threads=1 if sys.platform == "win32" else 2, use_itn=True,
                 )
             except (OSError, ValueError, RuntimeError) as exc:
                 raise RuntimeError("Could not load SenseVoiceSmall") from exc

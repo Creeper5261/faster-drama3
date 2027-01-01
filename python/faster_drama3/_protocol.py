@@ -69,11 +69,11 @@ def voice_name(value):
         raise Problem("Invalid voice ID", "voice") from exc
 
 
-def _recording(item):
+def _recording(item, decode=None):
     if not isinstance(item, dict) or set(item) != {"transcript", "audio"}:
         raise Problem("Expected audio and transcript", "references")
     transcript = _text(item["transcript"], "transcript")
-    return decode_wav(item["audio"]), transcript
+    return (decode or decode_wav)(item["audio"]), transcript
 
 
 def decode_wav(audio):
@@ -115,7 +115,7 @@ def legacy_speech(body):
     return "input" in body and body.keys() <= _LEGACY
 
 
-def speech(body, *, default_wait_ms=0):
+def speech(body, *, default_wait_ms=0, decode=decode_wav):
     legacy = legacy_speech(body)
     if "params" in body:
         # ComfyUI-TTS-Webui always sends params, including an empty object.
@@ -148,7 +148,7 @@ def speech(body, *, default_wait_ms=0):
         refs = body["references"]
         if voice != "default" or not isinstance(refs, list) or not 1 <= len(refs) <= 16:
             raise Problem("Expected 1 to 16 references with voice 'default'", "references")
-        settings["references"] = tuple(voice_name(r) if isinstance(r, str) else _recording(r)
+        settings["references"] = tuple(voice_name(r) if isinstance(r, str) else _recording(r, decode)
                                        for r in refs)
 
     fmt = body.get("response_format", "mp3")

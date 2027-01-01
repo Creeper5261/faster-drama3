@@ -9,6 +9,7 @@ export async function requestAudio(body, signal, t, progressive = false, step = 
   });
   if (!response.ok) {
     const problem = (await response.json()).error;
+    if (problem.code === 'clip_expired') throw Object.assign(Error(problem.message), {code:problem.code});
     if (problem.code === 'busy') throw Error(t('Queue timed out. Try again.', '引擎排队超时，请稍后重试'));
     if (problem.code === 'cancelled') throw Error(t('Generation interrupted. Try again.', '生成已中断，请重试'));
     if (problem.code === 'context_length_exceeded') {

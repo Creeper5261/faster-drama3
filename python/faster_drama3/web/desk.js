@@ -2363,6 +2363,7 @@ async function init() {
   engine.seconds = preferences.refSeconds = seconds >= 1 && seconds <= 8.9 ? seconds : 8;
   preferences.autoplay = preferences.stream || (ui.autoplay ?? (cached('autoplay') !== 'false'));
   $('bAuto').checked = preferences.batchListen = ui.batchListen ?? (cached('batchListen') !== 'false');
+  if (prefs.values?.stream == null) preferences.stream = preferences.autoplay;
   cache({autoplay:preferences.autoplay,batchListen:preferences.batchListen,refSeconds:preferences.refSeconds});
   $('bAuto').addEventListener('change', () => {
     preferences.batchListen = $('bAuto').checked;
