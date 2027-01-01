@@ -308,7 +308,8 @@ struct Experts::Impl {
     }
 
     // Stage one layer per calibration step after 32 observations. The new
-    // placement only takes effect on the next request, never mid-sentence.
+    // partial placement only takes effect on the next request. A fully
+    // resident static bank can be activated at the next frame boundary.
     // Set quotas from a common window, then rank each bank at upload time
     // exactly as in uniform mode.
     void stage_until(int end) {
@@ -832,8 +833,18 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
         }
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
-        if (layer==39 && b.calls>=32 && impl_->uploaded<40)
+        if (layer==39 && b.calls>=32 && impl_->uploaded<40) {
             impl_->stage_until(impl_->uploaded+1);
+            // stage_until synchronized the final transfer. Finish this host
+            // row unchanged and let prepare_segments capture on the next
+            // step. Partial banks and adaptive dispatch keep their old gate.
+            if (impl_->uploaded==40 && impl_->capacity==256 && !impl_->feedback &&
+                !FD3_HOST_Q3_PERCENT
+#ifdef FD3_SSD_LAB
+                && !impl_->disk
+#endif
+            ) impl_->freeze();
+        }
     }
     if (layer<impl_->cpu) {
         auto t=timing ? Clock::now() : Clock::time_point{};
