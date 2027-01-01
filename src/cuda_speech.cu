@@ -136,7 +136,7 @@ __global__ void compact_project(Matrix w, const float* x, float* y, Matrix up) {
 // each input over a small row tile. Keep the original dot4 and group order.
 template<int cols, bool gated, bool residual, int tile, int rows>
 __global__ void compact_prompt(Matrix w, const float* x, float* y, Matrix up, int count) {
-    int row = ((blockIdx.z * gridDim.x + blockIdx.x) * 4 + threadIdx.x / 32) * rows;
+    int row = ((blockIdx.z * gridDim.x + blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32) * rows;
     int lane = threadIdx.x % 32;
     int start = blockIdx.y * tile;
     float a[rows][tile] = {}, b[rows][tile] = {};
@@ -194,9 +194,12 @@ __global__ void compact_prompt(Matrix w, const float* x, float* y, Matrix up, in
 template<int cols, bool gated = false, bool residual = false>
 void multiply(cudaStream_t stream, int rows, Matrix w, const float* x, float* y, Matrix up = {}, int count = 1) {
     if (w.packed && count >= 4) {
-        constexpr int tile = 4, outputs = 4;
-        const dim3 grid(64/outputs, (count+tile-1)/tile, rows/256);
-        compact_prompt<cols,gated,residual,tile,outputs><<<grid,128,0,stream>>>(w,x,y,up,count);
+        // A fused gate/up projection needs two sets of accumulators.
+        // Trade two rows per warp for twice as many warps per CTA.
+        constexpr int tile = 4, outputs = gated ? 2 : 4;
+        constexpr int threads = gated ? 256 : 128;
+        const dim3 grid(256 / (threads/32 * outputs), (count+tile-1)/tile, rows/256);
+        compact_prompt<cols,gated,residual,tile,outputs><<<grid,threads,0,stream>>>(w,x,y,up,count);
         return;
     }
     // Adjacent groups of CTAs revisit the same 256 output rows in L2.
@@ -231,21 +234,32 @@ __global__ void semantic_head(const unsigned char* w, const float* x, float* y) 
 
 using gpu::reduce;
 
-__global__ void norm(const float* x, const float* scale, float* y) {
+__global__ void norm(const float* x, const float* scale, float* y, const float* embedding = nullptr) {
     x += blockIdx.x * width + blockIdx.y * stride;
     scale += blockIdx.x * width;
     y += blockIdx.x * width + blockIdx.y * stride;
+    if (embedding && !blockIdx.x) x = embedding;
     float v = 0;
-    for (int i = threadIdx.x; i < width; i += 256) v += x[i] * x[i];
+    constexpr int items = width / 256;
+    float vals[items], gain[items];
+    #pragma unroll
+    for (int i = 0; i < items; ++i) {
+        vals[i] = x[i * 256 + threadIdx.x];
+        gain[i] = scale[i * 256 + threadIdx.x];
+        v += vals[i] * vals[i];
+    }
     float inv = rsqrtf(reduce(v) / width + 1e-6f);
-    for (int i = threadIdx.x; i < width; i += 256) y[i] = x[i] * scale[i] * inv;
+    #pragma unroll
+    for (int i = 0; i < items; ++i)
+        y[i * 256 + threadIdx.x] = vals[i] * gain[i] * inv;
 }
 
 __global__ void rotate(float* packed, const float* scale, float* cache, int pos, const int* frame) {
     if (frame) pos=*frame;
     packed += blockIdx.y * stride;
     pos += blockIdx.y;
-    int h = blockIdx.x, i = threadIdx.x;
+    // KV-only prefill launches just the two key heads.
+    int h = blockIdx.x + (gridDim.x == 2 ? heads : 0), i = threadIdx.x;
     bool key = h >= heads;
     float* src = packed + h * dim + (key ? vocab : 0);
     float x = src[i];
@@ -276,8 +290,7 @@ struct Stream {
 };
 
 // Host staging is reused only after the semantic or residual readback.
-// Each shared layer needs a distinct slot because its H2D copy can overlap
-// CPU preparation of subsequent embeddings.
+// Stage all C0-conditioned embeddings together for a single graph upload.
 struct Staging {
     float* data{};
     explicit Staging(size_t floats=(shared+1)*width+vocab+1) {
@@ -452,7 +465,8 @@ struct CudaSpeech::Impl {
 
     enum class Step { full, begin, finish };
 
-    void transform(const Layer& l, int count, bool kv_only = false, const int* frame = nullptr) {
+    void transform(const Layer& l, int count, bool kv_only = false, const int* frame = nullptr,
+                   const float* embedding = nullptr) {
         float* input = work.get();
         float* hidden = input + width;
         float* x = hidden + width;
@@ -460,12 +474,22 @@ struct CudaSpeech::Impl {
         float* context = packed + 9216;
         float* gate = context + vocab;
         const dim3 single(1, count);
-        norm<<<dim3(2, count), 256, 0, stream>>>(input, l.scale, input);
+        norm<<<dim3(2, count), 256, 0, stream>>>(input, l.scale, input, embedding);
         multiply<4096>(stream, width, l.mix, input, x, {}, count);
         norm<<<single, 256, 0, stream>>>(x, l.scale + 3 * width, hidden);
-        multiply<width>(stream, 9216, l.qkv, hidden, packed, {}, count);
-        rotate<<<dim3(18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos), frame);
-        // No later text layer consumes the final hidden state.
+        // No query consumes the last layer's prompt output. Preserve
+        // the original K/V offsets in scratch for the rotary kernel.
+        constexpr int query_cols = 2 * vocab;
+        Matrix qkv = l.qkv;
+        if (kv_only) {
+            constexpr int skip = query_cols * width;
+            if (qkv.packed) {
+                qkv.packed += skip / 4;
+                qkv.scales += skip / 128;
+            } else qkv.dense += skip;
+        }
+        multiply<width>(stream, kv_only ? 1024 : 9216, qkv, hidden, packed + (kv_only ? query_cols : 0), {}, count);
+        rotate<<<dim3(kv_only ? 2 : 18, count), 256, 0, stream>>>(packed, l.scale + 5 * width, l.cache, int(pos), frame);
         if (kv_only) return;
         gpu::attention<true>({packed, l.cache, scores.get(), context, frame,
                              int(pos), 0, stride, stride}, count, stream);
@@ -488,10 +512,15 @@ struct CudaSpeech::Impl {
                 // The extra semantic logit is free after C0 is sampled.
                 if (!book)
                     check(cudaMemcpyAsync(frame_position.get(),dst+vocab,sizeof(int),cudaMemcpyHostToDevice,stream));
+                // Decode uses only row zero. The next scratch row can hold
+                // all five embeddings until each layer reads its own input.
+                static_assert(batch_max >= 2 && (shared+1)*width <= stride);
+                auto* src = staging.data + (book ? shared * width : 0);
+                float* dst_embedding = input + stride;
+                check(cudaMemcpyAsync(dst_embedding, src, (book ? 1 : shared+1)*width*sizeof(float),
+                                      cudaMemcpyHostToDevice, stream));
                 for (int i = book ? shared+book : 0; i<=shared+book; ++i) {
-                    auto* row = staging.data + std::min(i,shared)*width;
-                    check(cudaMemcpyAsync(input,row,width*sizeof(float),cudaMemcpyHostToDevice,stream));
-                    transform(layer[i],1,false,frame_position.get());
+                    transform(layer[i],1,false,frame_position.get(), dst_embedding + (book ? 0 : i*width));
 #ifdef FD3_NUMERIC_TRACE
                     check(cudaMemcpyAsync(snapshots.get() + i*width, hidden, width*sizeof(float),
                                           cudaMemcpyDeviceToDevice, stream));
