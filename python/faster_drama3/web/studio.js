@@ -249,6 +249,7 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
   guide.replaceChildren();
   for (const [label, tag, before, words, hint] of rows) {
     const row = guide.insertRow();
+    if (palette?.cueKind) row.dataset.cue = palette.cueKind(tag);
     const name = document.createElement('button');
     name.type = 'button';
     name.textContent = label + t(':', '：');

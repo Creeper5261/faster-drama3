@@ -1748,7 +1748,7 @@ body.inBook main > #side ~ .stack { display:none }
 #books aside, #bWork { display:flex; flex-direction:column; gap:12px; padding:18px 22px; min-height:0; min-width:0 }
 #books aside { background:var(--side); border-bottom:1px solid var(--line) }
 @media(min-width:991px) {
-  #books:not(.ordered) aside {order:1;border-bottom:none;border-left:1px solid var(--line)}
+  #books aside {order:1;border-bottom:none;border-left:1px solid var(--line)}
 }
 #bWork { overflow:auto; padding:22px clamp(18px,4vw,68px) }
 #books .row, #bImport .row { flex-wrap:wrap; gap:10px }
@@ -1832,16 +1832,8 @@ button.voiceLabel {justify-content:flex-start;text-align:left;min-width:0}
 #books { min-width:0 }
 #books aside,#bWork {padding:14px;gap:10px}
 #books .head {flex-wrap:wrap;height:auto}
-#books.ordered {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
-#books.ordered #bWork {max-height:175px;overflow:auto}
-#books.ordered #bControls>:not(#bPlayer):not(#bBatch), #books.ordered #bWork>.head {display:none}
-#books.ordered #bBatch {padding-top:0;border:none}
-#books.ordered #bList button {padding-inline:15px}
-#books.ordered #bList span {white-space:nowrap}
-#books.ordered #bList small {color:var(--accent)}
-#books.ordered #bOrder {color:var(--accent)}
 @media(max-width:990px) {
-  #books:not(.ordered) {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(210px,38%) minmax(0,1fr)}
+  #books {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(210px,38%) minmax(0,1fr)}
   #books aside,#bWork {padding:8px 12px;gap:4px}
   #books aside>.row {flex-wrap:nowrap}
   #books #bList {min-height:52px}
@@ -1961,3 +1953,91 @@ body :is(#generate, #books #bRun, .prefs button.primary, button.cuePrimary):enab
 #bEmpty strong { font-size: 18px; color: var(--ink) }
 #bImport #bName { width: auto }
 #books #bList button.active { background: var(--soft) }
+
+[data-cue="tone"] { --cue: #98431d }
+[data-cue="action"] { --cue: #036d61 }
+[data-cue="local"] { --cue: #6740ac }
+[data-cue="speaker"] { --cue: #1a64bb }
+.dark [data-cue="tone"] { --cue: #ffb583 }
+.dark [data-cue="action"] { --cue: #7ddfc6 }
+.dark [data-cue="local"] { --cue: #c8adff }
+.dark [data-cue="speaker"] { --cue: #8bbdff }
+.cueChips button[data-cue] {
+  color:var(--cue);
+  background:color-mix(in srgb,var(--cue) 9%,var(--paper));
+  border-color:color-mix(in srgb,var(--cue) 25%,var(--paper));
+}
+.cueChips button[data-cue]:hover { border-color:var(--cue) }
+#eg tr[data-cue] strong { color:var(--cue); font-weight:600 }
+
+/* Stable tool surfaces separate controls from editable and recorded content. */
+:root {
+  --rail: #e9eef4;
+  --control: #fff;
+  --stroke: #c9d2de;
+  --press: #d8e6f8;
+}
+body.dark {
+  --rail: #32363c;
+  --control: #24272c;
+  --stroke: #4b515a;
+  --press: #344d69;
+  --side: #23262b;
+  --field: #202328;
+  --soft: #2b4059;
+}
+header { background:var(--rail); border-bottom-color:var(--stroke) }
+#nav { gap:3px; align-items:center }
+#nav button { height:31px; padding:0 11px; border-radius:4px; color:var(--ink) }
+#nav button.active { background:var(--action); color:var(--action-text); border:0 }
+#nav button:not(.active):hover { background:var(--control) }
+#editor .act, #books #bBatch, #bulk {
+  padding:6px 8px; background:var(--rail); border:1px solid var(--stroke); border-radius:6px;
+  gap:7px;
+}
+#editor .act { flex-wrap:wrap }
+#editor .act, #counts, #scope, #tools, #clipFilters { gap:6px }
+#counts, #scope { gap:2px }
+#counts button:first-child { margin-left:6px }
+:is(#scope,#counts) button, #random, #bPrev, #bNext, #bEdit, #bPause, #bCancel,
+#savePreset, #addLine, #clearVoice, #bClear, #engineSettings, #manage, #pick-notes,
+#renameFolder, #presetsBtn, #stars-only, #guide .cueManage, #refpanel .cueManage,
+#tools select, #clipFilters select, #voiceChoice, #books #bVoice, #seed, #customCount {
+  color:var(--ink); background:var(--control); border:1px solid var(--stroke);
+  border-radius:4px; padding:0 7px; min-height:28px;
+}
+#counts button.active, #scope button.active {
+  background:var(--press); border-color:var(--accent); color:var(--accent);
+}
+#counts button:enabled:hover, #scope button:enabled:hover, #editor button:enabled:not(.primary):hover,
+#refpanel .head button:enabled:hover, #clipFilters button:enabled:hover, #tools select:hover,
+#guide .cueManage:hover, #engineSettings:hover, #manage:hover, #bControls button:enabled:not(.primary):hover {
+  border-color:var(--accent);
+}
+#editor #seed {width:88px}
+#editor #random {min-width:29px; padding:0}
+#editor #generate, #books #bRun { min-height:32px; border-radius:4px }
+#refpanel .head { gap:6px }
+#refpanel .head button, #clipFilters button, #clipFilters select {font-size:12px; padding-inline:5px}
+#clipFilters select { min-width:0 }
+#tools .search, #refpanel .search {
+  border:1px solid var(--edge); border-radius:4px; background:var(--field); padding-inline:8px;
+}
+#tools .search:focus-within, #refpanel .search:focus-within {border-color:var(--accent)}
+#bWork .bookActions button, #bNew, .uploads button, #bOne {
+  border:1px solid color-mix(in srgb,var(--accent) 42%,var(--stroke));
+  border-radius:4px;
+}
+#bWork .bookActions button {min-height:29px}
+#editor #text, #books #bText {border-color:var(--stroke)}
+#editor #text:focus, #books #bText:focus {border-color:var(--accent)}
+@media (max-width:1050px) {
+  #nav button {padding-inline:6px}
+  #editor .act {gap:4px}
+  #counts button {padding-inline:5px}
+  #refpanel .head {gap:4px}
+}
+@media (max-width:620px) {
+  #editor #seed {width:100%}
+  #counts button {min-width:0}
+}

@@ -431,10 +431,7 @@ export function books(h) {
         ),
         node('span', r.text),
       );
-      if(ordered) {
-        btn.firstChild.textContent += r.pick ? '　▶ 点击从此句连听' : '　未生成';
-        btn.onclick = guard(() => {go(n);if(r.pick) return listen(false)});
-      } else btn.onclick = () => go(n);
+      btn.onclick = () => go(n);
       els.push(btn);
     }
     space.replaceChildren(...els);
@@ -593,8 +590,6 @@ export function books(h) {
     url = null;
     player.removeAttribute('src');
     $('Listen').textContent = '连续试听';
-    $('Start').textContent = '从头连听';
-    $('Start').title = '从当前列表的第一句开始，跳过还没录音的台词';
     $('Listen').title = '从当前句开始按顺序播放已选录音';
   }
   async function play(n, take, id) {
@@ -604,29 +599,19 @@ export function books(h) {
     player.src = url = URL.createObjectURL(blob);
     await player.play();
   }
-  let ordered = false;
-  $('Order').disabled = $('Start').disabled = true;
-  click('Order', () => {
-    ordered = !ordered;
-    $('Order').textContent = ordered ? '返回逐句编辑' : '顺序听稿';
-    document.getElementById('books').classList.toggle('ordered',ordered);
-    paint(true);
-  });
-  click('Start', () => listen(true));
-  click('Listen', () => listen(false));
-  async function listen(fromStart, selected) {
+  click('Listen', () => listen());
+  async function listen(selected) {
     const was = $('Listen').textContent === '停止试听';
     stopAudio();
     if (was && !selected) return;
-    const remaining = selected || visible.slice(fromStart ? 0 : Math.max(0, visible.indexOf(current)));
+    const remaining = selected || visible.slice(Math.max(0, visible.indexOf(current)));
     const seq = remaining.filter((i) => rows[i].pick);
     if (seq.length < remaining.length)
       message('连续试听将跳过 ' + (remaining.length - seq.length) + ' 句未选录音的台词');
     if (!seq.length) throw Error('从本句往后没有已选版本');
     const id = playId;
     $('Listen').textContent = '停止试听';
-    $('Start').textContent = '停止试听';
-    $('Start').title = $('Listen').title = '停止整段连听，停留在当前句';
+    $('Listen').title = '停止整段连听，停留在当前句';
     let cursor = 0;
     const next = async () => {
       if (id !== playId) return;
@@ -696,8 +681,6 @@ export function books(h) {
     if ($('Import').open && preview) $('Create').disabled = loading;
     $('Clear').disabled = busy || !!job;
     $('Project').disabled = busy;
-    $('Order').disabled = !book || loading;
-    $('Start').disabled = !book || loading;
     for (const id of ['Voices', 'Voice', 'Text', 'Edit', 'Copies', 'Scope', 'To', 'One'])
       $(id).disabled = busy || !book || !!job;
     $('Listen').disabled = !book || loading || !visible.length;
@@ -860,7 +843,7 @@ export function books(h) {
             ' 条' +
             (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
         );
-        if (autoplay) await listen(true,job.ids).catch(report);
+        if (autoplay) await listen(job.ids).catch(report);
       } else message('已暂停，进度已保存');
     } catch (e) {
       message('第 ' + (job.ids[Math.floor(job.pos / job.copies)] + 1) + ' 句已暂停 · ' + e.message);

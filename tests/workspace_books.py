@@ -42,6 +42,10 @@ def exercise(port):
         q(".attach").nth(1).click()
         tagged = "[开心][轻声]试一下。<slow>" + "长台词自动换行。" * 12 + "</slow>"
         q("#text").fill(tagged)
+        colors = [q(f"#moods [data-cue={kind}]").first.evaluate("el=>getComputedStyle(el).color")
+                  for kind in ("tone", "action", "local")]
+        assert len(set(colors)) == 3
+        assert q("#eg [data-cue=local] strong").first.evaluate("el=>getComputedStyle(el).color") == colors[2]
         q("#generate").click()
         expect(q(".take .wave")).to_have_count(1)
         expect(q(".takeinfo")).to_contain_text("种子")
@@ -169,11 +173,12 @@ def exercise(port):
         expect(q("#bOne")).to_be_hidden()
         q("#bSearch").fill("")
         expect(q("#bOne")).to_be_visible()
-        q("#bOrder").click()
-        expect(q("#bList")).to_contain_text("连听")
-        q("#bStart").click()
+        expect(q("#bOrder, #bStart")).to_have_count(0)
+        q("#bList button").first.click()
+        expect(q("#bText")).to_be_visible()
+        q("#bListen").click()
         expect(q("#bPosition")).to_contain_text("003 / 3")
-        q("#bOrder").click()
+        expect(q("#bText")).to_be_visible()
         q("#bExport").click()
         q("#bGap").fill("500")
         q("#bFolders").check()

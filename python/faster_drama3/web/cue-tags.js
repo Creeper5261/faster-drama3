@@ -181,6 +181,7 @@ export function cuePalette(panel, insert, notify, refs = null) {
       if (current && current !== group.name) continue;
       for (const item of group.items) {
         const b = action(item.name, () => insert(item.token));
+        b.dataset.cue = cueKind(item.token);
         b.title = item.token + (effects.includes(item.token) ? ' 选中文字后插入' : '');
         list.append(b);
       }
@@ -528,5 +529,12 @@ export function cuePalette(panel, insert, notify, refs = null) {
     if (!saving) load().catch((e) => notify(e.message));
   });
   paint();
-  return Object.assign(() => groups.flatMap((g) => g.items), { load, paint, refreshPicker });
+  return Object.assign(() => groups.flatMap((g) => g.items), { load, paint, refreshPicker, cueKind });
+}
+
+const actions = new Set(fresh()[1].items.map(item => item.token));
+function cueKind(token) {
+  if (token.startsWith('<|')) return 'speaker';
+  if (token.startsWith('<')) return 'local';
+  return actions.has(token) ? 'action' : 'tone';
 }
