@@ -37,8 +37,8 @@ __device__ inline void pack_block(const float* src, Activation* dst, int b) {
         high|=(unsigned(q>>7)&255u)<<(i*8);
         low|=(unsigned(q)&127u)<<(i*8);
     }
-    // Four groups for a half-warp lane form one aligned int4. Only
-    // resident prompt pairs use this layout. Sums stay in group order.
+    // Paired Q4_K projections read four groups per lane as one aligned
+    // int4. Sums stay in group order, even for unpaired tail rows.
     int index=interleave ? (t/32)*32 + (t%8)*4 + (t/8)%4 : t;
     dst[b].high[index]=int(high);
     dst[b].low[index]=int(low);
@@ -121,9 +121,12 @@ __device__ float row_dot(const unsigned char* p,const Activation* x,
             unsigned w=reinterpret_cast<const unsigned*>(p+16)[g/2*8+col];
             int scale=((g<4 ? header.y : upper_scale)>>(8*(g%4)))&63;
             int v=int((w>>((j%2)*4))&0x0f0f0f0fu);
+            auto component=[&](const int4& v) {
+                return j==0 ? v.x : j==1 ? v.y : j==2 ? v.z : v.w;
+            };
             auto dot=[&](const Activation& a,const int4& hi,const int4& lo) {
-                int h=interleave ? reinterpret_cast<const int*>(&hi)[j] : a.high[g*8+col];
-                int l=interleave ? reinterpret_cast<const int*>(&lo)[j] : a.low[g*8+col];
+                int h=interleave ? component(hi) : a.high[g*8+col];
+                int l=interleave ? component(lo) : a.low[g*8+col];
                 return 128*__dp4a(v,h,0)+__dp4a(v,l,0);
             };
             product+=scale*dot(x[i],high,low);

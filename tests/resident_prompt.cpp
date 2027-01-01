@@ -51,7 +51,7 @@ int main() {
 
     // Repeated IDs may land on different ranks. Odd groups require a
     // single-row tail. Unrelated rows must never be paired.
-    for (int n:{1,7,8,9,15,16,17,23,31,32}) for (int group:{1,2,3,32}) {
+    for (int n:{1,2,3,4,5,7,8,9,15,16,17,23,31,32}) for (int group:{1,2,3,32}) {
         std::fill(scores.begin(),scores.end(),-100.f);
         for (int i=0;i<n;++i)
             for (int k=0;k<8;++k) scores[i*256+8*(i/group)+(k+i)%8]=.2f*k;

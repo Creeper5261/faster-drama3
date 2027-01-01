@@ -54,6 +54,10 @@ Prefill runs the reference transcript, audio codes and target text through the m
 
 With all 40 layers resident, the [backbone](../src/cuda_backbone.cu) fills tiles of up to 32 positions. In Q4_K tiles of at least 16 positions, the [expert kernels](../src/experts.cu) pair positions routed to the same expert. Each pair reads a weight once and accumulates two independent dot products. An unpaired position takes the single-input path. Both paths preserve the original top-eight order, and the recurrent and attention updates stay causal.
 
+For each Q4_K pair, 16 threads compute one output row. The activation packer puts the four groups read by each thread next to one another. This allows vector loads while keeping the same integer products and eight-lane floating-point reduction.
+
+The [Tower](../src/cuda_speech.cu) needs the final layer’s keys and values for later frames. It skips the other 8,192 projection rows in that layer during prefill. During decode, one transfer supplies the five C0-conditioned embeddings for layers 0–4. Each layer normalizes its own embedding with its own weights.
+
 For large prefix snapshots, the [cache](../src/prefix_cache.hpp) can touch the destination pages while the GPU runs prefill. The snapshot becomes visible only after both the backbone and the Tower have saved their state.
 
 When comparing streaming services, count samples from request submission. At 44.1 kHz the first 2,048 samples cover 46.44 ms of speech. A service that buffers four frames delivers 8,192 samples in its first packet. Compare time to the same sample count and separate new references from cache hits.
