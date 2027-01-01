@@ -34,13 +34,13 @@ Core i7-13650HX · 48 GB DDR5-4800 · 8 GB VRAM · [`6eee1e8`](https://github.co
 
 ## RTX 4060 Ti
 
-Core i5-12490F · 15,911 MiB RAM (WSL) · 16 GB VRAM · v0.1.1 · 6 Hot requests per run · [@BlacknoSheep · Issue #5](https://github.com/Creeper5261/faster-drama3/issues/5)
+Core i5-12490F · 15,911 MiB RAM (WSL) · 16 GB VRAM · v0.1.1 · 12 Hot requests per run · [@BlacknoSheep · Issue #5](https://github.com/Creeper5261/faster-drama3/issues/5)
 
 | VRAM<br>预算 | Experts<br>专家 | 1 · Whole<br>单路整句 | 1 · Steady<br>单路稳态 | 1 · PCM<br>单路首包 | 2 · Total<br>双路吞吐 | 2 · PCM<br>双路首包 | 2 · Stalls<br>双路卡顿 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 4 GiB | Q4_K | 1.83× | 1.99× | 134 ms | 2.27× | 252 ms | 0/6 |
-| 8 GiB | Q4_K | 2.02× | 2.23× | 137 ms | 2.65× | 218 ms | 0/6 |
-| 12 GiB | Q4_K | 2.16× | 2.35× | 119 ms | 2.99× | 161 ms | 0/6 |
+| 4 GiB | Q4_K | 1.35× | 1.48× | 196 ms | 2.14× | 276 ms | 0/12 |
+| 8 GiB | Q4_K | 1.97× | 2.18× | 145 ms | 2.42× | 235 ms | 0/12 |
+| 12 GiB | Q4_K | 2.22× | 2.40× | 111 ms | 3.21× | 141 ms | 0/12 |
 
 ## RTX 5070
 
