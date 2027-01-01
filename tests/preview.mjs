@@ -174,27 +174,45 @@ test('reference budget follows seconds, context and the number of clips', () => 
   assert.equal(referenceFrames(30,4096,1),192);
 });
 
-test('long references are cropped and transcribed once for warmup and generation', async t => {
+test('generation and warmup share server-prepared clips until budget changes', async t => {
   const {SpeechEngine} = await import('../python/faster_drama3/web/speech-engine.js');
   const engine = new SpeechEngine();
-  const id = 'long';
-  const audio = Buffer.from(await wavFile(new Int16Array(44100*23),44100).arrayBuffer()).toString('base64');
-  let transcribed = 0;
+  const requests = [];
   t.mock.method(globalThis,'fetch',async (path,options) => {
-    if (path==='/preview/references') return Response.json({audio,transcript:'full'});
-    assert.equal(path,'/preview/transcribe');
-    transcribed++;
-    return Response.json({text:'short'});
+    assert.equal(path,'/preview/references');
+    requests.push(JSON.parse(options.body));
+    return Response.json({audio:'clip',original:'full',transcript:'short'});
   });
-  const task = {refs:[id], transcripts:['full']};
+  const task = {refs:['long'], transcripts:['full']};
   const [first,second] = await Promise.all([engine.references(task),engine.references(task)]);
   assert.deepEqual(first,second);
-  assert.equal(first[0].transcript,'short');
-  assert.equal(Buffer.from(first[0].audio,'base64').length,44+172*2048*2);
-  assert.equal(transcribed,1);
+  assert.deepEqual(first,[{audio:'clip',transcript:'short'}]);
+  assert.deepEqual(requests,[{action:'prepare',id:'long',seconds:8,count:1}]);
   engine.seconds=4;
   await engine.references(task);
-  assert.equal(transcribed,2);
+  assert.equal(requests[1].seconds,4);
+  await assert.rejects(engine.references({...task,transcripts:['edited']}),/原话已修改/);
+});
+
+test('live takes require checked completion and reject a broken stream after first audio', async t => {
+  const {SpeechEngine} = await import('../python/faster_drama3/web/speech-engine.js');
+  const engine = new SpeechEngine();
+  const task = {refs:[],live:true,text:'test'};
+  const headers = {'X-Sample-Rate':'44100'};
+  let received = 0;
+  t.mock.method(globalThis,'fetch',async (path,options) => {
+    assert.equal(options.headers['X-FD3-Complete'],'1');
+    assert.equal(options.headers['X-FD3-Progressive'],'1');
+    return new Response(new ReadableStream({
+      start(c){ c.enqueue(new Uint8Array(8)); },
+      pull(c){ c.error(Error('connection lost')); },
+    }),{headers});
+  });
+  const run = () => engine.run(task,new AbortController().signal,()=>received++);
+  await assert.rejects(run(),/更新配音服务/);
+  headers['X-FD3-Complete']='1';
+  await assert.rejects(run(),/中途结束/);
+  assert.equal(received,1);
 });
 
 test('hour-long PCM import reads only the header and selected prefix', async () => {

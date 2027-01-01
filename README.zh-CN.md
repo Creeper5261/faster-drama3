@@ -321,7 +321,9 @@ Invoke-WebRequest http://127.0.0.1:8000/v1/audio/speech -Method Post -ContentTyp
 
 拆开的台词会保留说话人标签和 `[pause]` 等提示，`<whisper>别出声</whisper>` 这样的片段不会被拆开。多人对白建议为每位角色提供参考录音，并在每份参考文本开头标明对应的 `<|speaker:N|>`。每个文件上限为 4096 帧（约 190 秒）。遇到 HTTP 422 时，请缩短台词或调大 `--positions`。
 
-实时 PCM 和显式设置 `max_frames` 的试听保留原有限制。可查看 `X-Finish` 判断是自然结束（`eos`）还是达到上限（`limit`），PCM 的标记在响应尾部。
+工作台的「边生成边播放」使用同一套长文分段逻辑。短句直接播放，长文每段完成后播放。HTTP 客户端可在 PCM 请求中同时传入 `X-FD3-Complete: 1` 和 `X-FD3-Progressive: 1`，省略 `max_frames`。请检查响应头 `X-FD3-Complete: 1` 和传输是否正常结束。中途断开时应丢弃整条录音。
+
+普通实时 PCM 和显式设置 `max_frames` 的试听保留原有限制。可查看 `X-Finish` 判断是自然结束（`eos`）还是达到上限（`limit`），PCM 的标记在响应尾部。
 
 ## 硬件与测速
 

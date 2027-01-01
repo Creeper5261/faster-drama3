@@ -324,15 +324,17 @@ class Pool:
             return finish
 
     def speak(self, text, sink, *, voice="default", references=(), wait_s=0.0,
-              cancelled=None, client_id=None, complete=False, _context=None, **settings):
+              cancelled=None, client_id=None, complete=False, progressive=False, _context=None, **settings):
         """Use one lane. With complete=True, plan long takes and buffer until EOS.
 
+        With progressive=True, consume completed segments or stream a short
+        line directly. Discard the take unless the final result is EOS.
         Explicit frame limits and trace files always use a single pass.
         """
         with self.reserve(wait_s, cancelled, client_id=client_id) as lane:
             self._voices.condition(lane, voice, references, cancelled)
             limit = settings.pop("max_frames", None)
-            complete = complete and limit is None and settings.get("trace_path") is None
+            complete = (complete or progressive) and limit is None and settings.get("trace_path") is None
 
             # Count only PCM accepted by the sink. The native callback
             # supplies mono signed 16-bit audio at 44100 Hz.
@@ -354,7 +356,8 @@ class Pool:
             from ._audio import available_frames, render_file
             if complete:
                 return render_file(lane, text, receive, settings, cancelled=cancelled,
-                                   use_first=voice == "default" and not references, context=_context)
+                                   use_first=voice == "default" and not references, context=_context,
+                                   progressive=progressive)
             spare = available_frames(lane, text, _context)
             if cancelled and cancelled():
                 return Finish.CANCELLED

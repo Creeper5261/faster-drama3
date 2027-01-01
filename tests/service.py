@@ -84,6 +84,55 @@ def wait_count(pool, n):
 
 
 class FileOutput(unittest.TestCase):
+    def test_progressive_commits_segments_and_matches_file(self):
+        line = "清晨六点，车站外面下起了小雨。" * 5
+        seen, parts, file = [], [], []
+
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                seen.append(len(parts))
+                sink(bytes(4096))
+                return Finish.EOS
+
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        self.assertEqual(pool.speak(line, parts.append, progressive=True), Finish.EOS)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(seen, list(range(len(parts))))
+        self.assertEqual(pool.speak(line, file.append, complete=True), Finish.EOS)
+        self.assertEqual(file, [b"".join(parts)])
+
+    def test_progressive_discards_failed_attempts(self):
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                if text == "One longer sentence. Another sentence.":
+                    sink(b"discard")
+                    return Finish.LIMIT
+                sink(text.encode())
+                return Finish.EOS
+
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        parts = []
+        self.assertEqual(pool.speak("One longer sentence. Another sentence.", parts.append, progressive=True), Finish.EOS)
+        self.assertEqual(parts, [b"One longer sentence.", b"Another sentence."])
+
+    def test_checked_short_pcm_limit_aborts_transport(self):
+        from http.client import IncompleteRead
+
+        class Short(Source):
+            def speak(self, text, sink, **opts):
+                sink(b"1234")
+                return Finish.LIMIT
+
+        pool = Pool([Short()], 0)
+        self.addCleanup(pool.close)
+        with serving(pool) as port:
+            with self.assertRaises(IncompleteRead) as exc:
+                call(port, {"input": "Hi", "model":"drama-3", "voice":"default", "response_format": "pcm", "sample_rate": 44100},
+                     **{"X-FD3-Complete": "1", "X-FD3-Progressive": "1"})
+            self.assertEqual(exc.exception.partial, b"1234")
+
     def test_plan_uses_the_space_left_after_the_prompt(self):
         line = "“明天见！”“路上小心。”" * 4
         calls = []

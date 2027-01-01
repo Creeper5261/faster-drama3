@@ -226,9 +226,11 @@ def _query(db, action, item):
         row = db.execute("SELECT wav FROM recordings WHERE id=?", (item,)).fetchone()
         if row:
             return row[0]
-    if action == "read":
+    if action in ("read", "conditioning"):
         row = db.execute("SELECT wav, transcript FROM recordings WHERE id = ?", (item,)).fetchone()
         if row:
+            if action == "conditioning":
+                return row
             result = dict(audio=b64encode(row[0]).decode("ascii"), transcript=row[1])
             clips = [r[0] for r in db.execute(
                 "SELECT clip FROM companions WHERE owner=? ORDER BY position", (item,))]
@@ -241,6 +243,13 @@ def _query(db, action, item):
         if db.execute("DELETE FROM recordings WHERE id = ?", (item,)).rowcount:
             return {"removed": True}
     raise Problem("Recording no longer available", status=404, code="reference_missing")
+
+
+def conditioning_recording(directory, key):
+    """Read the saved pair once, without serializing the original for HTTP."""
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+        raise Problem("Invalid recording ID", "id")
+    return _run(directory, "conditioning", key)
 
 
 def references(directory, body):

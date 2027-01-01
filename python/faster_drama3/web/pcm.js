@@ -1,3 +1,39 @@
+export async function requestAudio(body, signal, t, progressive = false) {
+  const complete = body.max_frames == null;
+  const response = await fetch('/v1/audio/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-FD3-Context':'1', ...(complete && {'X-FD3-Complete':'1'}),
+      ...(complete && progressive && {'X-FD3-Progressive':'1'}) },
+    body: JSON.stringify(complete ? {timeout_ms:600000, ...body} : body),
+    signal,
+  });
+  if (!response.ok) {
+    const problem = (await response.json()).error;
+    if (problem.code === 'busy') throw Error(t('Queue timed out. Try again.', '引擎排队超时，请稍后重试'));
+    if (problem.code === 'cancelled') throw Error(t('Generation interrupted. Try again.', '生成已中断，请重试'));
+    if (problem.code === 'context_length_exceeded') {
+      throw new Error(
+        t('Shorten the script or use fewer references.', '上下文不够，请缩短台词或减少参考录音。'),
+      );
+    }
+    if (problem.code === 'invalid_request' && !problem.param) {
+      throw new Error(
+        t(
+          'Try a shorter text or reference and check the WAV format.',
+          '请缩短文本或参考录音，并确认上传的是有效 WAV。',
+        ),
+      );
+    }
+    throw new Error(problem.message);
+  }
+  if (complete && response.headers.get('X-FD3-Complete') !== '1') {
+    await response.body.cancel();
+    throw Error(t('Update the speech server for complete takes.', '请更新配音服务以支持完整生成'));
+  }
+  if (Number(response.headers.get('X-Sample-Rate')) !== body.sample_rate) throw new Error('Unexpected sample rate');
+  return response;
+}
+
 // FD3 returns little-endian mono PCM. Fetch can split even a single sample
 // across reads; do not treat network chunks as complete audio frames.
 export async function* samples(body) {

@@ -48,6 +48,44 @@ def reference_samples(wav):
     return samples, rate
 
 
+def reference_frames(seconds, positions, count):
+    """Keep room for transcript, instructions and output across a reference set."""
+    if (type(seconds) not in (float, int) or not 1 <= seconds <= 8.9
+            or type(count) is not int or not 1 <= count <= 16):
+        raise ValueError("Invalid reference bounds")
+    frames = min(192, int(seconds * SAMPLE_RATE / _FRAME_SAMPLES), positions // (2 * count))
+    if not frames:
+        raise ValueError("Insufficient context for references")
+    return frames
+
+
+def clip_reference(wav, frames):
+    """Keep short files byte-identical. A cut needs a new transcript."""
+    # Imports are validated on save. Avoid decoding short PCM on a cache miss.
+    try:
+        with wave.open(io.BytesIO(wav)) as source:
+            if source.getnframes() * SAMPLE_RATE <= frames * _FRAME_SAMPLES * source.getframerate():
+                return wav
+    except (wave.Error, EOFError):
+        pass  # Float WAV and other formats handled by libsndfile below.
+    import numpy as np
+
+    samples, rate = reference_samples(wav)
+    limit = frames * _FRAME_SAMPLES * rate // SAMPLE_RATE
+    if len(samples) <= limit:
+        return wav
+    end, best = limit, float("inf")
+    for i in range(limit, limit * 3 // 4, -max(1, rate // 100)):
+        window = samples[max(0, i - 3 * rate // 100):i]
+        energy = float(np.mean(window * window))
+        if energy < best:
+            end, best = i, energy
+        if energy < 0.003 / 1323:
+            break
+    pcm = np.clip(samples[:end] * 32768, -32768, 32767).astype("<i2")
+    return _wav(pcm.tobytes(), rate)
+
+
 def available_frames(lane, text, context=None):
     try:
         used = lane.prompt_rows(text)
@@ -126,8 +164,9 @@ def _split_body(text, visible, target):
     return [text[:mid.start()], text[mid.end():]]
 
 
-def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None):
-    """Keep tentative PCM private until the entire file is ready."""
+def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None, progressive=False):
+    """Buffer files atomically. Live callers can consume each committed segment."""
+    published = 0
     pcm = bytearray()
     pending = [text]
     wasted = 0
@@ -141,13 +180,13 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
 
     while pending:
         part = pending.pop()
-        start = len(pcm)
+        start = published + len(pcm)
         remaining = _MAX_FRAMES - start // (_FRAME_SAMPLES * 2)
         if remaining <= 0:
             return Finish.LIMIT
         frames = min(remaining, available_frames(lane, part, context if not start else None))
         # Aim for a short voice reference, but let an indivisible word finish.
-        first = use_first and not pcm
+        first = use_first and not start
         estimate = min(frames, chunk) if first and pending else frames
         # Estimate ~15 UTF-8 bytes/s for plain speech. Actual pace varies, so
         # keep the native frame limit and retry only the piece that hits it.
@@ -162,6 +201,11 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
                 continue
         if frames < 1:
             return Finish.LIMIT
+        # A short live utterance can bypass buffering. Once audible, never
+        # replay it on LIMIT. The checked HTTP stream must fail in that case.
+        if progressive and not start and part == text and not pending and (
+                size * SAMPLE_RATE * 2 <= 15 * frames * _FRAME_SAMPLES):
+            return lane.speak(part, sink, max_frames=frames, **settings)
         # Even a short line can be delivered slowly. Leave room after the reference.
         if first and pending and frames > positions // 2 and _split(part, target):
             frames = positions // 2
@@ -171,18 +215,25 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled, context=Non
             return Finish.CANCELLED
         if finish == Finish.LIMIT:
             wasted += frames
-            del pcm[start:]
+            del pcm[start - published:]
             # Stop retrying once we have discarded a full file's worth of frames.
             parts = _split(part, target) if wasted <= _MAX_FRAMES else []
             if not parts:
                 return Finish.LIMIT
             pending.extend(reversed(parts))
             continue
-        if start == len(pcm):
+        if start == published + len(pcm):
             raise EmptyAudio("No audio produced for a sentence")
         if first and pending and not anchor:  # Older runtimes only return PCM.
             lane.set_references([(part, lane.encode_wav_bytes(_wav(pcm, SAMPLE_RATE)))])
-    return Finish.CANCELLED if sink(bytes(pcm)) is False else Finish.EOS
+        if progressive:
+            if sink(bytes(pcm)) is False:
+                return Finish.CANCELLED
+            published += len(pcm)
+            pcm.clear()
+    if not progressive and sink(bytes(pcm)) is False:
+        return Finish.CANCELLED
+    return Finish.EOS
 
 
 def _resampler(rate):

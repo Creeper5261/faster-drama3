@@ -25,7 +25,7 @@ const server=createServer((req,res)=>{
   for(const name of ['content-type','content-length','accept']) if(req.headers[name]) headers[name]=req.headers[name]
   const speech=path==='/v1/audio/speech'
   if(speech) {
-    for(const flag of ['x-fd3-warmup','x-fd3-context','x-fd3-complete'])
+    for(const flag of ['x-fd3-warmup','x-fd3-context','x-fd3-complete','x-fd3-progressive'])
       if(req.headers[flag]==='1') headers[flag]='1'
     const start=performance.now()
     const kind=headers['x-fd3-warmup']?'warmup':'generation'

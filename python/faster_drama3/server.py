@@ -222,6 +222,10 @@ class Handler(BaseHTTPRequestHandler):
         buffered = req.fmt != "pcm" or self.headers.get("X-FD3-Complete") == "1"
         if buffered and "max_frames" not in req.settings:
             req.settings["complete"] = True
+            if req.fmt == "pcm" and self.headers.get("X-FD3-Progressive") == "1":
+                req.settings["progressive"] = True
+            # A clean chunk terminator guarantees EOS, even without browser trailers.
+            headers["X-FD3-Complete"] = "1"
         server = self.server
         speculative = server.preview_library and self.headers.get("X-FD3-Warmup") == "1"
         if server.preview_library and self.headers.get("X-FD3-Context") == "1":
@@ -284,6 +288,13 @@ class Handler(BaseHTTPRequestHandler):
         if set(body) != {"audio"}:
             raise Problem("Expected a reference WAV", "audio")
         wav = decode_wav(body["audio"])
+        text = self._recognize(wav)
+        self._prepare_write()
+        self._json(200, {"text": text})
+
+    def _recognize(self, wav):
+        if self.server.transcriber is None:
+            raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
         # The first transcription may fetch the pinned model. Keep the short
         # request-body timeout, but allow initialization before sending a reply.
         self.deadline = self.start + 300
@@ -305,8 +316,27 @@ class Handler(BaseHTTPRequestHandler):
             self.server.asr_lock.release()
         if not text:
             raise Problem("No speech recognized", "audio", code="no_speech")
+        return text
+
+    def _prepare_reference(self, body, pool):
+        from base64 import b64encode
+        from ._audio import clip_reference, reference_frames
+        from ._references import conditioning_recording
+
+        if set(body) != {"action", "id", "seconds", "count"}:
+            raise Problem("Expected recording, duration and reference count")
+        if pool is None:
+            raise Busy("Engine starting")
+        wav, original = conditioning_recording(self.server.preview_library, body["id"])
+        try:
+            frames = reference_frames(body["seconds"], pool.placement.positions, body["count"])
+            clip = clip_reference(wav, frames)
+        except ValueError as exc:
+            raise Problem("Check reference and context length", "audio") from exc
+        transcript = original if clip is wav else self._recognize(clip)
+        result = dict(original=original, transcript=transcript, audio=b64encode(clip).decode("ascii"))
         self._prepare_write()
-        self._json(200, {"text": text})
+        self._json(200, result)
 
     def _residency(self):
         if not self.server.idle_control:
@@ -435,6 +465,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Local preview only", status=403, code="forbidden")
             from ._references import references
             body = self._body()
+            if body.get("action") == "prepare":
+                return self._prepare_reference(body, self.server.pool)
             if body.get("action") in ("enqueue", "priority") and not self.server.transcriber:
                 raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
             began = monotonic()

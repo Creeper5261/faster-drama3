@@ -4,7 +4,7 @@ import { recordings, clipLabel } from './recordings.js';
 import { Player } from './player.js';
 import { save } from './wav.js';
 import { Waveform } from './waveform.js';
-import { samples } from './pcm.js';
+import { samples, requestAudio } from './pcm.js';
 import { audition, cueEditor, directions, library } from './studio.js';
 import { VoiceWarmup } from './voice-warmup.js';
 
@@ -368,25 +368,6 @@ function countLabel() {
 }
 $('count').onchange = countLabel;
 
-async function requestAudio(body, signal) {
-  const response = await fetch('/v1/audio/speech', {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
-  });
-  if (!response.ok) {
-    const problem = (await response.json()).error;
-    if (problem.code === 'context_length_exceeded') {
-      throw new Error(t('Shorten the script or use fewer references.', '上下文不够，请缩短台词或减少参考录音。'));
-    }
-    if (problem.code === 'invalid_request' && !problem.param) {
-      throw new Error(t('Try a shorter text or reference and check the WAV format.',
-        '请缩短文本或参考录音，并确认上传的是有效 WAV。'));
-    }
-    throw new Error(problem.message);
-  }
-  if (Number(response.headers.get('X-Sample-Rate')) !== rate) throw new Error('Unexpected sample rate');
-  return response;
-}
-
 async function preview(action) {
   if (job || (action !== 'transcribe' && (autoVoice.pending || !health?.ready))) return;
   clearTimeout(noticeTimer);
@@ -468,7 +449,7 @@ async function preview(action) {
       const lanes = Math.max(1, Math.min(count, (health?.placement?.sessions || 1) - (health?.retired || 0)));
       status.textContent = t('Generating takes…', '正在抽卡…');
       $('next-batch').hidden = true;
-      await batch(body, count, lanes, signal, requestAudio, t, reuse, label, take => {
+      await batch(body, count, lanes, signal, (data, abort) => requestAudio(data, abort, t), t, reuse, label, take => {
         if (pinned.some(item => item.audio === take.audio)) return true;
         pinned.unshift(take);
         renderTakes();
@@ -478,7 +459,7 @@ async function preview(action) {
       $('next-batch').hidden = false;
       return;
     }
-    const response = await requestAudio(body, signal);
+    const response = await requestAudio(body, signal, t, true);
     if (warmup) {
       // Consume the complete bounded response without touching the last take.
       const audio = await response.arrayBuffer();

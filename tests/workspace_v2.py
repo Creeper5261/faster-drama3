@@ -48,7 +48,7 @@ def check_theme(port, folder, backend):
                 proc.terminate()
 
 
-def check_mode(port):
+def check_mode(port, engine):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="msedge")
         page = browser.new_page()
@@ -73,14 +73,26 @@ def check_mode(port):
             expect(page.locator("#settings")).not_to_be_visible()
         page.locator("#engineSettings").click()
         page.locator("#uiGpu").uncheck()
+        page.locator("#playMode").select_option("live")
         page.locator("#savePrefs").click()
         expect(page.locator("#settings")).not_to_be_visible()
+        engine.failure = "after"
+        try:
+            page.locator("#text").fill("这条录音会中断。")
+            page.locator("#generate").click()
+            expect(page.locator("#results")).to_contain_text("重试")
+            expect(page.locator(".take .wave")).to_have_count(0)
+            assert any(options.get("progressive") and options.get("complete")
+                       for text, _, options in engine.calls if text == "这条录音会中断。")
+        finally:
+            engine.failure = None
         browser.close()
 
 
 if __name__ == "__main__":
     for suite in (workspace_tags, workspace_books, workspace_production):
-        with TemporaryDirectory() as folder, serving(Engine(), preview_library=folder) as backend:
+        engine = Engine()
+        with TemporaryDirectory() as folder, serving(engine, preview_library=folder) as backend:
             with subprocess.Popen(
                 ["node", "preview.mjs"], cwd=Path(__file__).resolve().parents[1] / "webui",
                 env=dict(os.environ, PORT="0", LOCALAPPDATA=folder, FD3_PORT=str(backend)),
@@ -90,7 +102,7 @@ if __name__ == "__main__":
                     port = int(proc.stdout.readline().strip().split(":")[-1])
                     if suite is workspace_books:
                         check_theme(port, folder, backend)
-                        check_mode(port)
+                        check_mode(port, engine)
                     suite.exercise(port)
                     print(suite.__name__, "passed", flush=True)
                 finally:

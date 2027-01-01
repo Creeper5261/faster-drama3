@@ -320,7 +320,9 @@ Use speed 1.0. The server listens on loopback without authentication. Keep it of
 
 Split turns keep their speaker tag. FD3 keeps cues like `[pause]` with the line and spans like `<whisper>stay here</whisper>` intact. For dialogue, give each speaker a reference and start its transcript with the matching `<|speaker:N|>` tag. Each file is limited to 4,096 frames (about 190 seconds). If a passage cannot fit, HTTP returns 422. Shorten it or increase `--positions`.
 
-Live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM).
+The WebUI live player uses the file planner. Short lines stream directly, longer takes play one completed segment at a time. To opt in, request PCM with both `X-FD3-Complete: 1` and `X-FD3-Progressive: 1` and omit `max_frames`. Check the response for `X-FD3-Complete: 1` and discard the entire take if the transfer ends abnormally.
+
+Ordinary live PCM streams and explicit `max_frames` previews keep their original limits. Check `X-Finish` for `eos` or `limit` (a trailer for PCM).
 
 ## Hardware and performance
 

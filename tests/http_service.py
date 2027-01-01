@@ -45,6 +45,7 @@ class Engine:
     capacity = 1
 
     def __init__(self):
+        self.placement = SimpleNamespace(positions=512)
         self.recordings = {}
         self.calls = []
         self.pause = Event()
@@ -125,6 +126,26 @@ class Protocol(unittest.TestCase):
 
     def call(self, *args, **kwargs):
         return request(self.port, *args, **kwargs)
+
+    @unittest.skipUnless(MP3 and importlib.util.find_spec("numpy"), "Install server audio dependencies")
+    def test_prepare_uses_active_context_and_preserves_original(self):
+        from faster_drama3._audio import _wav
+        audio = base64.b64encode(_wav(PCM * 100, 44100)).decode()
+        recognized = []
+        with TemporaryDirectory() as folder, serving(
+                self.engine, preview_library=folder, transcriber=lambda wav: recognized.append(wav) or "clip") as port:
+            def call(**body):
+                return request(port, path="/preview/references", body=body, Origin=f"http://127.0.0.1:{port}")
+            rec = call(action="save", name="voice", audio=audio, transcript="original")[2]
+            for count, frames in [(1, 172), (2, 128)]:
+                status, _, item = call(action="prepare", id=rec["id"], seconds=8, count=count)
+                self.assertEqual(status, 200)
+                self.assertEqual(item["transcript"], "clip")
+                self.assertEqual(item["original"], "original")
+                self.assertEqual(base64.b64decode(item["audio"]), recognized[-1])
+                self.assertTrue(44 + frames * 3072 <= len(recognized[-1]) <= 44 + frames * 4096)
+            self.assertEqual(call(action="read", id=rec["id"])[2]["audio"], audio)
+            self.assertEqual(call(action="prepare", id=rec["id"], seconds=8, count=0)[0], 400)
 
     def test_long_reference_only_skips_speculative_encoding(self):
         buf = io.BytesIO()
@@ -419,6 +440,8 @@ with Server(Engine()) as server:
 
                 self.assertEqual(call(action="list")[2], {"items": [rec]})
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                ready = call(action="prepare", id=rec["id"], seconds=8, count=1)[2]
+                self.assertEqual(ready, dict(clip, original=clip["transcript"]))
                 status, headers, data = call(action="audio", id=rec["id"])
                 self.assertEqual((status, headers["Content-Type"]), (200, "audio/wav"))
                 self.assertEqual(data, base64.b64decode(clip["audio"]))

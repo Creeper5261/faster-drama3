@@ -1485,7 +1485,7 @@ function pump() {
     active.set(t, controller);
     refreshTask(t);
     engine
-      .run({...t, buffered: live !== t}, controller.signal, (chunk) => {
+      .run({...t, live: live === t}, controller.signal, (chunk) => {
         if (awaitingAudio.has(t) && active.get(t) === controller) {
           clearTimeout(probe);
           awaitingAudio.delete(t);
@@ -1864,7 +1864,6 @@ const project = books({
   },
   async generate(data){
     const task=prepare({...draft(),...data});
-    task.complete=true;
     task.speakers=data.speakers;
     const result=await engine.run(task, new AbortController().signal);
     if (!task.speakers) autoVoice.remember(voiceKey(task));
