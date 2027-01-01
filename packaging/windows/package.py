@@ -44,7 +44,7 @@ def package(native, notices, output, static_mingw=False):
             archive.write(ROOT / "cmake" / name, "bin/" + name)
         for source in sorted((ROOT / "python/faster_drama3").glob("*.py")):
             archive.write(source, "bin/runtime/faster_drama3/" + source.name)
-        for name in ("desk.html", "desk.css", "desk.js", "speech-engine.js", "history.js", "timing.js", "upload.js",
+        for name in ("desk.html", "desk.css", "desk.js", "cue-tags.js", "speech-engine.js", "history.js", "timing.js", "upload.js",
                      "index.html", "preview.css", "preview.js", "studio.js", "recordings.js", "workbench.js", "pcm.js", "player.js",
                      "waveform.js", "wav.js", "LICENSE-speech.txt"):
             archive.write(ROOT / "python/faster_drama3/web" / name, "bin/runtime/faster_drama3/web/" + name)

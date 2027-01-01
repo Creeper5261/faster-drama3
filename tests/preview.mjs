@@ -139,3 +139,13 @@ test('mood comes after the speaker marker', () => {
   const edit = directionEdit(text,text.length,text.length,'开心');
   assert.equal(text.slice(0,edit.start) + edit.token + text.slice(edit.end), '<|speaker:1|> [开心]你好');
 });
+import { cueToken } from '../python/faster_drama3/web/cue-tags.js';
+test('custom shortcuts and scoped editing protect surrounding text', () => {
+  assert.equal(cueToken('［轻轻地］'), '[轻轻地]');
+  assert.equal(cueToken('紧张'), '[紧张]');
+  assert.equal(cueToken('<|speaker:1|>'), '');
+  assert.equal(cueToken('[开心][紧张]'), '');
+  const text = '<slow>今天</slow>';
+  const edit = cueEdit(text, 3, 3, '<slow>');
+  assert.equal(text.slice(0,edit.start) + edit.token + text.slice(edit.end), text);
+});

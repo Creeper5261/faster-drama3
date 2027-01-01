@@ -45,7 +45,7 @@ def speak(port, text, **extra):
 
 
 def exercise(port):
-    for url in ("/", "/desk.css", "/desk.js", "/speech-engine.js", "/history.js", "/timing.js", "/upload.js",
+    for url in ("/", "/desk.css", "/desk.js", "/cue-tags.js", "/speech-engine.js", "/history.js", "/timing.js", "/upload.js",
                  "/preview.js", "/studio.js", "/recordings.js", "/workbench.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
         assert request(port, url)
     initial = request(port, "/health")

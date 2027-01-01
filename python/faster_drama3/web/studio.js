@@ -64,6 +64,8 @@ export async function library(body, t, signal) {
   });
   const data = await response.json();
   if (response.ok) return data;
+  if (data.error.code==='tag_conflict') throw Error('标签已在其他页面修改，请取消后重新打开')
+  if (data.error.param==='tags') throw Error('有录音的标签超过 160 字，请缩短名称')
   if (response.status === 409) throw new Error(t('Choose another voice name.', '已有同名音色，请换一个名字。'));
   if (response.status === 404) throw new Error(t('Voice not found. Reload the page.', '音色已移除，请刷新页面。'));
   if (data.error.param === 'audio') throw new Error(t('Use a speech WAV up to 30 seconds.', '请选择 30 秒以内的人声 WAV。'));
@@ -116,6 +118,10 @@ export function cueEdit(value, start, end, tag) {
     start = prefix.index;
     const rest = value.slice(end).match(/^[^\[\]<>\n]*[\]>]/);
     if (rest?.[0].endsWith(close)) end += rest[0].length;
+    const old = value.slice(start,end)
+    if (scoped.includes(old) && value.slice(end).includes('</'+old.slice(1))) {
+      return {start,end,token:old,cursor:end}
+    }
   }
   const cursor = start + tag.length;
   if (!scoped.includes(tag)) return {start, end: inside ? end : start, token: tag, cursor};
@@ -123,7 +129,7 @@ export function cueEdit(value, start, end, tag) {
   return {start, end, token: tag + words + '</' + tag.slice(1), cursor: cursor + words.length};
 }
 
-export function cueEditor(text, menu, guide, t) {
+export function cueEditor(text, menu, guide, t, palette) {
   const meanings = document.getElementById('meanings');
   function explain() {
     const tags = new Set(text.value.match(/<[^<>\n]+>|\[[^\[\]\n]+\]/g) || []);
@@ -146,21 +152,29 @@ export function cueEditor(text, menu, guide, t) {
     text.setRangeText(edit.token, edit.start, edit.end, 'end');
     text.setSelectionRange(edit.cursor, edit.cursor);
     text.focus({preventScroll: true});
-    explain();
+    text.dispatchEvent(new Event('input',{bubbles:true}));
     hide();
   }
   function render() {
     explain();
     hide();
     if (text.selectionStart !== text.selectionEnd) return;
-    const options = suggestions(text.value, text.selectionStart, t);
+    let options = suggestions(text.value, text.selectionStart, t);
+    const match = text.value.slice(0, text.selectionStart).match(/(\[|<)([^\[\]<>\n]*)$/);
+    const items=match && palette?.();
+    if (items && match) {
+      const query = match[2].toLowerCase();
+      options = [...new Set(items.filter(({name, token}) => token.startsWith(match[1]) &&
+        (name.toLowerCase().includes(query) || token.slice(1, -1).toLowerCase().includes(query)))
+        .map(item => item.token).concat(options))].slice(0, 7);
+    }
     if (!options.length) return;
     active = 0;
     for (const tag of options) {
       const b = document.createElement('button');
       b.type = 'button';
-      const label = cueName(tag, t);
-      b.textContent = label ? label + '  ' + tag : tag;
+      const label = items?.find(item => item.token === tag)?.name || cueName(tag, t);
+      b.textContent = label && '[' + label + ']' !== tag ? label + '  ' + tag : tag;
       b.onmousedown = e => e.preventDefault();
       b.onclick = () => insert(tag);
       menu.append(b);
@@ -196,6 +210,7 @@ export function cueEditor(text, menu, guide, t) {
     } else if (e.key === 'Backspace' && i === text.selectionEnd && (pair === '[]' || pair === '<>')) {
       e.preventDefault();
       text.setRangeText('', i - 1, i + 1, 'end');
+      text.dispatchEvent(new Event('input',{bubbles:true}));
       hide();
     } else if (!menu.hidden) {
       const list = menu.children;
@@ -204,6 +219,7 @@ export function cueEditor(text, menu, guide, t) {
         list[active].className = '';
         active = (active + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
         list[active].className = 'current';
+        list[active].scrollIntoView({block:'nearest'});
       } else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
         list[active].click();

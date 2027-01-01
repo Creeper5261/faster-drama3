@@ -139,11 +139,25 @@ export function recordings($, t, hooks) {
   function info(opt) {
     const data = opt.dataset,
       previous = cache.get(opt);
-    if (previous && previous.raw === data.transcript) return previous;
+    if (
+      previous &&
+      previous.raw === data.transcript &&
+      previous.tags === data.tags &&
+      previous.note === data.note
+    )
+      return previous;
     const { words, mood } = parseCue(data.transcript);
     const label = [data.filename || data.name, mood, data.tags].filter(Boolean).join(' · ');
     const key = [data.name, data.filename, data.transcript, data.tags, data.note].join(' ').toLowerCase();
-    const result = { words, label, key, raw: data.transcript };
+    const result = {
+      words,
+      label,
+      key,
+      raw: data.transcript,
+      tags: data.tags,
+      note: data.note,
+      parts: data.tags.split(/[,，;；、\s]+/).filter(Boolean),
+    };
     cache.set(opt, result);
     return result;
   }
@@ -227,11 +241,17 @@ export function recordings($, t, hooks) {
     start = -1;
     schedule();
   }).observe(list);
+  let tagFilter = '';
+  function byTag(opt) {
+    if (!tagFilter) return true;
+    const parts = info(opt).parts;
+    return tagFilter === '-' ? !parts.length : parts.includes(tagFilter.slice(1));
+  }
   function render() {
     const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const all = options();
     visible = all.filter(
-      (opt) => (!starredOnly || opt.dataset.starred) && q.every((w) => info(opt).key.includes(w)),
+      (opt) => (!starredOnly || opt.dataset.starred) && byTag(opt) && q.every((w) => info(opt).key.includes(w)),
     );
     $('total').textContent =
       (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
@@ -292,6 +312,7 @@ export function recordings($, t, hooks) {
     for (const entry of space.children)
       entry.firstChild.setAttribute('aria-pressed', String(entry.opt === opt));
     tags.value = opt.dataset.tags;
+    hooks.inspect?.();
     note.value = opt.dataset.note;
     pending = new AbortController();
     const { signal } = pending;
@@ -348,9 +369,10 @@ export function recordings($, t, hooks) {
       list.inert = panel.inert = true;
       const values = { tags: tags.value.trim(), note: note.value.trim() };
       if (values.tags !== opt.dataset.tags || values.note !== opt.dataset.note) {
-        await library({ action: 'metadata', id, ...values }, t);
+        await library({ action: 'metadata', id, previous: [opt.dataset.tags, opt.dataset.note], ...values }, t);
         Object.assign(opt.dataset, values);
         cache.delete(opt);
+        hooks.metadata?.();
         render();
       }
       if (!changed && action === 'save') {
@@ -479,6 +501,10 @@ export function recordings($, t, hooks) {
   if (hooks.files) hooks.files.onchange = upload;
   return {
     reset,
+    filterTag(value) {
+      tagFilter = value;
+      filter();
+    },
     render,
     translate() {
       search.placeholder = t('File, transcript, tags or notes', '搜索文件名、原话、标签、备注');

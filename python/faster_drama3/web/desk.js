@@ -1,7 +1,8 @@
+import { cuePalette } from './cue-tags.js';
 import { uploader } from './upload.js';
 let inspected;
 import { recordings, clipLabel } from './recordings.js';
-import { cueEditor, library as referenceAPI } from './studio.js';
+import { cueEdit, directionEdit, cueEditor, library as referenceAPI } from './studio.js';
 import { save } from './wav.js';
 import { Player } from './player.js';
 import { SpeechEngine, waveform } from './speech-engine.js';
@@ -521,6 +522,8 @@ const shelf = recordings($, lang, {
     halt();
     stopLive();
   },
+  metadata: () => refPalette.paint(),
+  inspect: () => refPalette.refreshPicker(),
   toggle: toggleRef,
   sync,
   edited(value) {
@@ -1202,42 +1205,32 @@ $('generate').onclick = () => {
   $('version').textContent = '已提交 ' + batch.length + ' 条';
 };
 function insert(tag) {
-  let a = script.selectionStart,
-    b = script.selectionEnd,
-    part = script.value.slice(a, b);
-  const scoped = tag.startsWith('<') && !tag.startsWith('<|');
-  if (!scoped && a === b && tag.startsWith('[') && !/^\[[a-z ]+\]$/.test(tag)) {
-    a = script.value.lastIndexOf('\n', a - 1) + 1;
-    a += script.value.slice(a).match(/^<\|speaker:\d+\|> */)?.[0].length || 0;
-    b = a + (script.value.slice(a).match(/^\[[^\]]+\]/)?.[0].length || 0);
-  }
-  script.setRangeText(
-    scoped ? tag + part + '</' + tag.slice(1) : tag,
-    a,
-    scoped ? b : Math.max(a, b - part.length),
-    'end',
-  );
+  const a = script.selectionStart,
+    b = script.selectionEnd;
+  const partial = a === b && script.value.slice(0, a).match(/(\[|<)[^\[\]<>\n]*$/)?.[1] === tag[0];
+  const edit =
+    tag.startsWith('[') && !partial
+      ? directionEdit(script.value, a, b, tag.slice(1, -1))
+      : cueEdit(script.value, a, b, tag);
+  script.setRangeText(edit.token, edit.start, edit.end, 'end');
+  if (edit.cursor !== undefined) script.setSelectionRange(edit.cursor, edit.cursor);
   script.focus({ preventScroll: true });
-  if (scoped) script.setSelectionRange(a + tag.length, a + tag.length + part.length);
-  update();
+  script.dispatchEvent(new Event('input', { bubbles: true }));
 }
-
-const tags = {
-  开心: '[开心]',
-  俏皮: '[俏皮]',
-  委屈: '[委屈]',
-  紧张: '[紧张]',
-  低落: '[低落]',
-  生气: '[生气]',
-  笑声: '[laughs]',
-  停顿: '[pause]',
-  叹气: '[sighs]',
-  清嗓: '[clears throat]',
-  犹豫: '[hesitates]',
-  轻笑: '[chuckles]',
-};
-for (const [name, tag] of Object.entries(tags)) $('moods').append(button(name, '', () => insert(tag)));
-cueEditor(script, $('completion'), $('eg'), lang);
+const refPalette = cuePalette($('refpanel'), null, notify, {
+  db: refDB,
+  filter: (value) => shelf.filterTag(value),
+  changed: (updates, full) => {
+    if (full) for (const [id, opt] of refDB) if (!updates[id] && opt.dataset.tags) opt.dataset.tags = '';
+    for (const [id, tags] of Object.entries(updates)) {
+      const opt = refDB.get(id);
+      if (opt) opt.dataset.tags = tags;
+    }
+    shelf.render();
+  },
+});
+const palette = cuePalette($('moods'), insert, notify);
+cueEditor(script, $('completion'), $('eg'), lang, palette);
 script.addEventListener('input', update);
 document.addEventListener('keydown', (e) => {
   if (!$('options').hidden || document.querySelector('dialog[open]')) return;
@@ -1547,6 +1540,7 @@ async function init() {
     notify(e.message);
   }
   shelf.translate();
+  await Promise.all([refPalette.load(), palette.load()]).catch((e) => notify(e.message));
   try {
     storage = await openHistory();
     loadTakes(storage.records);

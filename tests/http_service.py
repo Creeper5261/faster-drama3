@@ -335,6 +335,16 @@ with Server(Engine()) as server:
                 catalog = call(action="catalog")[2]["items"][0]
                 self.assertEqual((catalog["starred"], catalog["tags"], catalog["note"]), (True, "轻快", "开头有笑声"))
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                palette = dict(action="palette", kind="reference", version=0, changes={"轻快": "清晰"},
+                               groups=[dict(name="分类", items=[dict(name="清晰", token="清晰")])])
+                self.assertEqual(call(**palette, affected={})[0], 409)
+                affected = {rec["id"]: "轻快"}
+                self.assertEqual(call(**dict(palette, kind="expression"), affected=affected)[0], 400)
+                self.assertEqual(call(**palette, affected=affected)[2]["updated"], {rec["id"]: "清晰"})
+                self.assertEqual(call(**palette, affected=affected)[0], 409)
+                self.assertEqual(call(**info, tags="轻快", note="", previous=["轻快", "开头有笑声"])[0], 409)
+                self.assertEqual(call(action="palette", kind="expression")[2]["version"], 0)
+                self.assertEqual(call(action="read", id=rec["id"])[2], clip)
                 self.assertEqual(call(**(save | {"name": "other", "filename": "../a.wav"}))[0], 400)
                 extra = call(**(save | {"name": "other", "filename": "test.wav"}))[2]["id"]
                 self.assertEqual(call(action="catalog")[2]["items"][0]["filename"], "test.wav")
@@ -401,7 +411,7 @@ with Server(Engine()) as server:
         for path, mime in (("/", "text/html"), ("/desk.css", "text/css"), ("/preview.css", "text/css"),
                            ("/LICENSE-speech.txt", "text/plain"),
                            *((f"/{name}.js", "text/javascript")
-                             for name in ("desk", "speech-engine", "history", "timing", "upload",
+                             for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
                                           "preview", "studio", "recordings", "workbench", "pcm", "player", "waveform", "wav"))):
             status, headers, data = self.call("GET", path)
             self.assertEqual((status, headers.get_content_type()), (200, mime))

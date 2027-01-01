@@ -28,7 +28,7 @@ _PAGES = {
     "/desk.css": ("desk.css", "text/css"),
     "/preview.css": ("preview.css", "text/css"),
     **{f"/{name}.js": (f"{name}.js", "text/javascript")
-       for name in ("desk", "speech-engine", "history", "timing", "upload",
+       for name in ("desk", "cue-tags", "speech-engine", "history", "timing", "upload",
                     "preview", "studio", "recordings", "workbench", "pcm", "player", "wav", "waveform")},
     "/LICENSE-speech.txt": ("LICENSE-speech.txt", "text/plain"),
 }

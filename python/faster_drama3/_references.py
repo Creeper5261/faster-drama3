@@ -2,6 +2,8 @@
 
 from base64 import b64encode
 from contextlib import closing
+import json
+import re
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -31,6 +33,66 @@ def _saved_reference(body):
     return uuid4().hex, name.strip(), wav, text, filename
 
 
+def _palette(db, body):
+    kind = body["kind"]
+    if kind not in ("expression", "reference"):
+        raise Problem("Unknown palette")
+    db.execute("CREATE TABLE IF NOT EXISTS palettes(kind TEXT PRIMARY KEY, version INTEGER, data TEXT)")
+    row = db.execute("SELECT version, data FROM palettes WHERE kind=?", (kind,)).fetchone()
+    version = row[0] if row else 0
+    if "groups" not in body:
+        data = {"version": version, "groups": json.loads(row[1]) if row else None}
+        if kind == "reference":
+            data["tags"] = dict(db.execute("SELECT id, tags FROM clip_metadata WHERE tags <> ''"))
+        return data
+    groups, changes = body["groups"], body["changes"]
+    if body["version"] != version:
+        raise Problem("Reload tags before editing", status=409, code="tag_conflict")
+    if not isinstance(groups, list) or not groups or not isinstance(changes, dict):
+        raise Problem("Invalid tag groups")
+
+    def valid(name, limit=160):
+        return isinstance(name, str) and 0 < len(name) <= limit and name.isprintable()
+
+    labels = set()
+    for group in groups:
+        if (not isinstance(group, dict) or not valid(group.get("name"), 24)
+                or not isinstance(group.get("items"), list)):
+            raise Problem("Invalid tag group")
+        for entry in group["items"]:
+            if (not isinstance(entry, dict) or not valid(entry.get("name"))
+                    or not valid(entry.get("token")) or entry["name"] in labels):
+                raise Problem("Invalid tag")
+            name, token = entry["name"], entry["token"]
+            if kind == "reference":
+                if token != name or re.search(r"[,，;；、\s]", name):
+                    raise Problem("Invalid reference tag")
+            elif len(name) > 24 or not (token in ("<slow>", "<emphasis>", "<whisper>")
+                                       or re.fullmatch(r"\[[^<>\[\]]{1,100}\]", token)):
+                raise Problem("Invalid expression tag")
+            labels.add(name)
+    updated = {}
+    if changes:
+        if kind != "reference" or any(not valid(k) or not isinstance(v, str)
+                                      or v and v not in labels for k, v in changes.items()):
+            raise Problem("Invalid tag changes")
+        affected = {}
+        for key, tags in db.execute("SELECT id, tags FROM clip_metadata WHERE tags <> ''"):
+            parts = re.split(r"[,，;；、\s]+", tags)
+            if changes.keys().isdisjoint(parts):
+                continue
+            affected[key] = tags
+            result = " ".join(dict.fromkeys(filter(None, (changes.get(t, t) for t in parts))))
+            if len(result) > 160:
+                raise Problem("Tag list too long", "tags")
+            updated[key] = result
+        if affected != body.get("affected"):
+            raise Problem("Reload references before editing", status=409, code="tag_conflict")
+        db.executemany("UPDATE clip_metadata SET tags=? WHERE id=?", ((v, k) for k, v in updated.items()))
+    db.execute("INSERT OR REPLACE INTO palettes VALUES (?,?,?)", (kind, version + 1, json.dumps(groups)))
+    return {"version": version + 1, "updated": updated}
+
+
 def _query(db, action, item):
     db.execute("""CREATE TABLE IF NOT EXISTS recordings (
         id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, wav BLOB NOT NULL, transcript TEXT NOT NULL
@@ -49,6 +111,8 @@ def _query(db, action, item):
         filename TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0
     )""")
+    if action == "palette":
+        return _palette(db, item)
     if action == "metadata":
         key, values = item
         if not db.execute("SELECT 1 FROM recordings WHERE id=?", (key,)).fetchone():
@@ -57,6 +121,10 @@ def _query(db, action, item):
         if "starred" in values:
             db.execute("UPDATE clip_metadata SET starred=? WHERE id=?", (values["starred"], key))
         else:
+            if "previous" in values:
+                existing = db.execute("SELECT tags, note FROM clip_metadata WHERE id=?", (key,)).fetchone()
+                if list(existing) != values["previous"]:
+                    raise Problem("Reload clip metadata", status=409, code="tag_conflict")
             db.execute("UPDATE clip_metadata SET tags=?, note=? WHERE id=?",
                        (values["tags"], values["note"], key))
         return values
@@ -130,7 +198,9 @@ def _query(db, action, item):
 def references(directory, body):
     action = body.get("action")
     item = None
-    if (action == "save" and set(body) - {"filename"} == {"action", "name", "audio", "transcript"}
+    if action == "palette" and set(body) in ({"action", "kind"}, {"action", "kind", "groups", "changes", "version", "affected"}):
+        item = body
+    elif (action == "save" and set(body) - {"filename"} == {"action", "name", "audio", "transcript"}
             or action == "enqueue" and set(body) - {"filename"} == {"action", "name", "audio"}):
         try:
             item = _saved_reference(body)
@@ -144,7 +214,7 @@ def references(directory, body):
             raise Problem("Invalid reference combination")
         item = owner, clips
     elif (action in ("read", "remove", "priority") and set(body) == {"action", "id"}
-          or action == "metadata" and set(body) in ({"action", "id", "tags", "note"}, {"action", "id", "starred"})
+          or action == "metadata" and set(body) in ({"action", "id", "tags", "note"}, {"action", "id", "tags", "note", "previous"}, {"action", "id", "starred"})
           or action == "edit" and set(body) == {"action", "id", "transcript"}):
         item = body["id"]
         if not isinstance(item, str) or len(item) != 32 or not item.isascii():
@@ -160,6 +230,8 @@ def references(directory, body):
                     if not isinstance(value, str) or len(value) > limit or not value.isprintable():
                         raise Problem("Invalid clip metadata", field)
                 item = item, {"tags": body["tags"].strip(), "note": body["note"].strip()}
+                if "previous" in body:
+                    item[1]["previous"] = body["previous"]
         if action == "edit":
             item = _text(body["transcript"], "transcript"), item
     elif action not in ("list", "catalog") or set(body) != {"action"}:
@@ -180,6 +252,8 @@ def _run(directory, action, item=None):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "references.sqlite3", timeout=2)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")
+            if action == "palette" and "groups" in item:
+                db.execute("BEGIN IMMEDIATE")
             return _query(db, action, item)
     except sqlite3.IntegrityError as exc:
         raise Problem("Name already taken", "name", status=409, code="name_taken") from exc

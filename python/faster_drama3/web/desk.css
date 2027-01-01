@@ -443,14 +443,291 @@ textarea::placeholder {
   margin-top: 10px;
   border-top: 1px solid var(--line);
 }
-#moods {
+#moods,
+.cueChips,
+.cueTabs,
+.cueHeading,
+.cueFooter,
+.cueActions,
+.cueRow {
   display: flex;
-  flex-wrap: wrap;
-  column-gap: 15px;
+  align-items: center;
+  gap: 8px;
 }
-#moods button {
-  min-height: 26px;
+#moods {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cueTabs,
+.cueChips {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cueTabs {
+  gap: 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.cueTabs button {
+  padding-bottom: 4px;
+  border-bottom: 2px solid transparent;
+}
+.cueTabs button[aria-pressed='true'] {
+  border-color: currentColor;
+  color: var(--accent);
+  font-weight: 600;
+}
+.cueManage {
+  margin-left: auto;
+  color: var(--accent);
+}
+.cueChips button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  padding: 2px 7px;
   color: var(--ink);
+}
+.cueChips button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.cueChips button,
+.cueTabs button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-height: 26px;
+  max-width: 100%;
+}
+.cueManager {
+  padding: 0;
+  width: min(700px, 94vw);
+  max-height: 94dvh;
+  box-shadow: 0 18px 64px #0002;
+}
+.cueHeading,
+.cueFooter {
+  justify-content: space-between;
+  padding: 12px 20px;
+}
+.cueHeading {
+  border-bottom: 1px solid var(--line);
+}
+.cueManager h2,
+.cueForm h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cueHeading button {
+  font-size: 21px;
+  width: 30px;
+}
+.cuePane {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr);
+  height: clamp(240px, 51dvh, 412px);
+}
+.cueManager nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--side);
+  padding: 12px;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.cueManager nav button {
+  flex: none;
+  justify-content: space-between;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--ink);
+}
+.cueManager nav button:hover {
+  background: var(--hover);
+}
+.cueManager nav button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.cueManager nav small {
+  font-size: 12px;
+  color: inherit;
+  font-weight: 400;
+}
+.cueManager nav button.cueAdd {
+  color: var(--accent);
+  position: sticky;
+  bottom: 0;
+  background: var(--side);
+  margin-top: auto;
+}
+.cueMain {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.cueActions {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  gap: 14px;
+}
+.cueActions .cuePrimary {
+  margin-left: auto;
+}
+.cueRows {
+  overflow: auto;
+  padding: 0 20px 10px;
+  flex: 1;
+  min-height: 0;
+}
+.cueRow {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  gap: 14px;
+}
+.cueRow:last-child {
+  border-bottom: 0;
+}
+.cueRow .cueDetail {
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-start;
+  text-align: left;
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.cueDetail code {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 100%;
+}
+.cueDetail:hover,
+.cueDetail:hover code {
+  color: var(--accent);
+}
+.cueDanger:hover,
+.cueDanger[type='submit'],
+.cueError {
+  color: #c24437;
+}
+.dark .cueDanger:hover,
+.dark .cueError,
+.dark .cueDanger[type='submit'] {
+  color: #ff9281;
+}
+.cueFooter {
+  border-top: 1px solid var(--line);
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.cueFooter span,
+.cueError {
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cueFooter span {
+  color: var(--muted);
+}
+.cueFooter button:nth-of-type(2):not([hidden]) {
+  color: var(--accent);
+}
+.cuePrimary,
+.cueFooter button.cuePrimary {
+  border-radius: 6px;
+  color: var(--paper);
+  background: var(--accent);
+  padding: 5px 14px;
+  font-weight: 500;
+}
+.cuePrimary:hover {
+  filter: brightness(1.1);
+}
+.cueEmpty {
+  width: 100%;
+  height: 100%;
+  color: var(--accent);
+}
+.cueForm {
+  width: min(394px, 92vw);
+}
+.cueForm form,
+.cueForm label {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.cueForm label {
+  font-size: 13px;
+  gap: 6px;
+}
+.cueForm input,
+.cueForm select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--side);
+  padding: 8px 10px;
+  color: var(--ink);
+  width: 100%;
+}
+.cueForm .cueFooter {
+  border: 0;
+  padding: 6px 0 0;
+}
+.cueHint {
+  margin-top: -8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .cuePane {
+    display: flex;
+    flex-direction: column;
+    height: 60dvh;
+  }
+  .cueManager nav {
+    flex-direction: row;
+    flex: none;
+    padding: 8px;
+    max-width: 100%;
+    border-right: 0;
+  }
+  .cueManager nav button {
+    white-space: nowrap;
+  }
+  .cueManager nav button.cueAdd {
+    position: static;
+  }
+  .cueMain {
+    flex: 1;
+  }
+  .cueActions,
+  .cueFooter,
+  .cueHeading {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .cueRows {
+    padding: 0 12px 10px;
+  }
+  .cueFooter span:not(:empty) {
+    order: 5;
+    flex-basis: 100%;
+  }
 }
 
 #editor {
@@ -1205,4 +1482,53 @@ a:hover,
 .take-label .tone {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+#refpanel .head {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#refpanel .cueManage {
+  margin-left: 0;
+}
+#refpanel .head h2 {
+  margin-right: auto;
+}
+#refpanel > select {
+  max-width: 100%;
+  align-self: flex-start;
+}
+.referencePicker {
+  max-height: 140px;
+  overflow: auto;
+}
+.referencePicker .cueChips {
+  margin: 6px 0;
+  max-height: none;
+}
+.referencePicker button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+#completion {
+  max-width: 100%;
+}
+#completion button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.cueChips {
+  max-height: 110px;
+  overflow: auto;
+}
+.cueTabs {
+  flex-wrap: nowrap;
+  overflow: auto;
+}
+.cueTabs button {
+  flex: none;
+}
+.cueManager .cueRow .cueDetail {
+  display: flex;
 }
