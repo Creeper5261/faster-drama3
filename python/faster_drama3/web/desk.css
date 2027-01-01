@@ -1364,22 +1364,25 @@ a:hover,
 #editor {
   position: relative;
 }
-#completion {
-  position: absolute;
-  top: 70px;
-  right: 0;
+#completion, #bSuggest {
+  position: fixed;
   display: grid;
+  width: max-content;
+  min-width: min(145px, 90vw);
+  max-width: min(320px, 90vw);
+  border-radius: 8px;
+  box-shadow: 0 3px 12px #0002;
   max-height: 150px;
   overflow: auto;
   background: var(--paper);
   border: 1px solid var(--line);
   z-index: 5;
 }
-#completion button {
+#completion button, #bSuggest button {
   justify-content: flex-start;
   padding: 0 10px;
 }
-#completion .current {
+#completion .current, #bSuggest .current {
   background: var(--hover);
   color: var(--accent);
 }
@@ -1480,10 +1483,7 @@ a:hover,
   color: var(--accent);
   border-color: currentColor;
 }
-#completion {
-  max-width: 100%;
-}
-#completion button {
+#completion button, #bSuggest button {
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: left;
@@ -1865,8 +1865,6 @@ button.voiceLabel {justify-content:flex-start;text-align:left;min-width:0}
 #customCount:not([hidden]) {border-bottom:1px solid var(--accent)}
 #general strong {padding-top:12px;border-top:1px solid var(--line)}
 
-#bSuggest {display:flex;flex-wrap:wrap;gap:8px;color:var(--muted)}
-#bSuggest .current {color:var(--accent)}
 @media(min-width:991px) and (max-width:1150px) {
   body.inBook main {grid-template-columns:310px minmax(0,1fr)}
   #books aside,#bWork {padding:9px;gap:7px}

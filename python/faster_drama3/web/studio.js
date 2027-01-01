@@ -141,6 +141,28 @@ export function cueEdit(value, start, end, tag) {
   return {start, end, token: tag + words + '</' + tag.slice(1), cursor: cursor + words.length};
 }
 
+// A textarea exposes character offsets but no caret rectangle. Mirror its wrapping
+// only when suggestions open, then reuse the measured offset during scrolling.
+function caretOffset(text) {
+  const css = getComputedStyle(text);
+  const mirror = document.createElement('div');
+  Object.assign(mirror.style, {
+    position:'fixed', top:'0', left:'0', visibility:'hidden', pointerEvents:'none',
+    boxSizing:'border-box', width:text.clientWidth + 'px', padding:css.padding,
+    font:css.font, lineHeight:css.lineHeight, letterSpacing:css.letterSpacing,
+    whiteSpace:css.whiteSpace, overflowWrap:css.overflowWrap, wordBreak:css.wordBreak,
+    tabSize:css.tabSize, textAlign:css.textAlign, direction:css.direction,
+  });
+  const tail = document.createElement('span');
+  tail.textContent = text.value.slice(text.selectionStart) || '\u200b';
+  mirror.append(text.value.slice(0, text.selectionStart), tail);
+  document.body.append(mirror);
+  const first = tail.getClientRects()[0];
+  const offset = {x:first.left, y:first.top, height:first.height};
+  mirror.remove();
+  return offset;
+}
+
 export function cueEditor(text, menu, guide, t, palette, onExample) {
   const meanings = document.getElementById('meanings');
   function explain() {
@@ -156,7 +178,24 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
   }
   explain();
   let active = 0;
+  const floating = menu.id === 'completion' || menu.id === 'bSuggest';
+  let caret, events, observer;
+  function position() {
+    const box = text.getBoundingClientRect();
+    const x = box.left + text.clientLeft + caret.x - text.scrollLeft;
+    const y = box.top + text.clientTop + caret.y - text.scrollTop;
+    const below = y + caret.height + 6;
+    const space = innerHeight - below - 8;
+    const above = space < 150 && y - 14 > space;
+    menu.style.maxHeight = Math.min(150, Math.max(0, above ? y - 14 : space)) + 'px';
+    menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = (above ? y - 6 - menu.offsetHeight : below) + 'px';
+    menu.style.visibility = y + caret.height <= Math.max(0,box.top) || y >= Math.min(innerHeight,box.bottom)
+      ? 'hidden' : '';
+  }
   function hide() {
+    events?.abort();
+    observer?.disconnect();
     menu.hidden = true;
     menu.replaceChildren();
   }
@@ -191,6 +230,24 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
     }
     menu.firstChild.className = 'current';
     menu.hidden = false;
+    menu.scrollTop = 0;
+    if (floating) {
+      caret = caretOffset(text);
+      position();
+      events = new AbortController();
+      const { signal } = events;
+      window.addEventListener('scroll', e => {
+        if (e.target !== menu && (e.target === document || e.target.contains?.(text))) position();
+      }, {capture:true, passive:true, signal});
+      window.addEventListener('resize', position, {signal});
+      const width = text.clientWidth;
+      observer = new ResizeObserver(() => {
+        if (signal.aborted) return;
+        if (text.clientWidth !== width) caret = caretOffset(text);
+        position();
+      });
+      observer.observe(text);
+    }
   }
   text.oninput = e => {
     if (e.isComposing) return;

@@ -41,6 +41,19 @@ def exercise(port):
         page.goto(origin)
         q = page.locator
         expect(q("#generate")).to_be_enabled()
+        field, menu = q("#text"), q("#completion")
+        field.fill("[")
+        expect(menu).to_be_visible()
+        start, box = menu.bounding_box(), field.bounding_box()
+        assert box["x"] < start["x"] < box["x"] + 60
+        assert box["y"] < start["y"] < box["y"] + 70
+        field.fill("你好。\n再见。<")
+        expect(menu).to_be_visible()
+        moved = menu.bounding_box()
+        assert moved["y"] > start["y"] + 20 and moved["x"] > start["x"] + 30
+        field.press("Escape")
+        expect(menu).to_be_hidden()
+        field.fill("")
         q('.clip-use[title="使用 小雨"]').click()
         q('.clip-row:has(.clip-use[title="使用 林晓"]) .attach').click()
         q("#voiceChoice").click()

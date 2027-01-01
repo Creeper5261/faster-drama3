@@ -148,7 +148,13 @@ def exercise(port):
         q("#bSaveCast").click()
         expect(q("#bVoice")).to_contain_text("小雨")
         expect(q("#bManual")).to_be_hidden()
-        q("#bText").click()
+        q("#bText").fill("[")
+        expect(q("#bSuggest")).to_be_visible()
+        field, popup = q("#bText").bounding_box(), q("#bSuggest").bounding_box()
+        assert field["x"] < popup["x"] < field["x"] + 65
+        assert field["y"] < popup["y"] < field["y"] + 75
+        q("#bText").fill("你好。")
+        q("#bText").press("Home")
         q("#moods button").filter(has_text="开心").first.click()
         expect(q("#bText")).to_have_value("[开心]你好。")
         q("#bText").fill("修改中")
