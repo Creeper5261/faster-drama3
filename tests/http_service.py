@@ -335,7 +335,14 @@ with Server(Engine()) as server:
                 self.assertEqual(combine([rec["id"]]), 400)
                 self.assertEqual(combine(["0" * 32]), 404)
                 self.assertEqual(call(action="read", id=rec["id"])[2]["clips"], [extra])
+                tagged = "<|speaker:1|> [开心] 测试。"
+                for invalid in (" ", None, "x" * 32769):
+                    self.assertEqual(call(action="edit", id=extra, transcript=invalid)[0], 400)
+                self.assertEqual(call(action="edit", id=extra, transcript=tagged)[0], 200)
+                self.assertEqual(call(action="read", id=extra)[2], dict(clip, transcript=tagged))
+                self.assertEqual(call(action="read", id=rec["id"])[2]["clips"], [extra])
                 self.assertEqual(call(action="remove", id=extra)[0], 200)
+                self.assertEqual(call(action="edit", id=extra, transcript=tagged)[0], 404)
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
                 self.assertEqual(call(action="remove", id=rec["id"])[0], 200)
                 self.assertEqual(call(action="read", id=rec["id"])[0], 404)

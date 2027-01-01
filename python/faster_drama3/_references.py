@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ._audio import reference_samples
-from ._protocol import Problem, registration
+from ._protocol import Problem, _text, registration
 
 
 def _saved_reference(body):
@@ -47,6 +47,10 @@ def _query(db, action, item):
     if action == "save":
         db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item)
         return {"id": item[0], "name": item[1]}
+    if action == "edit":
+        text, key = item
+        if db.execute("UPDATE recordings SET transcript=? WHERE id=?", (text, key)).rowcount:
+            return {"transcript": text}
     if action == "list":
         counts = dict(db.execute("SELECT owner, COUNT(*) FROM companions GROUP BY owner"))
         return {"items": [dict(id=i, name=n, **({"extra": counts[i]} if i in counts else {}))
@@ -82,10 +86,13 @@ def references(directory, body):
                 or len(set([owner, *clips])) != len(clips) + 1):
             raise Problem("Invalid reference combination")
         item = owner, clips
-    elif action in ("read", "remove") and set(body) == {"action", "id"}:
+    elif (action in ("read", "remove") and set(body) == {"action", "id"}
+          or action == "edit" and set(body) == {"action", "id", "transcript"}):
         item = body["id"]
         if not isinstance(item, str) or len(item) != 32 or not item.isascii():
             raise Problem("Invalid recording ID", "id")
+        if action == "edit":
+            item = _text(body["transcript"], "transcript"), item
     elif action != "list" or set(body) != {"action"}:
         raise Problem("Invalid recording request")
 
