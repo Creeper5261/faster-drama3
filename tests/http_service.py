@@ -632,6 +632,14 @@ with Server(Engine()) as server:
             status, _, data = request(port, body=dict(RAW,input="silent",seed=4294967295), **flags)
             self.assertEqual((status, data["error"]["code"]), (422, "silent_start"))
             self.assertEqual(seeds[2:], [4294967295,2])
+            flags["X-FD3-Guard"] = "stop"
+            for live in ("0", "1"):
+                flags["X-FD3-Progressive"] = live
+                seeds.clear()
+                status, headers, data = request(port, body=dict(RAW,input="silent",seed=17), **flags)
+                self.assertEqual((status, data["error"]["code"]), (422, "silent_start"))
+                self.assertNotIn("X-FD3-Retry-Seed", headers)
+                self.assertEqual(seeds, [17])
 
     def test_preview_assets(self):
         for path, mime in (("/", "text/html"), ("/desk.css", "text/css"), ("/preview.css", "text/css"),

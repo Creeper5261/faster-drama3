@@ -59,6 +59,22 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   device.onchange = budget.onchange = lanes.onchange = explain;
   const fields = {seed:'seedPolicy', copies:'defaultCopies', warm:'warmMode',
     startup:'startup', asr:'autoAsr', audioKey:'audioKey', textKey:'textKey', match:'match', naming:'naming'};
+  // Keep the user's preference while fixed mode temporarily overrides it.
+  let retrySilent;
+  function showRetryPolicy() {
+    const fixed = $('seedPolicy').value === 'fixed';
+    $('retrySilent').disabled = fixed;
+    $('retrySilent').checked = !fixed && retrySilent;
+    $('retrySilentHint').textContent = fixed
+      ? '固定种子已停用自动换种。每次从指定种子开始，多条按顺序递增。'
+      : retrySilent ? '短句开头持续静音时，自动换一次种子。生成记录会显示两个种子。'
+                    : '短句开头持续静音时停止生成，保留原种子。';
+  }
+  $('seedPolicy').onchange = showRetryPolicy;
+  $('retrySilent').onchange = () => {
+    retrySilent = $('retrySilent').checked;
+    showRetryPolicy();
+  };
   function page(id) {
     for (const tab of $('prefTabs').children) {
       $(tab.dataset.page).hidden = tab.dataset.page !== id;
@@ -106,6 +122,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       values[key] = el.type === 'checkbox' ? el.checked : el.value.trim();
       if (values[key] === '') return void ($('prefStatus').textContent = '请填写参考与导出中的字段');
     }
+    values.retrySilent = retrySilent;
     values.refSeconds = +$('refSeconds').value;
     values.stream = $('playMode').value === 'live';
     values.autoplay = $('playMode').value !== 'off';
@@ -166,6 +183,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       if (el.type === 'checkbox') el.checked = preferences[key];
       else el.value = preferences[key];
     }
+    retrySilent = preferences.retrySilent;
+    showRetryPolicy();
     $('refSeconds').value = preferences.refSeconds;
     refHint();
     $('playMode').value = preferences.stream ? 'live' : preferences.autoplay ? 'after' : 'off';

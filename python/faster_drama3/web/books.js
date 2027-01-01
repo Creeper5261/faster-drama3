@@ -820,6 +820,7 @@ export function books(h) {
       pos: 0,
       total: ids.length * copies,
       seed: h.draft().seed,
+      retrySilent: h.allowSeedRetry(),
     };
   }
   async function run(one) {
@@ -867,7 +868,7 @@ export function books(h) {
             const n = job.ids[Math.floor(index / job.copies)],
               task = taskFor(n, job.end);
             const seed = (job.seed + index) >>> 0;
-            const result = await h.generate({ ...task, seed }, index === streamIndex ? monitor.chunk : null, job.total);
+            const result = await h.generate({ ...task, seed, retrySilent: job.retrySilent }, index === streamIndex ? monitor.chunk : null, job.total);
             return { n, audio: await h.encode(result.audio), info: { ...task, seed, ...result.metadata } };
           }),
         );

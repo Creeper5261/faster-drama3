@@ -87,9 +87,27 @@ def check_stream(port, engine):
         q("[data-page=compute]").click()
         expect(q("#cap")).to_have_value("5000")
         q("[data-page=general]").click()
+        expect(q("#retrySilent")).to_be_checked()
+        q("#retrySilent").uncheck()
+        q("#savePrefs").click()
+        expect(q("#settings")).not_to_be_visible()
+        page.reload()
+        q("#engineSettings").click()
+        expect(q("#retrySilent")).not_to_be_checked()
+        q("#retrySilent").check()
+        q("#seedPolicy").select_option("fixed")
+        expect(q("#retrySilent")).to_be_disabled()
+        expect(q("#retrySilent")).not_to_be_checked()
+        q("#seedPolicy").select_option("random")
+        expect(q("#retrySilent")).to_be_checked()
+        q("#seedPolicy").select_option("fixed")
+        guards = []
+        page.on("request", lambda r: guards.append(r.headers.get("x-fd3-guard"))
+                if r.url.endswith("/v1/audio/speech") and "max_frames" not in r.post_data else None)
         q("#playMode").select_option("live")
         q("#savePrefs").click()
         expect(q("#settings")).not_to_be_visible()
+        q("#seed").fill("1234")
         q("#text").fill("测试流式波形。")
         engine.pause.clear()
         try:
@@ -99,6 +117,13 @@ def check_stream(port, engine):
         finally:
             engine.pause.set()
         expect(q(".take .wave:not(.growing)")).to_have_count(1)
+        page.reload()
+        expect(q("#seed")).to_have_value("1234")
+        q('.take button[aria-label="更多操作"]').first.click(timeout=3000)
+        with page.expect_request("**/v1/audio/speech") as replay:
+            q("#again").click()
+        assert replay.value.post_data_json["seed"] == 1234
+        expect(q(".take .wave:not(.growing)")).to_have_count(2)
         q("#booksTab").click()
         q("#bNew").click()
         q("#bPaste").fill("旁白：测试批量流式播放。")
@@ -123,6 +148,11 @@ def check_stream(port, engine):
         finally:
             engine.pause.set()
         expect(q("#bTakes .row")).to_have_count(1)
+        assert guards == ["stop", "stop", "stop"], guards
+        q("#engineSettings").click()
+        q("#seedPolicy").select_option("increment")
+        q("#savePrefs").click()
+        expect(q("#settings")).not_to_be_visible()
         assert not errors, errors
         browser.close()
 

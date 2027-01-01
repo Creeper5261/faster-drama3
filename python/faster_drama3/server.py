@@ -248,8 +248,9 @@ class Handler(BaseHTTPRequestHandler):
                     server.foreground += 1
                     server.generation += 1
         try:
+            policy = self.headers.get("X-FD3-Guard")
             guard = (server.preview_library and req.settings.get("complete") and
-                     "seed" in req.settings and self.headers.get("X-FD3-Guard") == "1")
+                     "seed" in req.settings and policy in ("1", "stop"))
             if guard:
                 req.settings["_guard"] = True
             for attempt in range(2):
@@ -258,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
                                                cancelled=cancelled, **req.settings)
                     break
                 except SilentStart:
+                    if policy == "stop":
+                        raise Problem("开头持续静音，已停止生成并保留原种子", status=422, code="silent_start")
                     if not guard or attempt or output.received or cancelled():
                         raise Problem("开头持续静音，请换种子或参考重试", status=422, code="silent_start")
                     # Step past adjacent candidates in this submission.

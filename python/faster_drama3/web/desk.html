@@ -263,7 +263,9 @@
         <label>批量配音自动连听<input type="checkbox" id="batchListen" /></label>
         <small>按台词顺序播放本次生成的录音，每句听第一条。</small>
         <label>默认生成数量<select id="defaultCopies"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
-        <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">保持不变</option></select></label>
+        <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">固定种子</option></select></label>
+        <label>静音时自动换种重试<input type="checkbox" id="retrySilent" aria-describedby="retrySilentHint" /></label>
+        <small id="retrySilentHint"></small>
         <label hidden id="gpuLabel">界面 GPU 加速<input type="checkbox" id="uiGpu" aria-describedby="gpuHelp" /></label>
         <small hidden id="gpuHelp">使用显卡渲染工作台界面。<br>开启后可能降低 CPU 占用，部分设备可能出现卡顿。<br><br>更改将在下次启动工作台时生效。</small>
         <strong>当前台词的采样参数</strong>

@@ -265,8 +265,9 @@ def references(directory, body):
     elif action == "preferences" and set(body) in ({"action"}, {"action", "values"}):
         item = body.get("values", {})
         if "values" in body:
-            if (not isinstance(item, dict) or set(item) != {
+            if (not isinstance(item, dict) or set(item) - {"retrySilent"} != {
                     "resident", "stream", "startup", "asr", "warm", "seed", "copies", "audioKey", "textKey", "match", "naming"}
+                    or type(item.get("retrySilent", True)) is not bool
                     or any(type(item[k]) is not bool for k in ("resident", "stream", "startup", "asr"))
                     or item["warm"] not in ("smart", "current", "off")
                     or item["seed"] not in ("random", "increment", "fixed")

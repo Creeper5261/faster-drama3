@@ -1,8 +1,8 @@
-export async function requestAudio(body, signal, t, progressive = false, step = 1) {
+export async function requestAudio(body, signal, t, progressive = false, step = 1, retrySilent = true) {
   const complete = body.max_frames == null;
   const response = await fetch('/v1/audio/speech', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-FD3-Context':'1', ...(complete && {'X-FD3-Complete':'1','X-FD3-Guard':'1','X-FD3-Seed-Step':String(step)}),
+    headers: { 'Content-Type': 'application/json', 'X-FD3-Context':'1', ...(complete && {'X-FD3-Complete':'1','X-FD3-Guard':retrySilent ? '1' : 'stop','X-FD3-Seed-Step':String(step)}),
       ...(complete && progressive && {'X-FD3-Progressive':'1'}) },
     body: JSON.stringify(complete ? {timeout_ms:600000, ...body} : body),
     signal,

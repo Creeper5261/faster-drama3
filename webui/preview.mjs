@@ -31,6 +31,7 @@ const server=createServer((req,res)=>{
   if(speech) {
     for(const flag of ['x-fd3-warmup','x-fd3-context','x-fd3-complete','x-fd3-progressive','x-fd3-guard'])
       if(req.headers[flag]==='1') headers[flag]='1'
+    if (req.headers['x-fd3-guard']==='stop') headers['x-fd3-guard']='stop'
     if (/^[1-9][0-9]{0,7}$/.test(req.headers['x-fd3-seed-step']))
       headers['x-fd3-seed-step']=req.headers['x-fd3-seed-step']
     const start=performance.now()

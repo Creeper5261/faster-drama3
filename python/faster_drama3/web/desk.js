@@ -140,7 +140,8 @@ function loadTakes(items) {
     if (all[0].scriptLine) scope = 2;
     for (const g of lines) {
       g.draft = snapshot(g.takes[0]);
-      g.draft.seed = (Math.max(...g.takes.slice(0, 20).map((t) => t.seed)) + 1) >>> 0;
+      if (preferences.seed === 'fixed') g.draft.seed = g.takes[0].fixedStart ?? g.takes[0].seed;
+      else g.draft.seed = (Math.max(...g.takes.slice(0, 20).map((t) => t.seed)) + 1) >>> 0;
     }
   }
 }
@@ -934,7 +935,7 @@ let workspaceLoaded = false, bookBusy = false;
 let voiceWarming = false;
 let serviceState, statusTimer, currentProbe;
 const preferences = {
-  refSeconds: 8, autoplay: true, batchListen: true, resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
+  refSeconds: 8, retrySilent: true, autoplay: true, batchListen: true, resident: true, stream: false, seed: 'increment', copies: 1, warm: 'smart', startup: true, asr: true,
   audioKey: 'audio', textKey: 'text', match: 'path', naming: 'Drama3-{line}-{take}-{seed}',
 };
 function voiceKey(task) {
@@ -1446,7 +1447,11 @@ function dropTasks(items) {
   }
   pump();
 }
+function allowSeedRetry() {
+  return preferences.seed !== 'fixed' && preferences.retrySilent;
+}
 function enqueue(t) {
+  t.retrySilent = allowSeedRetry();
   unfinished.delete(t);
   delete t.error;
   t.job = 'waiting';
@@ -1538,7 +1543,7 @@ function pump() {
     active.set(t, controller);
     refreshTask(t);
     engine
-      .run({...t, live: live === t}, controller.signal, (chunk) => {
+      .run({...t, retrySilent:t.retrySilent && allowSeedRetry(), live: live === t}, controller.signal, (chunk) => {
         if (awaitingAudio.has(t) && active.get(t) === controller) {
           clearTimeout(probe);
           awaitingAudio.delete(t);
@@ -1669,7 +1674,7 @@ function submit(items, copies, source = null) {
     return d;
   });
   if (autoPlaying) halt();
-  let seed = source ? crypto.getRandomValues(new Uint32Array(1))[0] : base.seed;
+  let seed = source && preferences.seed !== 'fixed' ? crypto.getRandomValues(new Uint32Array(1))[0] : base.seed;
   let maxRound = 0;
   for (const [index, d] of prepared.entries()) {
     addActor(actorName({...d,scriptLine:items[index].scriptLine}));
@@ -1692,6 +1697,7 @@ function submit(items, copies, source = null) {
         ...snapshot(d),
         seed: seed++ >>> 0,
         seedStep: copies,
+        ...(preferences.seed === 'fixed' && {fixedStart:base.seed}),
         line: target.id,
         round,
         n: i + 1,
@@ -1936,12 +1942,14 @@ const project = books({
       return 1;
     }
   },
+  allowSeedRetry,
   streamEnabled:()=>preferences.stream,
   async generate(data,onChunk,step){
     const task=prepare({...draft(),...data});
     task.speakers=data.speakers;
     task.live = !!onChunk;
     task.seedStep = step;
+    task.retrySilent = data.retrySilent !== false && allowSeedRetry();
     const result=await engine.run(task, new AbortController().signal,onChunk);
     if (!task.speakers) autoVoice.remember(voiceKey(task));
     return {...result, metadata:{...(result.requestedSeed != null && {requestedSeed:result.requestedSeed, seed:result.seed}),sampling:task.sampling,transcripts:task.transcripts,
@@ -2018,7 +2026,7 @@ function showMenu(anchor, caption, fill, restoreItem, remove, deleteItem, take) 
     take?.scriptLine ? '只重做第 ' + take.scriptLine + ' 句 · 再试 ' : '沿用原参数再试 ',
     el('span', 'retryCount', String(retryCount)), ' 条',
   );
-  $('again').title = '条数跟随配音区的「一次生成」，沿用原参考和采样参数，换一组种子';
+  $('again').title = preferences.seed === 'fixed' ? '从这条录音的原种子开始，按设置条数生成' : '条数跟随配音区的「一次生成」，沿用原参考和采样参数，换一组种子';
   $('again').hidden = !take;
   $('again').onclick = () => {
     closeMenu();

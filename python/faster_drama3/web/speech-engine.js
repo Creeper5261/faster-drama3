@@ -64,7 +64,7 @@ export class SpeechEngine {
       ...ref, transcript: '<|speaker:' + task.speakers[i] + '|>' + ref.transcript.replace(/^\s*<\|speaker:\d+\|>\s*/, ''),
     }));
     signal.throwIfAborted();
-    const r = await requestAudio(body, signal, t, task.live, task.seedStep);
+    const r = await requestAudio(body, signal, t, task.live, task.seedStep, task.retrySilent);
     let count = 0;
     const chunks = [];
     try {
