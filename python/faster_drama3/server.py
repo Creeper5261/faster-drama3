@@ -485,6 +485,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Local preview only", status=403, code="forbidden")
             from ._references import references
             body = self._body()
+            queue = self.server.import_queue
+            if body.get("action") == "transcription":
+                if not queue:
+                    raise Problem("Transcription unavailable", status=404, code="asr_disabled")
+                if set(body) != {"action", "paused"} or not isinstance(body["paused"], bool):
+                    raise Problem("Expected a pause flag", "paused")
+                if body["paused"]:
+                    queue.paused.set()
+                else:
+                    queue.paused.clear()
+                    queue.wake.set()
+                return self._json(200, {"paused": queue.paused.is_set()})
             if body.get("action") == "prepare":
                 return self._prepare_reference(body, self.server.pool)
             if body.get("action") in ("enqueue", "priority") and not self.server.transcriber:
@@ -495,7 +507,8 @@ class Handler(BaseHTTPRequestHandler):
             if body["action"] == "audio":
                 self._headers(200, "audio/wav", len(result), **timing)
                 return self.wfile.write(result)
-            queue = self.server.import_queue
+            if queue and body["action"] in ("catalog", "progress") and queue.paused.is_set():
+                result["paused"] = True
             if body["action"] == "preferences":
                 self.server.auto_asr = result["values"].get("asr", True)
                 if queue and self.server.auto_asr and "values" in body:

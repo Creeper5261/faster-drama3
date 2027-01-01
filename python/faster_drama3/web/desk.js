@@ -558,6 +558,7 @@ function addRef(item) {
   const opt = {value:'#'+item.id, dataset:{}};
   Object.assign(opt.dataset, {
     name: item.name,
+    digest: item.source_sha256 || '',
     filename: item.filename || '',
     tags: item.tags || '',
     note: item.note || '',
@@ -820,6 +821,11 @@ uploader(
   readWav,
   (item) => {
     addRef(item);
+    if (!item.transcript) {
+      shelf.render();
+      notify('已保存，等待后台转写');
+      return;
+    }
     if (editingPreset || selectedRefs().length >= 2) appendRefs([item.id]);
     else changeRefs([item.id]);
     $('find-clip').value = '';
@@ -830,6 +836,7 @@ uploader(
     stopLive();
   },
   () => asr,
+  shelf.queueActive,
 );
 $('saveMix').onclick = async () => {
   const [id, ...clips] = draft().refs;
@@ -2353,6 +2360,7 @@ async function init() {
     preferences.batchListen = $('bAuto').checked;
     remember({batchListen:preferences.batchListen});
   });
+  shelf.setPaused(catalog.paused);
   shelf.setAliases(folders.aliases || {});
   for (const item of catalog.items || []) addRef(item);
   for (const p of presets.items || []) bank.set(p.id,p);
@@ -2389,7 +2397,7 @@ const explanations = {
   engineSettings:'设置生成数量、种子、预热、参考转写和下载文件名',theme:'切换深色或浅色外观',
   'pick-folder':'导入整个目录的录音和同名文本，可在下方按目录筛选',fileBtn:'导入单条录音，保存后归入未归类',
   'pick-notes':'先选 JSONL 对照表，再上传录音目录，自动匹配每条原话','stars-only':'切换全部参考和收藏的参考，保留搜索条件',
-  'stop-folder':'停止导入剩余录音，保留已导入的录音',detectRoles:'将编辑框中的多角色台词带入批量配音预览',
+  'stop-folder':'导完当前文件后停止所有待导入批次，保留已导入的录音',detectRoles:'将编辑框中的多角色台词带入批量配音预览',
   addLine:'清空编辑框，保留之前的生成记录',saveMix:'保存当前组合，下次选择首条参考时一起载入',
   clearVoice:'移除当前配音的参考，保留原始录音',savePreset:'保存当前的参考组合，可选择一起保存采样参数',
   random:'换一个随机种子',generate:'用当前台词和声音生成所选条数，结果显示在下方',

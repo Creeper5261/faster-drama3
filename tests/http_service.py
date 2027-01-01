@@ -547,6 +547,55 @@ with Server(Engine()) as server:
                 else:
                     self.fail("no background transcription")
 
+    def test_pause_import_resume_and_preserve_edits(self):
+        def audio(frames):
+            out = io.BytesIO()
+            with wave.open(out, "wb") as wav:
+                wav.setparams((1, 2, 44100, 0, "NONE", ""))
+                wav.writeframes(frames)
+            return base64.b64encode(out.getvalue()).decode()
+
+        started, release, second = Event(), Event(), Event()
+        calls = []
+
+        def recognize(wav):
+            calls.append(wav)
+            if len(calls) == 1:
+                started.set()
+                release.wait(5)
+            else:
+                second.set()
+            return "auto"
+
+        def call(status=200, **body):
+            code, _, result = request(port, path="/preview/references", body=body,
+                                      Origin=f"http://127.0.0.1:{port}")
+            self.assertEqual(code, status, result)
+            return result
+
+        with TemporaryDirectory() as tmp, serving(self.engine, preview_library=tmp, transcriber=recognize) as port:
+            clip = dict(action="enqueue", audio=audio(PCM), source_sha256="a"*64)
+            key = call(name="a", **clip)["id"]
+            self.assertTrue(started.wait(2))
+            call(action="transcription", paused=True)
+            call(action="edit", id=key, transcript="manual")
+            other = call(name="b", **clip)["id"]
+            self.assertEqual(call(name="b", **clip)["id"], other)
+            self.assertEqual(call(name="a", **clip)["transcript"], "manual")
+            call(409, name="b", **dict(clip, audio=audio(PCM*2)))
+            release.set()
+            self.assertTrue(call(action="catalog")["paused"])
+            self.assertFalse(second.wait(.15))
+            call(action="transcription", paused=False)
+            self.assertTrue(second.wait(2))
+            for _ in range(100):
+                rows = call(action="catalog")["items"]
+                if rows[0]["transcript"]:
+                    break
+                time.sleep(.01)
+            self.assertEqual([r["transcript"] for r in rows], ["auto", "manual"])
+            self.assertEqual(len(calls), 2)
+
     def test_engine_controls_require_local_origin_and_idle_workspace(self):
         args = dict(device="cuda", model="drama3-Q4_K.gguf", sessions=1, elastic=True,
                     vram_mib=0, positions=512)

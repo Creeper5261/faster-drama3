@@ -1252,7 +1252,10 @@ a:hover,
 #mode {
   white-space: nowrap;
 }
-#uploadState:not(:has(button:not([hidden]), small:not(:empty))),
+#uploadState button, #asrState button {flex:none; color:var(--accent)}
+#uploadState small, #asrState small {flex:1; min-width:0}
+#notes-status:empty,
+:is(#uploadState,#asrState):not(:has(button:not([hidden]), small:not(:empty))),
 #clip-status:empty,
 #meanings {
   display: none;

@@ -30,7 +30,11 @@ def _saved_reference(body):
     if (not isinstance(filename, str) or len(filename) > 255 or not filename.isprintable()
             or "/" in filename or "\\" in filename):
         raise Problem("Invalid filename", "filename")
-    return uuid4().hex, name.strip(), wav, text, filename
+    digest = body.get("source_sha256", "")
+    if not isinstance(digest, str) or (digest and (len(digest) != 64 or
+                                                  any(c not in "0123456789abcdef" for c in digest))):
+        raise Problem("Invalid source digest", "source_sha256")
+    return uuid4().hex, name.strip(), wav, text, filename, digest
 
 
 def _palette(db, body):
@@ -142,6 +146,10 @@ def _query(db, action, item):
         filename TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS import_sources (
+        id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL
+    )""")
     if action in ("presets", "save_preset", "forget_preset"):
         return _presets(db, action, item)
     if action == "palette":
@@ -172,12 +180,14 @@ def _query(db, action, item):
                 AND (r.transcript<>'' OR p.failed=1)""", item)]}
     if action == "catalog":
         return {"items": [dict(id=i, name=n, transcript=text, failed=bool(failed), extra=count,
-                               filename=filename or "", tags=tags or "", note=note or "", starred=bool(star))
-                          for i, n, text, failed, count, filename, tags, note, star in db.execute("""
+                               filename=filename or "", tags=tags or "", note=note or "", starred=bool(star),
+                               **({"source_sha256": digest} if digest else {}))
+                          for i, n, text, failed, count, filename, tags, note, star, digest in db.execute("""
             SELECT r.id, r.name, r.transcript, p.failed,
                    (SELECT count(*) FROM companions c WHERE c.owner=r.id),
-                   m.filename, m.tags, m.note, m.starred
+                   m.filename, m.tags, m.note, m.starred, s.digest
             FROM recordings r INDEXED BY recording_catalog LEFT JOIN pending p ON p.id=r.id
+            LEFT JOIN import_sources s ON s.id=r.id
             LEFT JOIN clip_metadata m ON m.id=r.id ORDER BY r.rowid DESC""")]}
     if action == "next":
         return db.execute("""SELECT r.id, r.wav FROM pending p JOIN recordings r ON p.id=r.id
@@ -207,7 +217,29 @@ def _query(db, action, item):
             raise Problem("Recording no longer available", status=404, code="reference_missing") from exc
         return {"clips": clips}
     if action in ("save", "enqueue"):
+        # Only file imports opt in. Compare the actual WAV under the write lock,
+        # including libraries created before source fingerprints were recorded.
+        if item[5]:
+            old = db.execute("""SELECT r.id,r.transcript,r.wav=?,m.filename,m.tags,m.note,m.starred,
+                                (SELECT count(*) FROM companions WHERE owner=r.id)
+                                FROM recordings r LEFT JOIN clip_metadata m ON m.id=r.id
+                                WHERE r.name=?""", (item[2], item[1])).fetchone()
+            if old:
+                key, text, same, filename, tags, note, star, extra = old
+                if not same:
+                    raise Problem("Different audio at this path", "name", status=409, code="audio_conflict")
+                if not text and item[3]:
+                    text = item[3]
+                    db.execute("UPDATE recordings SET transcript=? WHERE id=?", (text, key))
+                    db.execute("DELETE FROM pending WHERE id=?", (key,))
+                elif not text:
+                    db.execute("UPDATE pending SET failed=0 WHERE id=?", (key,))
+                db.execute("INSERT OR REPLACE INTO import_sources VALUES (?,?)", (key, item[5]))
+                return dict(id=key, name=item[1], existing=True, transcript=text, filename=filename or "",
+                            tags=tags or "", note=note or "", starred=bool(star), extra=extra)
         db.execute("INSERT INTO recordings VALUES (?, ?, ?, ?)", item[:4])
+        if item[5]:
+            db.execute("INSERT INTO import_sources VALUES (?,?)", (item[0], item[5]))
         if item[4]:
             db.execute("INSERT INTO clip_metadata(id, filename) VALUES (?, ?)", (item[0], item[4]))
         if action == "enqueue":
@@ -278,8 +310,8 @@ def references(directory, body):
                 raise Problem("无效的工作台设置")
     elif action == "palette" and set(body) in ({"action", "kind"}, {"action", "kind", "groups", "changes", "version", "affected"}):
         item = body
-    elif (action == "save" and set(body) - {"filename"} == {"action", "name", "audio", "transcript"}
-            or action == "enqueue" and set(body) - {"filename"} == {"action", "name", "audio"}):
+    elif (action == "save" and set(body) - {"filename", "source_sha256"} == {"action", "name", "audio", "transcript"}
+            or action == "enqueue" and set(body) - {"filename", "source_sha256"} == {"action", "name", "audio"}):
         try:
             item = _saved_reference(body)
         except (ImportError, OSError) as exc:
@@ -371,7 +403,8 @@ def _run(directory, action, item=None):
                 row = db.execute("SELECT data FROM preferences WHERE id=1").fetchone()
                 return {"values": json.loads(row[0]) if row else {}}
             db.execute("PRAGMA foreign_keys = ON")
-            if action == "save_preset" or (action == "palette" and "groups" in item):
+            if (action == "save_preset" or (action == "palette" and "groups" in item)
+                    or (action in ("save", "enqueue") and item[5])):
                 db.execute("BEGIN IMMEDIATE")
             return _query(db, action, item)
     except sqlite3.IntegrityError as exc:
@@ -387,6 +420,7 @@ class TranscriptionQueue:
         self.server = server
         self.stop = Event()
         self.wake = Event()
+        self.paused = Event()
         self.worker = Thread(target=self._run, daemon=True)
         self.worker.start()
 
@@ -400,7 +434,7 @@ class TranscriptionQueue:
         directory = server.preview_library
         while self.wake.wait() and not self.stop.is_set():
             self.wake.clear()
-            while not self.stop.is_set():
+            while not self.stop.is_set() and not self.paused.is_set():
                 try:
                     if getattr(server, "warming", False):
                         self.stop.wait(.2)
@@ -411,7 +445,7 @@ class TranscriptionQueue:
                         continue
                     try:
                         row = _run(directory, "next", getattr(server, "auto_asr", True))
-                        if not row:
+                        if not row or self.paused.is_set():
                             break
                         key, wav = row
                         try:

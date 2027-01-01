@@ -69,6 +69,11 @@ export function directions(text, row, more, t) {
   }
 }
 
+export async function sourceDigest(source) {
+  const hash = await crypto.subtle.digest('SHA-256', await source.arrayBuffer());
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2,'0')).join('');
+}
+
 export async function library(body, t, signal) {
   const response = await fetch('/preview/references', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
@@ -78,6 +83,7 @@ export async function library(body, t, signal) {
   if (response.ok) return data;
   if (data.error.code==='tag_conflict') throw Error('标签已在其他页面修改，请取消后重新打开')
   if (data.error.param==='tags') throw Error('有录音的标签超过 160 字，请缩短名称')
+  if (data.error.code==='audio_conflict') throw Error(t('Different audio. Rename the file.', '同名录音内容不同，请改名后上传。'))
   if (response.status === 409) throw new Error(t('Choose another voice name.', '已有同名音色，请换一个名字。'));
   if (response.status === 404) throw new Error(t('Voice not found. Reload the page.', '音色已移除，请刷新页面。'));
   if (data.error.param === 'audio') throw new Error(t('Use a speech WAV up to 30 seconds.', '请选择 30 秒以内的人声 WAV。'));

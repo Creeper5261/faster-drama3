@@ -1,5 +1,5 @@
 import { trimmer } from './workbench.js';
-import { audition, library } from './studio.js';
+import { audition, library, sourceDigest } from './studio.js';
 const t = (en, zh) => zh;
 async function recognize(audio, signal) {
   const response = await fetch('/preview/transcribe', {
@@ -32,15 +32,21 @@ async function recognize(audio, signal) {
   return data.text;
 }
 
-export function uploader($, read, add, stop, asr) {
+export function uploader($, read, add, stop, asr, queueActive) {
   const dialog = $('upload'),
     player = $('audition'),
     message = $('uploadError'),
     text = $('transcript');
   let clip, file, request;
+  const queueBlank = () => asr() && queueActive() && !text.value.trim();
+  const label = () => {
+    $('saveClip').textContent = queueBlank() ? '保存并排队转写' : '保存并使用';
+  };
+  text.oninput = label;
   const trim = trimmer($, t, (b) => {
     clip = b;
     text.value = '';
+    label();
     audition(player, b);
     message.textContent = b ? '' : '请选择不超过 30 秒的片段';
   });
@@ -73,22 +79,26 @@ export function uploader($, read, add, stop, asr) {
     $('saveClip').disabled = $('transcribe').disabled = true;
     try {
       const audio = await read(clip);
-      if (!save || !text.value.trim()) {
+      if (!save || (!text.value.trim() && !queueBlank())) {
         if (!asr()) throw Error('请填写录音原话');
         message.textContent = '正在本地转写…';
         const value = await recognize(audio, owner.signal);
         if (source !== clip) return;
         text.value = value;
+        label();
       }
       message.textContent = '';
       if (!save || source !== clip) return;
       const transcript = text.value.trim();
+      const digest = await sourceDigest(source);
+      if (source !== clip) return;
       const item = await library(
-        { action: 'save', name: $('clipTitle').value, filename: file.name, audio, transcript },
+        { name: $('clipTitle').value, filename: file.name, audio, source_sha256: digest,
+          ...(transcript ? {action: 'save', transcript} : {action: 'enqueue'}) },
         t,
         owner.signal,
       );
-      add({ ...item, transcript });
+      add({ ...item, source_sha256: digest, transcript: item.transcript || transcript });
       dialog.close();
     } catch (e) {
       if (!owner.signal.aborted) message.textContent = e.message;

@@ -115,11 +115,15 @@
             hidden
           /><input type="file" id="notes" accept=".jsonl" hidden />
           <small id="folder-tip" hidden></small>
-          <div class="row" id="uploadState"
-            ><small id="queue-info"></small><small id="notes-status"></small
-            ><small id="import-progress" class="trunc"></small
-            ><button id="stop-folder" hidden>停止</button></div
-          >
+          <small id="notes-status"></small>
+          <div class="row" id="uploadState">
+            <small id="import-progress" class="trunc" role="status"></small>
+            <button id="stop-folder" hidden>停止导入</button>
+          </div>
+          <div class="row" id="asrState">
+            <small id="queue-info" role="status"></small>
+            <button id="pause-asr" hidden>暂停转写</button>
+          </div>
           <details hidden id="skipped"><summary>跳过的录音</summary><ul></ul></details>
           <label class="search row"><i data-icon="search"></i><input type="search" id="find-clip" /></label>
           <div id="clipFilters" class="row"><select id="directory" aria-label="按目录筛选"><option value="">全部目录</option></select><button id="renameFolder" title="为目录设置显示名称">目录备注</button><button id="presetsBtn" disabled popovertarget="voiceMenu" title="使用或管理已保存的声音组合">声音预设</button></div>

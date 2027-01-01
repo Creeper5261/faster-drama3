@@ -8,7 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
-from http_service import BASE, Engine, request, serving
+from threading import Event
+from http_service import BASE, PCM, Engine, request, serving
 import workspace_books
 import workspace_tags
 import workspace_production
@@ -198,10 +199,65 @@ def check_mode(port, engine):
         browser.close()
 
 
+def check_import(port, release):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setparams((1, 2, 44100, 0, "NONE", ""))
+        wav.writeframes(PCM * 8)
+    files = [dict(name=name+".wav", mimeType="audio/wav", buffer=out.getvalue()) for name in "abcd"]
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="msedge")
+        page = browser.new_page()
+        q = page.locator
+        page.goto(f"http://127.0.0.1:{port}/")
+        expect(q("#total")).to_contain_text("0 条")
+        q("#files").set_input_files(files[:2])
+        expect(q("#total")).to_have_text("2 条")
+        expect(q("#pause-asr")).to_be_visible()
+        for button in ("#fileBtn", "#pick-folder", "#pick-notes"):
+            expect(q(button)).to_be_enabled()
+        q("#pause-asr").click()
+        expect(q("#pause-asr")).to_have_text("继续转写")
+        release.set()
+
+        def interrupt(route):
+            if route.request.post_data_json.get("action") == "enqueue":
+                page.eval_on_selector("#stop-folder", "b => b.click()")
+            route.continue_()
+
+        page.route("**/preview/references", interrupt)
+        q("#files").set_input_files(files[2:])
+        expect(q("#import-progress")).to_contain_text("导入已停止")
+        expect(q("#total")).to_have_text("3 条")
+        page.unroute("**/preview/references", interrupt)
+        page.reload()
+        expect(q("#pause-asr")).to_have_text("继续转写")
+        q("#files").set_input_files(files)
+        expect(q("#import-progress")).to_contain_text("新增 1 · 已有 3")
+        expect(q("#total")).to_have_text("4 条")
+        single = dict(files[0], name="single.wav")
+        for _ in range(2):
+            q("#files").set_input_files(single)
+            expect(q("#saveClip")).to_have_text("保存并排队转写")
+            q("#saveClip").click()
+            expect(q("#upload")).not_to_be_visible()
+            expect(q("#total")).to_have_text("5 条")
+        q("#pause-asr").click()
+        expect(q("#queue-info")).to_be_empty(timeout=10000)
+        browser.close()
+
+
 if __name__ == "__main__":
-    for suite in (workspace_tags, workspace_books, workspace_production):
+    for suite in (check_import, workspace_tags, workspace_books, workspace_production):
         engine = Engine()
-        with TemporaryDirectory() as folder, serving(engine, preview_library=folder) as backend:
+        release = Event()
+
+        def transcribe(wav):
+            release.wait(15)
+            return "录音"
+
+        options = dict(transcriber=transcribe) if suite is check_import else {}
+        with TemporaryDirectory() as folder, serving(engine, preview_library=folder, **options) as backend:
             with subprocess.Popen(
                 ["node", "preview.mjs"], cwd=Path(__file__).resolve().parents[1] / "webui",
                 env=dict(os.environ, PORT="0", LOCALAPPDATA=folder, FD3_PORT=str(backend)),
@@ -209,6 +265,10 @@ if __name__ == "__main__":
             ) as proc:
                 try:
                     port = int(proc.stdout.readline().strip().split(":")[-1])
+                    if suite is check_import:
+                        check_import(port, release)
+                        print("import passed", flush=True)
+                        continue
                     if suite is workspace_books:
                         check_theme(port, folder, backend)
                         check_mode(port, engine)

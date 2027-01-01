@@ -619,6 +619,7 @@ function showVoice() {
 function addFavorite(item, select = false) {
   const option = new Option(item.name, '#' + item.id);
   option.dataset.name = item.name;
+  option.dataset.digest = item.source_sha256 || '';
   option.dataset.filename = item.filename || '';
   option.dataset.tags = item.tags || '';
   option.dataset.note = item.note || '';
@@ -862,7 +863,8 @@ fetch('/v1/audio/voices').then(async (response) => {
   }
   if (canSave) {
     try {
-      const {items} = await library({action: 'catalog'}, t);
+      const {items, paused} = await library({action: 'catalog'}, t);
+      shelf.setPaused(paused);
       for (const item of items) addFavorite(item);
       $('pick-folder').hidden = $('library').hidden = false;
       shelf.render();
