@@ -1,3 +1,4 @@
+import {openWindow} from './window.mjs'
 import {createServer,request} from 'node:http'
 import {readFileSync} from 'node:fs'
 
@@ -16,6 +17,7 @@ const server=createServer((req,res)=>{
     || (req.method==='POST' && req.headers.origin!==origin)
     || !['GET','POST'].includes(req.method) || req.headers['sec-fetch-site']==='cross-site')
     return res.writeHead(403).end()
+  if(path==='/window') return openWindow(req,res,origin)
   if(req.method==='GET' && files.has(path))
     return res.writeHead(200,{'content-type':types[path.split('.').pop()]+'; charset=utf-8','cache-control':'no-store'}).end(files.get(path))
   if(!paths.has(path)) return res.writeHead(404).end()
