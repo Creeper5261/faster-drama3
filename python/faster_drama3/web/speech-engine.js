@@ -100,6 +100,10 @@ export class SpeechEngine {
     let i = 0;
     for (const chunk of chunks)
       for (let k = 0; k < chunk.length; k++) {
+        if (i && !(i & 262143)) {
+          await (globalThis.scheduler?.yield?.() ?? new Promise(resolve=>setTimeout(resolve,0)));
+          signal.throwIfAborted();
+        }
         const j = Math.floor((i++ * peaks.length) / count);
         peaks[j] = Math.max(peaks[j], Math.abs(chunk[k]));
       }
@@ -111,14 +115,20 @@ export class SpeechEngine {
   }
 }
 export function waveform(peaks) {
-  const canvas = document.createElement('canvas');
-  canvas.width = peaks.length * 4;
-  canvas.height = 48;
-  const c = canvas.getContext('2d'),
-    max = Math.max(1, ...peaks);
-  peaks.forEach((v, i) => {
-    const h = Math.ceil(22 * Math.pow(v / max, 0.7)) + 1;
-    c.fillRect(i * 4, 24 - h, 3, h * 2);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 '+peaks.length*4+' 48');
+  svg.setAttribute('preserveAspectRatio','none');
+  svg.setAttribute('aria-hidden','true');
+  const max = Math.max(1,...peaks);
+  let d = '';
+  peaks.forEach((v,i)=>{
+    const h = Math.ceil(22*Math.pow(v/max,0.7))+1;
+    d += 'M'+(4*i+1.5)+' '+(24-h)+'v'+(2*h);
   });
-  return 'url(' + canvas.toDataURL() + ')';
+  const path = document.createElementNS(ns,'path');
+  path.setAttribute('d',d);
+  path.setAttribute('stroke-width','3');
+  svg.append(path,path.cloneNode());
+  return svg;
 }

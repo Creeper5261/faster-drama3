@@ -488,8 +488,8 @@ function updateProgress() {
   if (!w || !progress || w.anim) return;
   const x = progress.pos();
   if (Number.isFinite(x) && Number.isFinite(progress.duration))
-    w.anim = w.firstChild.animate(
-      [{ transform: 'scaleX(' + Math.min(1, x) + ')' }, { transform: 'scaleX(1)' }],
+    w.anim = w.firstChild.lastChild.animate(
+      [{clipPath:'inset(0 '+Math.max(0,100-x*100)+'% 0 0)'},{clipPath:'inset(0 0% 0 0)'}],
       { duration: Math.max(0, (1 - x) * progress.duration * 1000), fill: 'forwards' },
     );
 }
@@ -515,7 +515,7 @@ function readWav(file) {
 }
 
 function addRef(item) {
-  const opt = new Option(item.name, '#' + item.id);
+  const opt = {value:'#'+item.id, dataset:{}};
   Object.assign(opt.dataset, {
     name: item.name,
     filename: item.filename || '',
@@ -527,7 +527,6 @@ function addRef(item) {
     extra: item.extra || 0,
   });
   refDB.set(item.id, opt);
-  $('favorites').append(opt);
 }
 function inBook() {return !$('books').hidden}
 function sync(entry, refs) {
@@ -644,6 +643,7 @@ chosen.addEventListener('beforetoggle',e=>{
   showChosen();
 });
 const shelf = recordings($, lang, {
+  db: refDB,
   files: $('files'),
   read: readWav,
   add: addRef,
@@ -823,7 +823,6 @@ $('deleteRef').onclick = async () => {
     return;
   try {
     await referenceAPI({ action: 'remove', id }, lang);
-    refDB.get(id)?.remove();
     refDB.delete(id);
     for (const p of affected) bank.delete(p.id);
     engine.refs.delete(id);
@@ -1032,9 +1031,8 @@ function takeRow(t) {
   row.classList.add('take');
   if (t.job) return jobRow(t,info);
   const wrap = (row.wave = el('div', 'grow wave'));
-  wrap.append(el('i'));
+  wrap.append(waveform(t.peaks));
   wrap.onclick = (e) => play(t, (e.clientX - wrap.getBoundingClientRect().left) / wrap.clientWidth);
-  wrap.style.maskImage = waveform(t.peaks);
   const keep = ib(
     'star',
     t.star ? '取消收藏' : '收藏',
@@ -2152,21 +2150,18 @@ $('pack').onclick = async () => {
 };
 
 async function init() {
-  await status();
-  try {
-    Object.assign(preferences, (await referenceAPI({action:'preferences'}, lang)).values);
-    count = preferences.copies;
-    autoVoice.reset(preferences.warm);
-    $('stream').checked = preferences.stream;
-  } catch (e) { notify(e.message); }
-  try {
-    const { items } = await referenceAPI({ action: 'catalog' }, lang);
-    shelf.setAliases((await referenceAPI({action:'folder_aliases'},lang)).aliases);
-    for (const item of items) addRef(item);
-    for (const p of (await referenceAPI({ action: 'presets' }, lang)).items) bank.set(p.id, p);
-  } catch (e) {
-    notify(e.message);
-  }
+  const [prefs,catalog,folders,presets] = await Promise.all([
+    ...['preferences','catalog','folder_aliases','presets'].map(action =>
+      referenceAPI({action},lang).catch(e=>{notify(e.message);return {}})),
+    status(),
+  ]);
+  Object.assign(preferences,prefs.values);
+  count = preferences.copies;
+  autoVoice.reset(preferences.warm);
+  $('stream').checked = preferences.stream;
+  shelf.setAliases(folders.aliases || {});
+  for (const item of catalog.items || []) addRef(item);
+  for (const p of presets.items || []) bank.set(p.id,p);
   shelf.translate();
   await Promise.all([refPalette.load(), palette.load()]).catch((e) => notify(e.message));
   try {

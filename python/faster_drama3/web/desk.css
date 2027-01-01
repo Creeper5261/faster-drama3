@@ -864,17 +864,9 @@ body.dark #generate:active {
   flex: 1;
   min-width: 0;
   cursor: pointer;
-  background: var(--wave);
-  mask-size: 100% 100%;
-  mask-repeat: no-repeat;
 }
-.wave i {
-  position: absolute;
-  inset: 0;
-  background: var(--accent);
-  transform-origin: left;
-  transform: scaleX(0);
-}
+.wave svg {display:block;width:100%;height:100%;stroke:var(--wave);pointer-events:none}
+.wave path:last-child {stroke:var(--accent);clip-path:inset(0 100% 0 0)}
 .duration {
   white-space: nowrap;
   flex: none;
@@ -1910,3 +1902,5 @@ body.editPreset main > :is(.stack:not(#side),#books),body.editPreset #guide {dis
 #presetRefs .row {border-bottom:1px solid var(--line); padding:10px 0}
 #presetFields {flex-wrap:wrap}
 #presetFields input {width:90px;margin-left:6px}
+
+html:has(head[data-trace]) #diagnostics {display:flex}

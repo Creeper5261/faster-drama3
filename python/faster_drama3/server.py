@@ -12,7 +12,7 @@ import socket
 import stat
 import sys
 from threading import BoundedSemaphore, Lock, Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -303,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = files(__package__).joinpath("web").joinpath(name).read_bytes()
             except OSError:
                 raise Problem("Missing preview asset", status=404, code="not_found") from None
+            if name == "desk.html" and monotonic() < self.server.trace_until:
+                data = data.replace(b"<head", b'<head data-trace="on"', 1)
             self._headers(200, mime + "; charset=utf-8", len(data), **{
                 "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
                                            "connect-src 'self'; media-src blob:; img-src data:; frame-ancestors 'none'; "
@@ -349,6 +351,22 @@ class Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Problem("Local clients only", status=403, code="forbidden")
+        if (self.command == "POST" and self.path == "/preview/timing" and self.server.preview_library
+                and monotonic() < self.server.trace_until):
+            if origins != ["http://" + hosts[0].lower()]:
+                raise Problem("Local preview only", status=403, code="forbidden")
+            if int(self.headers.get("Content-Length","0")) > 65536:
+                raise Problem("Timing packet too large")
+            rows = self._body().get("rows")
+            if not isinstance(rows,list) or len(rows)>400:
+                raise Problem("Invalid timing packet")
+            for row in rows:
+                if (not isinstance(row,list) or len(row)!=4 or
+                        any(type(row[i]) not in (int,float) or not 0<=row[i]<1e14 for i in (0,3)) or
+                        any(not isinstance(row[i],str) or not re.fullmatch(r"[a-zA-Z0-9/-]{1,48}",row[i]) for i in (1,2))):
+                    raise Problem("Invalid timing event")
+            print("UI_TRACE",json.dumps([int(time()*1000),rows],separators=(",",":")),file=sys.stderr,flush=True)
+            return self._json(200, {})
         if self.command == "POST" and self.path == "/preview/books" and self.server.preview_library:
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
@@ -367,7 +385,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if body.get("action") in ("enqueue", "priority") and not self.server.transcriber:
                 raise Problem("Start fd3-server with --asr", status=404, code="asr_disabled")
+            began = monotonic()
             result = references(self.server.preview_library, body)
+            timing = {"Server-Timing": f"library;dur={(monotonic()-began)*1000:.2f}"}
+            if body["action"] == "audio":
+                self._headers(200, "audio/wav", len(result), **timing)
+                return self.wfile.write(result)
             queue = self.server.import_queue
             if body["action"] == "preferences":
                 self.server.auto_asr = result["values"].get("asr", True)
@@ -378,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
                                                               for r in result["items"])):
                 queue.wake.set()
             self._prepare_write()
-            return self._json(200, result)
+            return self._json(200, result, **timing)
         # Browser access is limited to the preview's own origin and endpoints.
         preview = (self.command == "GET" and (self.path in _PAGES or self.path in (_VOICES, "/health"))
                    or self.command == "POST" and self.path in ("/v1/audio/speech", _TRANSCRIBE, _RESIDENCY))
@@ -402,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self):
         try:
             workspace = self.server.workspace
-            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE, "/preview/books")
+            guarded = workspace and self.command != "GET" and self.path not in (_ENGINE, _REFERENCES, _TRANSCRIBE, "/preview/books", "/preview/timing")
             with workspace.use() if guarded else nullcontext():
                 self._dispatch()
         except Problem as exc:
@@ -514,6 +537,7 @@ class Server(ThreadingHTTPServer):
         self.instance_id = uuid4().hex
         self.stats_lock = Lock()
         self.disconnects = 0
+        self.trace_until = monotonic()+1200 if os.environ.get("FD3_UI_TRACE")=="1" else 0
         self._slots = BoundedSemaphore(max(14, capacity) if preview_library else capacity)
         self.import_queue = None
         if preview_library and transcriber is not None:

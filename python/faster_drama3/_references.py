@@ -161,6 +161,15 @@ def _query(db, action, item):
             db.execute("UPDATE clip_metadata SET tags=?, note=? WHERE id=?",
                        (values["tags"], values["note"], key))
         return values
+    if action in ("catalog", "progress"):
+        # Keep transcript reads off WAV overflow pages, including on existing databases.
+        db.execute("CREATE INDEX IF NOT EXISTS recording_catalog ON recordings(id,name,transcript)")
+    if action == "progress":
+        slots = ",".join("?" for _ in item)
+        return {"items": [dict(id=i, transcript=text, failed=bool(failed)) for i,text,failed in db.execute(
+            f"""SELECT r.id,r.transcript,p.failed FROM recordings r INDEXED BY recording_catalog
+                LEFT JOIN pending p ON r.id=p.id WHERE r.id IN ({slots})
+                AND (r.transcript<>'' OR p.failed=1)""", item)]}
     if action == "catalog":
         return {"items": [dict(id=i, name=n, transcript=text, failed=bool(failed), extra=count,
                                filename=filename or "", tags=tags or "", note=note or "", starred=bool(star))
@@ -168,7 +177,7 @@ def _query(db, action, item):
             SELECT r.id, r.name, r.transcript, p.failed,
                    (SELECT count(*) FROM companions c WHERE c.owner=r.id),
                    m.filename, m.tags, m.note, m.starred
-            FROM recordings r LEFT JOIN pending p ON p.id=r.id
+            FROM recordings r INDEXED BY recording_catalog LEFT JOIN pending p ON p.id=r.id
             LEFT JOIN clip_metadata m ON m.id=r.id ORDER BY r.rowid DESC""")]}
     if action == "next":
         return db.execute("""SELECT r.id, r.wav FROM pending p JOIN recordings r ON p.id=r.id
@@ -213,6 +222,10 @@ def _query(db, action, item):
         counts = dict(db.execute("SELECT owner, COUNT(*) FROM companions GROUP BY owner"))
         return {"items": [dict(id=i, name=n, **({"extra": counts[i]} if i in counts else {}))
                           for i, n in db.execute("SELECT id, name FROM recordings ORDER BY rowid DESC")]}
+    if action == "audio":
+        row = db.execute("SELECT wav FROM recordings WHERE id=?", (item,)).fetchone()
+        if row:
+            return row[0]
     if action == "read":
         row = db.execute("SELECT wav, transcript FROM recordings WHERE id = ?", (item,)).fetchone()
         if row:
@@ -290,7 +303,12 @@ def references(directory, body):
                 or len(set([owner, *clips])) != len(clips) + 1):
             raise Problem("Invalid reference combination")
         item = owner, clips
-    elif (action in ("read", "remove", "priority") and set(body) == {"action", "id"}
+    elif action == "progress" and set(body) == {"action", "ids"}:
+        item = body["ids"]
+        if (not isinstance(item, list) or not 1 <= len(item) <= 500
+                or not all(isinstance(k,str) and re.fullmatch("[0-9a-f]{32}", k) for k in item)):
+            raise Problem("Invalid recording IDs")
+    elif (action in ("read", "audio", "remove", "priority") and set(body) == {"action", "id"}
           or action == "metadata" and set(body) in ({"action", "id", "tags", "note"}, {"action", "id", "tags", "note", "previous"}, {"action", "id", "starred"})
           or action == "edit" and set(body) == {"action", "id", "transcript"}):
         item = body["id"]

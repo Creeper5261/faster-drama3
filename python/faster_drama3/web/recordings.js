@@ -96,7 +96,7 @@ export function recordings($, t, hooks) {
     mood = $('mood'),
     words = $('words'),
     search = $('find-clip');
-  const options = () => [...$('favorites').children];
+  const options = () => hooks.db ? [...hooks.db.values()] : [...$('favorites').children];
   let active, stopped, pending, original;
   if (role) for (let i = 0; i < 16; i++) role.add(new Option(String(i), String(i)));
 
@@ -124,8 +124,18 @@ export function recordings($, t, hooks) {
     clearTimeout(timer);
     timer = null;
     try {
-      const { items } = await library({ action: 'catalog' }, t);
-      const byID = new Map(options().map((o) => [o.value.slice(1), o]));
+      const byID = hooks.db || new Map(options().map(o => [o.value.slice(1),o]));
+      const ids = [];
+      for (const [id,opt] of byID) if (!opt.dataset.transcript && !opt.dataset.failed) ids.push(id);
+      const items = [];
+      for (let i=0;i<ids.length;i+=500) {
+        const batch = await library({action:'progress',ids:ids.slice(i,i+500)}, t);
+        items.push(...batch.items);
+      }
+      if (!items.length && ids.length) {
+        if (!timer && hooks.asr() && (hooks.preferences?.().asr!==false || panel.open)) timer=setTimeout(refresh,1800);
+        return;
+      }
       for (const item of items) {
         const opt = byID.get(item.id);
         if (!opt || opt.dataset.transcript) continue;
@@ -196,7 +206,7 @@ export function recordings($, t, hooks) {
       await library({ action: 'metadata', id: opt.value.slice(1), starred }, t);
       opt.dataset.starred = starred ? '1' : '';
       if (starredOnly || !button.isConnected || !button.classList.contains("clip-star")) render();
-      else paintStar(button, opt);
+      else if (button.closest(".clip-row")?.opt === opt) paintStar(button, opt);
       hooks.starChanged?.(opt);
     } catch (err) {
       message.textContent = err.message;
@@ -221,38 +231,54 @@ export function recordings($, t, hooks) {
       : t('Click to prioritize', '点击优先转写');
     label.textContent = words || pending;
     play.append(title, label);
-    play.onclick = () => listen(opt);
+    play.onclick = () => listen(entry.opt);
     star.className = 'clip-star';
     paintStar(star, opt);
-    star.onclick = () => favorite(opt, star);
+    star.onclick = () => favorite(entry.opt, star);
     if (hooks.toggle) {
       const add = document.createElement('button');
       add.type = 'button';
       add.className = 'attach';
-      add.onclick = () => hooks.toggle(opt.value.slice(1));
+      add.onclick = () => hooks.toggle(entry.opt.value.slice(1));
       if (hooks.use) {
         const use = document.createElement('button');
         use.className = 'clip-use';
         use.title = '使用 ' + opt.dataset.name;
         label.textContent = [opt.dataset.filename || opt.dataset.name.split('/').pop(), opt.dataset.tags, !words && pending].filter(Boolean).join(' · ');
         use.append(...play.childNodes);
-        use.onclick = () => opt.dataset.transcript ? hooks.use(opt) : listen(opt);
+        use.onclick = () => entry.opt.dataset.transcript ? hooks.use(entry.opt) : listen(entry.opt);
         play.ariaLabel = '试听并编辑 ' + opt.dataset.name;
         const edit = document.createElement('button');
         edit.className = 'clip-edit';
         edit.textContent = '编辑';
         edit.title = '校对原话、填写语气，或添加筛选标签和备注';
-        edit.onclick = () => listen(opt, true);
+        edit.onclick = () => listen(entry.opt, true);
         entry.append(play, use, edit, star, add);
       } else entry.append(play, star, add);
       hooks.sync(entry);
     } else entry.append(play, star);
     return entry;
   }
+  const spare = [];
+  function bind(entry,opt) {
+    entry.opt = opt;
+    const [play,use,,star] = entry.children;
+    const {label,words} = info(opt), data = opt.dataset;
+    const pending = data.failed ? '未识别，点击重试' : '后台转写中';
+    play.title = [data.name,label,data.filename,data.note].filter(Boolean).join('\n');
+    play.ariaLabel = '试听并编辑 '+label;
+    play.setAttribute('aria-pressed',String(active === opt));
+    use.firstChild.textContent = label;
+    use.lastChild.textContent = [data.filename || data.name.split('/').pop(),data.tags,!words && pending].filter(Boolean).join(' · ');
+    paintStar(star,opt);
+    hooks.sync(entry);
+    return entry;
+  }
   function draw() {
     frame = 0;
     const top = Math.max(0, Math.floor(list.scrollTop / height) - 5);
     if (top === start) return;
+    const force = start < 0;
     start = top;
     const end = Math.min(visible.length, top + Math.ceil(list.clientHeight / height) + 10);
     const mounted = new Map([...space.children].map((el) => [el.opt, el]));
@@ -261,15 +287,22 @@ export function recordings($, t, hooks) {
       const opt = visible[i];
       if (mounted.has(opt)) {
         prev = mounted.get(opt);
+        if (force && hooks.db) {
+          bind(prev,opt);
+          prev.style.top = i*height+'px';
+        }
         mounted.delete(opt);
         continue;
       }
-      const el = row(opt);
+      const el = spare.length ? bind(spare.pop(),opt) : row(opt);
       el.style.top = i * height + 'px';
       space.insertBefore(el, prev ? prev.nextSibling : space.firstChild);
       prev = el;
     }
-    for (const el of mounted.values()) el.remove();
+    for (const el of mounted.values()) {
+      el.remove();
+      if (hooks.db && spare.length<48) spare.push(el);
+    }
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(draw);
@@ -320,10 +353,11 @@ export function recordings($, t, hooks) {
       finally {form.inert = false}
     };
   }
-  function render() {
+  let all = [], waiting = [];
+  function render(filterOnly = false) {
     const q = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const all = options();
-    if (directory) {
+    if (filterOnly !== true) all = options();
+    if (directory && filterOnly !== true) {
       const names = [...new Set(all.map(o => directoryOf(o.dataset)))].sort();
       const key = JSON.stringify(names);
       if (key !== lastFolders) {
@@ -340,7 +374,7 @@ export function recordings($, t, hooks) {
     );
     $('total').textContent =
       (visible.length === all.length ? '' : visible.length + ' / ') + all.length + t(' clips', ' 条');
-    const waiting = all.filter((o) => !o.dataset.transcript && !o.dataset.failed);
+    if (filterOnly !== true) waiting = all.filter((o) => !o.dataset.transcript && !o.dataset.failed);
     $('queue-info').textContent = waiting.length
       ? (hooks.preferences?.().asr === false ? '待填写原话 · ' : t('Transcribing · ', '后台转写中 · 剩余 ')) + waiting.length
       : '';
@@ -351,18 +385,21 @@ export function recordings($, t, hooks) {
         ? t('No matches', '未找到录音')
         : t('Import a folder to listen.', '上传后点击 ▶ 试听，点击名称选用。');
     space.style.height = visible.length * height + 'px';
-    space.replaceChildren();
+    if (!hooks.db) space.replaceChildren();
     start = -1;
     schedule();
   }
   function filter() {
     list.scrollTop = 0;
-    render();
+    render(true);
   }
-  search.oninput = (e) => {
-    if (!e.isComposing) filter();
-  };
-  search.addEventListener('compositionend', filter);
+  let searchFrame = 0;
+  function scheduleSearch(e) {
+    if (e.isComposing || searchFrame) return;
+    searchFrame = requestAnimationFrame(()=>{searchFrame=0;filter()});
+  }
+  search.oninput = scheduleSearch;
+  search.addEventListener('compositionend', scheduleSearch);
   stars.onclick = () => {
     starredOnly = !starredOnly;
     stars.setAttribute('aria-pressed', String(starredOnly));
@@ -405,9 +442,9 @@ export function recordings($, t, hooks) {
     pending = new AbortController();
     const { signal } = pending;
     try {
-      const data = await library({ action: 'read', id: opt.value.slice(1) }, t, signal);
+      const audio = await library({ action: 'audio', id: opt.value.slice(1) }, t, signal);
       if (signal.aborted) return;
-      original = data.transcript;
+      original = opt.dataset.transcript;
       const manual = $('singleAsr');
       if (manual) manual.hidden = !!original || !hooks.asr() || hooks.preferences?.().asr !== false;
       const prioritize = () => {
@@ -439,10 +476,7 @@ export function recordings($, t, hooks) {
         panel.append(message);
         panel.showModal();
       } else panel.hidden = false;
-      audition(
-        player,
-        new Blob([Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0))], { type: 'audio/wav' }),
-      );
+      audition(player, audio);
       if (editing) return words.focus();
       await player.play().catch(() => {});
     } catch (err) {

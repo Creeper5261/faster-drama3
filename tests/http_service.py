@@ -419,6 +419,11 @@ with Server(Engine()) as server:
 
                 self.assertEqual(call(action="list")[2], {"items": [rec]})
                 self.assertEqual(call(action="read", id=rec["id"])[2], clip)
+                status, headers, data = call(action="audio", id=rec["id"])
+                self.assertEqual((status, headers["Content-Type"]), (200, "audio/wav"))
+                self.assertEqual(data, base64.b64decode(clip["audio"]))
+                self.assertEqual(call(action="progress", ids=[])[0], 400)
+                self.assertEqual(call(action="progress", ids=[rec["id"]])[2]["items"][0]["id"], rec["id"])
                 info = dict(action="metadata", id=rec["id"])
                 for bad in (dict(starred=1), dict(tags="x"*161, note=""), dict(tags="", note=[])):
                     self.assertEqual(call(**info, **bad)[0], 400)

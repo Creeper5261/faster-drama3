@@ -73,6 +73,7 @@ export async function library(body, t, signal) {
   const response = await fetch('/preview/references', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal,
   });
+  if (body.action==='audio' && response.ok) return response.blob();
   const data = await response.json();
   if (response.ok) return data;
   if (data.error.code==='tag_conflict') throw Error('标签已在其他页面修改，请取消后重新打开')

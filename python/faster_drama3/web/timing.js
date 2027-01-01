@@ -16,7 +16,21 @@ export function logger(notify) {
       gaps = 0,
       worst = 0,
       prev = null;
+    const live = document.head.dataset.trace === 'on';
+    let batch = [], pump, expires, sending = false;
+    async function flush() {
+      if (sending || !batch.length) return;
+      const rows = batch.splice(0,400);
+      sending = true;
+      try {
+        const res = await fetch('/preview/timing',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({rows}),keepalive:true,signal:AbortSignal.timeout(4000)});
+        if (res.status===404 && enabled) stopLog();
+      } catch {} finally { sending = false; }
+    }
     function write(type, area, v = 0, time = performance.now()) {
+      if (live && batch.length<800 && (type!=='render' || v>=4) && type!=='scroll')
+        batch.push([Math.round(performance.timeOrigin+time),type,area||'page',Math.max(0,Math.round(v*10)/10)]);
       const entry = [Math.round(time - start), type, area, Math.round(10 * v) / 10];
       if (type === 'scroll' && prev?.[1] === type && prev[2] === area && entry[0] - prev[0] < 60) {
         prev[3] = entry[3];
@@ -43,7 +57,7 @@ export function logger(notify) {
       if (!enabled || document.hidden) return;
       const el = e.target instanceof Element ? e.target : document.body;
       if (el.closest('#diagnostics')) return;
-      const area = el.closest('#clip-list,#results,#guide,#editor,#refpanel,#timeline,#source')?.id || 'page';
+      const area = el.closest('#clip-list,#results,#guide,#editor,#refpanel,#timeline,#books,#settings,#inspect')?.id || 'page';
       zone = area;
       const now = performance.now();
       if (e.type === 'scroll') write('scroll', area, Math.round(el.scrollTop), now);
@@ -67,10 +81,10 @@ export function logger(notify) {
           now,
         );
       }
-      until = now + 280;
+      until = now + 750;
       if (!raf) raf = requestAnimationFrame(frame);
     }
-    const types = ['scroll', 'wheel', 'click', 'input', 'change'];
+    const types = ['scroll', 'wheel', 'pointerdown', 'click', 'input', 'change'];
     function hide() {
       if (document.hidden) {
         cancelAnimationFrame(raf);
@@ -85,9 +99,29 @@ export function logger(notify) {
       n = last = until = gaps = worst = 0;
       start = performance.now();
       enabled = true;
+      if (live) {
+        write('start','page');
+        pump=setInterval(flush,2000);
+        expires=setTimeout(stopLog,1200000);
+        if (window.PerformanceObserver?.supportedEntryTypes.includes('resource')) {
+          const observer=new PerformanceObserver(list=>{
+            for (const e of list.getEntries()) {
+              const path=new URL(e.name).pathname;
+              if (!['/preview/references','/preview/books','/health','/v1/audio/speech'].includes(path)) continue;
+              write('request',path,e.duration,e.startTime);
+              for (const stat of e.serverTiming||[]) if (stat.name==='library')
+                write('sqlite',path,stat.duration,e.requestStart);
+            }
+          });
+          observer.observe({type:'resource',buffered:true});
+          obs.push(observer);
+        }
+      }
       let pulse = start;
       heartbeat = setInterval(() => {
         const now = performance.now();
+        if (!document.hidden && live && now-start>0 && now>until && now-pulse>80)
+          write('idle-delay',zone,now-pulse-40,pulse+40);
         if (!document.hidden && now - pulse > 80)
           write('timer-delay', zone || 'page', now - pulse - 40, pulse + 40);
         pulse = now;
@@ -101,7 +135,7 @@ export function logger(notify) {
             if (enabled && e.startTime >= start) {
               if (type === 'event') {
                 if (!['click', 'keydown', 'input', 'pointerdown', 'pointerup'].includes(e.name)) continue;
-                const area = e.target?.closest?.('#refs,#results,#guide,#editor,#timeline')?.id || 'page';
+                const area = e.target?.closest?.('#clip-list,#refpanel,#results,#guide,#editor,#timeline,#books')?.id || 'page';
                 write(e.name + '-queue', area, e.processingStart - e.startTime, e.startTime);
                 write(e.name + '-handler', area, e.processingEnd - e.processingStart, e.startTime);
                 write(
@@ -159,6 +193,9 @@ export function logger(notify) {
     function stopLog() {
       enabled = false;
       clearInterval(heartbeat);
+      clearInterval(pump);
+      clearTimeout(expires);
+      if (live) { write('stop','page'); flush(); }
       cancelAnimationFrame(raf);
       raf = 0;
       for (const type of types) document.removeEventListener(type, handle, true);
@@ -190,6 +227,7 @@ export function logger(notify) {
       }
       notify('记录结束 · 超过 32 ms 的帧间隔 ' + gaps + ' 次');
     }
+    if (live) startLog();
     toggle.onclick = () => (enabled ? stopLog() : startLog());
     save.onclick = () => {
       const body = report ? JSON.stringify(report) : localStorage.getItem(lastKey);
@@ -198,7 +236,7 @@ export function logger(notify) {
         summary = id('traceStats'),
         timings = info.events.filter((e) => e[1] === 'frame-gap').sort((a, b) => b[3] - a[3]);
       const names = {
-        refs: '参考音频',
+        'clip-list': '参考音频',
         results: '生成记录',
         guide: '表达控制',
         editor: '编辑器',

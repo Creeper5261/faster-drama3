@@ -106,7 +106,7 @@ export function clipBounds(start, end, length, rate) {
 
 export function trimmer($, t, changed) {
   const from = $('from'), to = $('to'), graph = $('trim-graph');
-  let samples, file;
+  let samples, file, bars, frame;
   const rate = 44100;
   const bounds = () => clipBounds(from.valueAsNumber, to.valueAsNumber, samples.length, rate);
   function draw() {
@@ -116,10 +116,14 @@ export function trimmer($, t, changed) {
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = '#ff844030';
     ctx.fillRect(from.value * scale, 0, (to.value - from.value) * scale, height);
-    const step = samples.length / width;
-    for (let i = 0; i < width; i += 2) {
-      let peak = 0;
-      for (let j = 0; j < 48; j++) peak = Math.max(peak, Math.abs(samples[Math.floor((i + j/24) * step)]));
+    if (!bars) {
+      bars = new Float32Array(width);
+      const step = samples.length / width;
+      for (let i=0;i<width;i+=2)
+        for(let j=0;j<48;j++) bars[i] = Math.max(bars[i],Math.abs(samples[Math.floor((i+j/24)*step)]));
+    }
+    for (let i=0;i<width;i+=2) {
+      const peak = bars[i];
       ctx.fillStyle = i >= from.value * scale && i < to.value * scale ? '#e77440' : '#858991';
       const h = Math.min(height, 2 + peak * height);
       ctx.fillRect(i, (height - h) / 2, 1.6, h);
@@ -134,7 +138,9 @@ export function trimmer($, t, changed) {
     changed(range ? wavFile(samples.subarray(...range), rate) : null);
     draw();
   }
-  from.oninput = to.oninput = refresh;
+  from.oninput = to.oninput = () => {
+    if (!frame) frame=requestAnimationFrame(()=>{frame=0;refresh()});
+  };
   graph.onclick = e => {
     if (from.matches(":disabled")) return;
     const at = e.offsetX / graph.clientWidth * samples.length / rate;
@@ -144,7 +150,9 @@ export function trimmer($, t, changed) {
     refresh();
   };
   function reset() {
-    samples = file = null;
+    cancelAnimationFrame(frame);
+    frame=0;
+    bars = samples = file = null;
     $('trim').hidden = true;
     from.disabled = to.disabled = true;
     to.setCustomValidity('');
@@ -181,7 +189,11 @@ export async function decodeMono(source, maxSeconds, t) {
   const samples = new Float32Array(audio.length);
   for (let c = 0; c < audio.numberOfChannels; c++) {
     const channel = audio.getChannelData(c);
-    for (let i = 0; i < channel.length; i++) samples[i] += channel[i] / audio.numberOfChannels;
+    for (let start=0;start<channel.length;start+=524288) {
+      if (start) await (globalThis.scheduler?.yield?.() ?? new Promise(resolve=>setTimeout(resolve,0)));
+      const end=Math.min(channel.length,start+524288);
+      for(let i=start;i<end;i++) samples[i] += channel[i] / audio.numberOfChannels;
+    }
   }
   return samples;
 }
