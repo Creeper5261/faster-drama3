@@ -29,11 +29,16 @@ def check_reuse(model, clips):
     # Compare with a cache-disabled run from CPU reference codes. Each
     # cached request overwrites idle history before restoring its prefix.
     with tempfile.TemporaryDirectory() as tmp:
-        def speak(name, codes, step):
+        def speak(refs, step, *, cancel=False):
             path = Path(tmp) / f"{step}.trace"
-            model.set_references([(name, codes)])
+            model.set_references(refs)
             pcm = []
-            finish = model.speak("A short test.", pcm.append, seed=901, max_frames=8, trace_path=path)
+
+            def emit(packet):
+                pcm.append(packet)
+                return not cancel
+
+            finish = model.speak("A short test.", emit, seed=901, max_frames=8, trace_path=path)
             lines = path.read_text().splitlines()
             reused = next(int(s.split()[3]) for s in lines if s.startswith("schedule "))
             books = [s.split()[2:12] for s in lines if s.startswith("frame ")]
@@ -43,7 +48,9 @@ def check_reuse(model, clips):
             return reused, (books, finish, pcm), header
 
         model.reset_cache(0)
-        baseline = [speak(name, cpu, name) for name, _, cpu in clips]
+        voices = [(clips[0][0], clips[0][2]), ("<|speaker:15|> " + clips[1][0], clips[1][2])]
+        baseline = [speak([voice], i) for i, voice in enumerate(voices)]
+        multi = speak(voices, "both")
         if any(rows or header for rows, _, header in baseline):
             raise AssertionError("unexpected cache hit in control")
         model.reset_cache(512)
@@ -54,16 +61,28 @@ def check_reuse(model, clips):
         for step, i in enumerate((0, 1, 0)):
             name, wav, cpu = clips[i]
             codes = model.encode_wav_bytes(wav)
-            reused, output, header = speak(name, codes, step)
+            reused, output, header = speak([(voices[i][0], codes)], f"switch-{step}")
             if header != (step != 2):
                 raise AssertionError("expected instruction reuse only on voice misses")
             if codes != cpu or output != baseline[i][1] or bool(reused) != (step == 2):
                 raise AssertionError(f"cache or output mismatch on {name}, reused {reused}")
             print("switch", name, "reused", reused, "frames", len(output[0]), "packets", len(output[2]))
+        _, (_, finish, packets), header = speak(voices, "cancel", cancel=True)
+        if not header or finish.name != "CANCELLED" or packets != multi[1][2][:1]:
+            raise AssertionError("multi-reference cancellation did not stop at first packet")
+        reused, output, header = speak(voices, "retry")
+        if header or not reused or output != multi[1]:
+            raise AssertionError("multi-reference replay changed after cancellation")
         model.reset_cache(512)
-        name, _, cpu = clips[0]
-        if speak(name, cpu, "cleared") != baseline[0]:
+        if speak(voices, "cleared") != multi:
             raise AssertionError("reset did not clear the prepared instruction")
+        # The larger voice snapshot fits but cannot coexist with the header.
+        size = model.cache_stats()["bytes"]
+        model.reset_cache((size + (1 << 20) - 1) >> 20)
+        model.warmup_icl()
+        if speak(voices, "evicted") != multi or not model.cache_stats()["evictions"]:
+            raise AssertionError("evicting the instruction must revert to the uncached path")
+        print("verified multi-reference, cancellation, retry, reset and eviction")
 
 
 def run(args):
