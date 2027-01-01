@@ -15,6 +15,7 @@
 #include "cuda_dac.hpp"
 #include "cuda_reference.hpp"
 #include <cstdlib>
+#include <cstdio>
 #include <string_view>
 #include "experts.hpp"
 #include "placement.hpp"
@@ -363,6 +364,29 @@ struct Hybrid::State {
         : group(src.group), reservation(src.reservation), capacity(src.capacity),
           backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
+// Bound to a CUDA plan, not to the host model that survives pool suspension.
+struct Hybrid::ReferenceEncoder {
+    std::mutex mutex;
+    std::unique_ptr<CudaReference> instance;
+};
+std::vector<Codes> Hybrid::encode_reference(const Model& model,std::span<const float> samples) {
+    const bool fits=samples.size()<=CudaReference::max_frames*2048u;
+    const char* path="cpu";
+    std::vector<Codes> codes;
+    if (fits && encoder) {
+        std::lock_guard lock(encoder->mutex);
+        if (!encoder->instance) encoder->instance=std::make_unique<CudaReference>(model);
+        codes=encoder->instance->encode(samples);
+        path="resident";
+    } else if (fits && stream_reference && !invalid) {
+        auto memory=state ? state->backbone.idle_history() : std::span<float>{};
+        codes=CudaReference::encode_streamed(model,samples,memory);
+        path=state ? "history" : "temporary";
+    } else codes=Dac::encode(model,samples);
+    if (std::getenv("FD3_TRACE_REFERENCE"))
+        std::fprintf(stderr,"reference backend=%s frames=%zu\n",path,codes.size());
+    return codes;
+}
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
     if ((schedule & FD3_PACED_PACKETS) && !(schedule & FD3_SHORT_PACKETS))
         throw std::invalid_argument("paced delivery requires short packets");
@@ -412,9 +436,15 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     const char* ref=std::getenv("FD3_CUDA_REFERENCE");
     if (ref && std::string_view(ref)=="1" && pool->slots==256 &&
         CudaReference::reservation<=limit-pool->total) {
+        engine->encoder=std::make_shared<ReferenceEncoder>();
         engine->reference_bytes=CudaReference::reservation;
         engine->cost.fixed+=engine->reference_bytes;
         pool->total+=engine->reference_bytes;
+    } else if (ref && std::string_view(ref)=="1" && !feedback && plan.sessions==1 &&
+               pool->slots<256 && n>=384) {
+        // One exclusive lane, no KV leases. Its 30 recurrent layers and
+        // 10 attention histories at 384 positions already cover 77 MiB.
+        engine->stream_reference=true;
     }
     engine->cost.requires_bank=requires_bank;
     engine->fixed_context=n;
@@ -429,7 +459,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
 
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
     : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
-      session_limit(source.session_limit), reference_bytes(source.reference_bytes),
+      session_limit(source.session_limit), encoder(source.encoder), reference_bytes(source.reference_bytes),
       compact(source.compact), flags(source.flags), cost(source.cost) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");

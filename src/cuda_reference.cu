@@ -1,6 +1,7 @@
 #include "cuda_reference.hpp"
 #include "cuda_common.cuh"
 #include "dac.hpp"
+#include <cuda_fp16.h>
 #include <algorithm>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,11 @@ using std::to_string;
 constexpr int width=1024, hop=2048;
 constexpr size_t capacity=CudaReference::max_frames*hop*64;
 constexpr int blocks(int n) { return (n+255)/256; }
+
+__global__ void expand_half(const half* input,float* output,int n) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<n) output[i]=__half2float(input[i]);
+}
 
 // Time-major causal convolution. Linear projections use the same order
 // with one tap. Accumulate one FP32 chain per output, including the tail.
@@ -184,14 +190,46 @@ struct CudaReference::Impl {
     size_t weight_bytes=0;
     static constexpr size_t weight_limit=size_t(960)<<20;
     static_assert(3*capacity*sizeof(float)+weight_limit+(32u<<20)<=reservation);
-    Device<float> a{capacity},b{capacity},c{capacity};
-    static_assert(capacity>=max_frames*4*width*8);
-    explicit Impl(const Model& m):model(m) {}
+    Device<float> storage;
+    float *a,*b,*c;
+    static constexpr size_t mib=(1u<<20)/sizeof(float);
+    // First three stages: 3 x 12 MiB + 12 MiB joined output + 8 MiB weights.
+    // Last stage: 3 x 12 MiB + 32 MiB weights. Transformer scratch spans
+    // b and c. The final 9 MiB holds half staging, live bias and rotary data.
+    static constexpr int tile=24;
+    static constexpr size_t slab=tile*hop*64;
+    static_assert(slab==12*mib && slab>=max_frames*32*512);
+    static_assert(2*slab>=max_frames*4*width*7);
+    static_assert(77*mib<=stream_floats);
+    float* scratch;
+    size_t weight_base=48*mib;
+    explicit Impl(const Model& m,float* workspace=nullptr)
+        : model(m), storage(workspace ? 0 : 3*capacity),
+          a(workspace ? workspace : storage.get()), b(a+(workspace ? slab : capacity)),
+          c(b+(workspace ? slab : capacity)), scratch(workspace) {}
+
+    const float* upload(const Tensor& w,size_t n,bool rotary,bool bias) {
+        // A convolution may request its bias in either argument order.
+        // Rotary tables survive the full stack. Other weights are dead
+        // after the preceding kernel on this stream.
+        size_t start=rotary ? 76*mib : bias ? 76*mib+mib/2 : weight_base;
+        size_t end=rotary ? 76*mib+mib/2 : bias ? 77*mib : 68*mib;
+        if (n>end-start) throw std::runtime_error("oversized reference tensor");
+        auto tmp=reinterpret_cast<half*>(scratch+68*mib);
+        for (size_t i=0;i<n;) {
+            int count=int(std::min(n-i,16*mib));
+            check(cudaMemcpyAsync(tmp,w.data+i*sizeof(half),count*sizeof(half),cudaMemcpyHostToDevice,s));
+            expand_half<<<blocks(count),256,0,s>>>(tmp,scratch+start+i,count);
+            i+=count;
+        }
+        return scratch+start;
+    }
 
     const float* weight(const string& key,size_t n,bool prefix=false) {
         const auto& w=model["codec_weights/"+key];
         if (w.type!=1 || w.bytes<2*n || (!prefix && w.bytes!=2*n))
             throw std::runtime_error("incompatible reference encoder tensor: "+key);
+        if (scratch) return upload(w,n,prefix,key.ends_with(".bias"));
         auto it=weights.find(&w);
         if (it==weights.end()) {
             if (w.bytes>(weight_limit-weight_bytes)/2)
@@ -235,7 +273,7 @@ struct CudaReference::Impl {
     }
     void transformer(const string& name,int rows,int layers,int window) {
         auto rot=weight(name+".freqs_cis",rows*64,true);
-        auto x=a.get(),z=b.get(),y=z+rows*width,u=y+rows*width*3;
+        auto x=a,z=b,y=z+rows*width,u=y+rows*width*3;
         int n=rows*width;
         for (int l=0;l<layers;++l) {
             auto p=name+".layers."+to_string(l)+".";
@@ -255,7 +293,7 @@ struct CudaReference::Impl {
         norm(name+".norm",x,x,rows);
     }
     void convnext(const string& p,int rows) {
-        auto x=a.get(),z=b.get(),h=z+rows*width;
+        auto x=a,z=b,h=z+rows*width;
         depth<<<dim3(4,rows),256,0,s>>>(x,z,weight(p+".dwconv.conv.weight",7*width),
                                         weight(p+".dwconv.conv.bias",width));
         norm(p+".norm",z,z,rows,true);
@@ -266,44 +304,69 @@ struct CudaReference::Impl {
         add<<<blocks(rows*width),256,0,s>>>(x,z,rows*width,weight(p+".gamma",width),
                                            weight(p+".pwconv2.bias",width));
     }
+    void bend(const string& p,const float* src,float* dst,int rows,int channels) {
+        int n=rows*channels;
+        snake<<<blocks(n),256,0,s>>>(src,weight(p+".alpha",channels),dst,n,channels);
+    }
+    void front(std::span<const float> input,int frames) {
+        int rows=frames*hop,channels=64;
+        check(cudaMemcpyAsync(b,input.data(),input.size_bytes(),cudaMemcpyHostToDevice,s));
+        check(cudaMemsetAsync(b+input.size(),0,(rows-input.size())*sizeof(float),s));
+        convolution("encoder.block.0",b,a,rows,1,channels);
+        for (int stage=1;stage<=3;++stage) {
+            int step=1<<stage;
+            downsample(stage,step,rows,channels);
+            rows/=step;
+            channels*=2;
+        }
+    }
+    void downsample(int stage,int step,int rows,int channels) {
+        auto x=a,y=b,z=c;
+        auto p="encoder.block."+to_string(stage)+".block.";
+        int r=0;
+        for (int d : {1,3,9}) {
+            auto q=p+to_string(r++)+".block.";
+            bend(q+"0",x,y,rows,channels);
+            convolution(q+"1",y,z,rows,channels,channels,d);
+            bend(q+"2",z,y,rows,channels);
+            convolution(q+"3",y,z,rows,channels,channels);
+            add<<<blocks(rows*channels),256,0,s>>>(x,z,rows*channels);
+        }
+        bend(p+"3",x,y,rows,channels);
+        convolution(p+"4",y,x,rows,channels,2*channels,1,step);
+    }
     Vec encode(std::span<const float> input) {
         if (input.empty() || input.size()>size_t(max_frames)*hop)
             throw std::invalid_argument("invalid reference length");
         int frames=int((input.size()+hop-1)/hop);
-        int rows=frames*hop,channels=64;
-        auto x=a.get(),y=b.get(),z=c.get();
-        check(cudaMemcpyAsync(y,input.data(),input.size_bytes(),cudaMemcpyHostToDevice,s));
-        check(cudaMemsetAsync(y+input.size(),0,(rows-input.size())*sizeof(float),s));
-        convolution("encoder.block.0",y,x,rows,1,channels);
-        int stage=0;
-        auto bend=[&](const string& p,const float* src,float* dst) {
-            int n=rows*channels;
-            snake<<<blocks(n),256,0,s>>>(src,weight(p+".alpha",channels),dst,n,channels);
-        };
-        for (int step : {2,4,8,8}) {
-            auto p="encoder.block."+to_string(++stage)+".block.";
-            int r=0;
-            for (int d : {1,3,9}) {
-                auto q=p+to_string(r++)+".block.";
-                bend(q+"0",x,y);
-                convolution(q+"1",y,z,rows,channels,channels,d);
-                bend(q+"2",z,y);
-                convolution(q+"3",y,z,rows,channels,channels);
-                add<<<blocks(rows*channels),256,0,s>>>(x,z,rows*channels);
+        if (scratch) {
+            // Hop-aligned tiles. Even at the 16-tap validation limit, the
+            // first three causal stages see <= 6+15*(13+3+1)*(1+2+8)
+            // previous samples. Discard overlap before running stage four.
+            constexpr int halo=2, stride=tile-halo, features=32*512;
+            auto joined=scratch+3*slab;
+            for (int start=0;start<frames;start+=stride) {
+                int past=start ? halo : 0;
+                int n=std::min(stride,frames-start);
+                size_t offset=(start-past)*hop;
+                front(input.subspan(offset,std::min(input.size()-offset,size_t(n+past)*hop)),n+past);
+                check(cudaMemcpyAsync(joined+start*features,a+past*features,n*features*sizeof(float),
+                                      cudaMemcpyDeviceToDevice,s));
             }
-            bend(p+"3",x,y);
-            convolution(p+"4",y,x,rows,channels,2*channels,1,step);
-            rows/=step;
-            channels*=2;
-        }
+            check(cudaMemcpyAsync(a,joined,frames*features*sizeof(float),cudaMemcpyDeviceToDevice,s));
+            weight_base=3*slab;
+        } else front(input,frames);
+        downsample(4,8,frames*32,512);
+        int rows=frames*4;
+        auto x=a,y=b;
         transformer("encoder.block.4.block.5",rows,4,512);
-        bend("encoder.block.5",x,y);
+        bend("encoder.block.5",x,y,rows,width);
         convolution("encoder.block.6",y,x,rows,width,width);
         for (int i=0;i<2;++i) {
             auto p="quantizer.downsample."+to_string(i);
             convolution(p+".0",x,y,rows,width,width,1,2);
             std::swap(a,b);
-            x=a.get(); y=b.get();
+            x=a; y=b;
             rows/=2;
             convnext(p+".1",rows);
         }
@@ -315,6 +378,23 @@ struct CudaReference::Impl {
         return latent;
     }
 };
+
+std::vector<Codes> CudaReference::encode_streamed(const Model& model,std::span<const float> audio,
+                                                    std::span<float> scratch) {
+    // Before first generation the plan has no lane allocations to borrow.
+    Device<float> temporary(scratch.empty() ? stream_floats : 0);
+    if (scratch.empty()) scratch={temporary.get(),stream_floats};
+    if (scratch.size()<stream_floats) throw std::length_error("reference scratch too small");
+    Impl encoder(model,scratch.data());
+    try {
+        auto latent=encoder.encode(audio);
+        return Dac(model).quantize(latent);
+    } catch (...) {
+        // The next request may immediately reuse this same history.
+        cudaStreamSynchronize(encoder.s);
+        throw;
+    }
+}
 
 CudaReference::CudaReference(const Model& m):impl_(std::make_unique<Impl>(m)) {}
 CudaReference::~CudaReference()=default;

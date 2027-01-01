@@ -45,6 +45,10 @@ The [CLI](../src/main.cpp) and [Python bindings](../python/faster_drama3/_native
 
 A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
 
+For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident single session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
+
+Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device.
+
 ## Plan for the prompt as well as the output
 
 The context limit covers prompt rows and generated frames together. At 44.1 kHz, 30 seconds of audio takes about 646 frames before allowing for the prompt. A 512-position session cannot fit that request. Leave extra room for references and termination. A frame limit can truncate a line even when memory is available.

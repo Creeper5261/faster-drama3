@@ -572,6 +572,7 @@ struct CudaBackbone::Impl {
     Device<float> scratch;
     std::shared_ptr<LayerBank> bank;
     Device<float> history_storage;
+    size_t history_size=0;
     Experts experts;
     std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
     unsigned participants=0;
@@ -641,6 +642,7 @@ struct CudaBackbone::Impl {
     void capture() {
         size_t floats=0;
         for (const auto& layer : bank->layers) floats+=layer.state_count;
+        history_size=floats;
         history_storage=Device<float>(floats);
         auto* cursor=history_storage.get();
         for(int i=0;i<40;++i) {
@@ -815,6 +817,14 @@ void CudaBackbone::dac_active(bool active) { impl_->experts.dac_active(active); 
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
+std::span<float> CudaBackbone::idle_history() {
+    // Called under the handle's exclusive operation guard, between requests.
+    // begin() restarts at row zero. Each layer either restores its prefix,
+    // clears recurrent state or overwrites attention rows before reading.
+    auto& b=*impl_;
+    check(cudaStreamSynchronize(b.io.stream));
+    return {b.history_storage.get(),b.history_size};
+}
 void CudaBackbone::rank_experts(std::span<const uint32_t> counts) {
     impl_->experts.rank_experts(counts);
 }

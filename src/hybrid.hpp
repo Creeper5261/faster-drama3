@@ -13,7 +13,11 @@ struct Hybrid {
     std::shared_ptr<PrefixCache> prefixes = std::make_shared<PrefixCache>();
     int cpu, slots;
     size_t mib, fixed_context=0, session_limit=0;
+    struct ReferenceEncoder;
+    std::shared_ptr<ReferenceEncoder> encoder;
+    bool stream_reference=false;
     size_t reference_bytes=0;
+    std::vector<Codes> encode_reference(const Model&,std::span<const float>);
     static std::unique_ptr<Hybrid> automatic(const Model&, fd3_cuda_plan&, uint32_t feedback);
     bool compact;
     uint32_t flags;
