@@ -5,7 +5,7 @@ import { Player } from '../python/faster_drama3/web/player.js';
 import { parseLines } from '../python/faster_drama3/web/production.js';
 import { samples } from '../python/faster_drama3/web/pcm.js';
 import { wavFile, referenceFrames, wavHeader } from '../python/faster_drama3/web/wav.js';
-import { cueEdit, directionEdit, suggestions } from '../python/faster_drama3/web/studio.js';
+import { cueEdit, directionEdit, suggestions, cueElements, removeCue } from '../python/faster_drama3/web/studio.js';
 
 test('script lines preserve cues, timestamps and speaker tokens', () => {
   assert.deepEqual(parseLines('甲：[笑]到了。\n\n乙: 走吧。\r\n12:30 到站\n<|speaker:1|> 好'), [
@@ -285,4 +285,20 @@ test('slow startup measures PCM delivery and caps prebuffering', async () => {
   assert.equal(startBuffer(1400,620,.7,.5), false);
   assert.equal(startBuffer(1400,1900,2,1.75), true);
   assert.equal(startBuffer(1400,2200,.9,.7), true);
+});
+
+test('cue removal unwraps only the selected pair and preserves adjacent directions', () => {
+  const value = '[小声][轻笑]<slow>甲<slow>乙</slow>丙</slow><|speaker:1|>丁';
+  const tags = cueElements(value);
+  const erase = i => {
+    const {start,end,token} = removeCue(value,tags[i]);
+    return value.slice(0,start)+token+value.slice(end);
+  };
+  assert.equal(erase(0),value.slice(4));
+  assert.equal(erase(2),'[小声][轻笑]甲<slow>乙</slow>丙<|speaker:1|>丁');
+  assert.equal(erase(2),erase(5));
+  assert.equal(erase(4),'[小声][轻笑]<slow>甲乙丙</slow><|speaker:1|>丁');
+  assert.equal(erase(6),value.replace('<|speaker:1|>',''));
+  assert.equal(cueElements('<slow>你好')[0].partner,undefined);
+  assert.equal(cueElements('你好[未完成').length,0);
 });

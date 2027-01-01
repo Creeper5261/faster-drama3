@@ -163,9 +163,36 @@ export function cueEdit(value, start, end, tag) {
   return {start, end, token: tag + words + '</' + tag.slice(1), cursor: cursor + words.length};
 }
 
-// A textarea exposes character offsets but no caret rectangle. Mirror its wrapping
-// only when suggestions open, then reuse the measured offset during scrolling.
-function caretOffset(text) {
+// Keep the textarea as the text and undo owner. Pair markers by nesting,
+// never by the first matching string elsewhere in the line.
+export function cueElements(value) {
+  const tags = [], stack = [];
+  for (const m of value.matchAll(/\[[^\[\]\n]+\]|<\|speaker:\d+\|>|<(\/?)([A-Za-z][\w:-]*)>/g)) {
+    const tag = {start:m.index, end:m.index + m[0].length};
+    tags.push(tag);
+    if (!m[2]) continue;
+    if (!m[1]) stack.push({name:m[2], tag});
+    else if (stack.at(-1)?.name === m[2]) {
+      const open = stack.pop().tag;
+      open.partner = tag;
+      tag.partner = open;
+    }
+  }
+  return tags;
+}
+
+export function removeCue(value, tag) {
+  const other = tag.partner;
+  if (!other) return {start:tag.start, end:tag.end, token:'', cursor:tag.start};
+  const [open,close] = tag.start < other.start ? [tag,other] : [other,tag];
+  const token = value.slice(open.end, close.start);
+  return {start:open.start, end:close.end, token,
+    cursor:open.start + (tag === open ? 0 : token.length)};
+}
+
+// Only measure layout when showing completions or resolving a click exactly
+// at the boundary of a tag (including two adjacent tags).
+function textMirror(text) {
   const css = getComputedStyle(text);
   const mirror = document.createElement('div');
   Object.assign(mirror.style, {
@@ -175,6 +202,35 @@ function caretOffset(text) {
     whiteSpace:css.whiteSpace, overflowWrap:css.overflowWrap, wordBreak:css.wordBreak,
     tabSize:css.tabSize, textAlign:css.textAlign, direction:css.direction,
   });
+  return mirror;
+}
+
+function clickedCue(text, event, tags) {
+  const i = text.selectionStart;
+  const inside = tags.find(tag => tag.start < i && i < tag.end);
+  if (inside) return inside;
+  const adjacent = tags.filter(tag => tag.start === i || tag.end === i);
+  if (!adjacent.length) return;
+  const box = text.getBoundingClientRect();
+  const x = event.clientX - box.left - text.clientLeft + text.scrollLeft;
+  const y = event.clientY - box.top - text.clientTop + text.scrollTop;
+  const mirror = textMirror(text);
+  mirror.textContent = text.value;
+  document.body.append(mirror);
+  try {
+    const range = document.createRange();
+    return adjacent.find(tag => {
+      range.setStart(mirror.firstChild, tag.start);
+      range.setEnd(mirror.firstChild, tag.end);
+      return [...range.getClientRects()].some(r => x >= r.left && x < r.right && y >= r.top && y <= r.bottom);
+    });
+  } finally {
+    mirror.remove();
+  }
+}
+
+function caretOffset(text) {
+  const mirror = textMirror(text);
   const tail = document.createElement('span');
   tail.textContent = text.value.slice(text.selectionStart) || '\u200b';
   mirror.append(text.value.slice(0, text.selectionStart), tail);
@@ -271,8 +327,21 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
       observer.observe(text);
     }
   }
+  let raw;
+  function editingMarker() {
+    if (!raw) return false;
+    raw.end += text.value.length - raw.length;
+    raw.length = text.value.length;
+    if (text.selectionStart < raw.start || text.selectionEnd > raw.end) raw = null;
+    return !!raw;
+  }
   text.oninput = e => {
     if (e.isComposing) return;
+    if (editingMarker()) {
+      hide();
+      explain();
+      return;
+    }
     const i = text.selectionStart;
     if (e.inputType === 'insertText' && (e.data === '[' || e.data === '<')) {
       const close = e.data === '[' ? ']' : '>';
@@ -280,12 +349,75 @@ export function cueEditor(text, menu, guide, t, palette, onExample) {
     }
     render();
   };
-  text.oncompositionend = render;
-  text.onclick = render;
-  text.onblur = e => { if (!menu.contains(e.relatedTarget)) hide(); };
+  text.oncompositionend = () => raw ? explain() : render();
+  text.onclick = e => {
+    if (e.detail === 1 && editingMarker() && text.selectionStart > raw.start && text.selectionEnd < raw.end) {
+      hide();
+      return;
+    }
+    const marker = e.detail === 2 && cueElements(text.value).find(tag =>
+      tag.start < text.selectionEnd && text.selectionStart < tag.end);
+    raw = marker && {start:marker.start, end:marker.end, length:text.value.length};
+    if (e.detail === 1 && !e.shiftKey) {
+      const select = () => {
+        if (document.activeElement !== text || raw || text.selectionStart !== text.selectionEnd) return;
+        const tag = clickedCue(text, e, cueElements(text.value));
+        if (!tag) return;
+        text.setSelectionRange(tag.start, tag.end);
+        hide();
+        return true;
+      };
+      // Edge collapses an existing selection after dispatching click. Leave
+      // drag selections intact and recheck only after that native action.
+      if (text.selectionStart !== text.selectionEnd) setTimeout(select, 0);
+      else if (select()) return;
+    }
+    if (raw) hide();
+    else render();
+  };
+  text.onblur = e => {
+    raw = false;
+    if (!menu.contains(e.relatedTarget)) hide();
+  };
+  function erase(backward) {
+    if (editingMarker() || text.readOnly || text.disabled) return false;
+    const {selectionStart:a, selectionEnd:b, value} = text;
+    if (a === b && !(backward ? ']>'.includes(value[a-1]) : '[<'.includes(value[a]))) return false;
+    const tag = cueElements(value).find(t => a !== b ? t.start === a && t.end === b :
+      backward ? t.end === a : t.start === a);
+    if (!tag) return false;
+    applyCue(text, removeCue(value, tag));
+    hide();
+    return true;
+  }
+  text.addEventListener('beforeinput', e => {
+    if (e.isComposing || !e.cancelable) return;
+    if (['deleteContentBackward','deleteContentForward','deleteByCut'].includes(e.inputType) &&
+        erase(e.inputType === 'deleteContentBackward')) e.preventDefault();
+  });
   text.onkeydown = e => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (editingMarker()) {
+      if (e.key === 'Escape') raw = false;
+      return;
+    }
     const i = text.selectionStart;
+    if (!e.shiftKey && (e.key === 'Backspace' || e.key === 'Delete') && erase(e.key === 'Backspace')) {
+      e.preventDefault();
+      return;
+    }
+    if (!e.shiftKey && i === text.selectionEnd && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const left = e.key === 'ArrowLeft';
+      const atTag = left ? ']>'.includes(text.value[i-1]) : '[<'.includes(text.value[i]);
+      const tag = atTag && cueElements(text.value).find(t => left ? t.end === i : t.start === i);
+      if (tag) {
+        e.preventDefault();
+        const to = left ? tag.start : tag.end;
+        text.setSelectionRange(to,to);
+        hide();
+        return;
+      }
+    }
     const pair = text.value.slice(i - 1, i + 1);
     if (i === text.selectionEnd && (e.key === ']' || e.key === '>') && text.value[i] === e.key) {
       e.preventDefault();

@@ -11,6 +11,45 @@ from playwright.sync_api import expect, sync_playwright
 from http_service import PCM, Engine, serving, request
 
 
+def check_cue_selection(field):
+    def at(prefix):
+        return field.evaluate("""(el, prefix) => {
+          const s = getComputedStyle(el), ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = s.font;
+          return {x: parseFloat(s.paddingLeft) + ctx.measureText(prefix).width + 2,
+                  y: parseFloat(s.paddingTop) + parseFloat(s.fontSize)*.7};
+        }""", prefix)
+
+    def selected():
+        return field.evaluate("el => el.value.slice(el.selectionStart, el.selectionEnd)")
+
+    line = "[开心][笑声]<slow>今天</slow>好"
+    field.fill(line)
+    field.click(position=at("[开"))
+    assert selected() == "[开心]", selected()
+    field.press("Backspace")
+    expect(field).to_have_value(line[4:])
+    field.press("Control+z")
+    expect(field).to_have_value(line)
+    for prefix, marker in [("[开心][笑声]<s", "<slow>"), ("[开心][笑声]<slow>今天</s", "</slow>")]:
+        field.click(position=at(prefix))
+        field.page.wait_for_function("([id,tag])=>{const el=document.getElementById(id); return el.value.slice(el.selectionStart,el.selectionEnd)===tag}",
+                                     arg=[field.get_attribute("id"),marker],timeout=1500)
+        field.press("Delete")
+        expect(field).to_have_value("[开心][笑声]今天好")
+        field.press("Control+z")
+        expect(field).to_have_value(line)
+    field.dblclick(position=at("[开"))
+    field.press("ArrowRight")
+    field.press("Backspace")
+    assert len(field.input_value()) == len(line)-1 and field.input_value().startswith("[")
+    field.fill("<slow>今天</slow>")
+    field.press("End")
+    field.press("Backspace")
+    expect(field).to_have_value("今天")
+    field.fill("")
+
+
 def exercise(port):
     url = f"http://127.0.0.1:{port}"
     assert request(port, path="/preview/books", body={"action": "list"})[0] == 403
@@ -37,6 +76,7 @@ def exercise(port):
             assert q("#moods").bounding_box()["y"] < refs["y"]
 
         check_sidebar()
+        check_cue_selection(q("#text"))
         q("#find-clip").fill("演员")
         q(".clip-use").first.click()
         q(".attach").nth(1).click()
@@ -151,6 +191,7 @@ def exercise(port):
         q("#bSaveCast").click()
         expect(q("#bVoice")).to_contain_text("小雨")
         expect(q("#bManual")).to_be_hidden()
+        check_cue_selection(q("#bText"))
         q("#bText").fill("[")
         expect(q("#bSuggest")).to_be_visible()
         field, popup = q("#bText").bounding_box(), q("#bSuggest").bounding_box()
