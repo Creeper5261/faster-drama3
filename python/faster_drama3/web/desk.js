@@ -196,7 +196,18 @@ function listView(id, height, make) {
     }
     return row;
   }
+  // Keep measured space when a variable-height block scrolls out of view.
+  const measured = new WeakMap();
+  const sizes = new ResizeObserver(entries => {
+    for (const {target, contentRect} of entries) {
+      if (!target.childElementCount || !contentRect.height) continue;
+      target.measured = contentRect.height;
+      measured.set(target.items[0], {items:target.items, height:target.measured});
+    }
+  });
   function clear(block) {
+    sizes.unobserve(block);
+    block.style.height = block.measured + 'px';
     for (const node of block.children) {
       if (node.wave?.anim) {
         node.wave.anim.cancel();
@@ -230,6 +241,10 @@ function listView(id, height, make) {
       if (entry === playing && loading) row.classList.add('waiting');
       f.append(row);
     }
+    if (!block.heads) {
+      block.style.height = '';
+      sizes.observe(block);
+    }
     block.append(f);
     if (progress) updateProgress();
   }
@@ -259,7 +274,10 @@ function listView(id, height, make) {
       block.data = data;
       block.start = i;
       block.items = data.slice(i, i + 12);
-      block.style.height = block.items.length * size + 'px';
+      const cached = measured.get(data[i]);
+      block.measured = cached && cached.items.length === block.items.length &&
+        block.items.every((item,j) => item === cached.items[j]) ? cached.height : block.items.length * size;
+      block.style.height = block.measured + 'px';
       blocks.add(block);
       dest.append(block);
       if (immediate && i === 0) mount(block);
@@ -308,6 +326,7 @@ function listView(id, height, make) {
       const start = performance.now();
       const rewind = reset && (scrolled || root.scrollTop > 0);
       watch.disconnect();
+      sizes.disconnect();
       blocks.clear();
       nodes.clear();
 
@@ -339,7 +358,13 @@ function listView(id, height, make) {
         }
       } else chunks(out, data, height, true);
       root.append(out);
-      if (focus) root.scrollTop = Math.max(0, (data.indexOf(focus) - 1) * height);
+      if (focus) {
+        const block = [...blocks].find(b => b.items.includes(focus));
+        if (block) {
+          mount(block);
+          nodes.get(focus)?.scrollIntoView({block:'nearest'});
+        }
+      }
       else if (rewind) root.scrollTop = 0;
       logPerf(id, start);
     },
@@ -968,42 +993,43 @@ function referenceLabels(t) {
     return name ? clipLabel({name, transcript:words}) : words || '参考已移除';
   });
 }
-function parameters(t) {
-  const s = t.sampling;
-  return [t.model, s ? '温度 '+s.temperature+' · Top P '+s.top_p+' · Top K '+s.top_k : '默认采样'].filter(Boolean).join(' · ');
-}
-function takeDetails(t) {
-  const dialog = el('dialog','takeDetails');
-  const head = el('div','head');
-  head.append(el('h2','','生成详情'),button('关闭','',()=>dialog.close()));
-  dialog.append(head,el('p','',[t.time && stamp(t), '种子 '+t.seed, parameters(t)].filter(Boolean).join(' · ')),
-    el('div','',t.text), el('h3','',t.refs.length ? (t.transcripts ? '生成时的参考' : '当前参考信息') : '默认音色'));
-  referenceLabels(t).forEach((label,i)=>{
-    const name = t.refNames?.[i] || refDB.get(t.refs[i])?.dataset.name;
-    dialog.append(el('div','',(i+1)+' · '+label),el('small','',name?.split('/').pop() || '原文件已移除'));
-  });
-  dialog.onclose = () => dialog.remove();
-  document.body.append(dialog);
-  dialog.showModal();
+function takeInfo(t, context = '') {
+  const info = el('div','takeinfo');
+  const top = el('div','take-label');
+  if (t.scriptLine || library) top.append(el('small','takeID',pad(t.scriptLine || t.line)));
+  if (t.scriptLine && t.actor) top.append(el('span','takeActor',t.actor));
+  const text = el('div','takeText');
+  // Keep the exact input selectable, including whitespace and paired tags.
+  for (const part of t.text.split(/(\[[^\]\n]+\]|<[^>\n]+>)/g)) {
+    if (part) text.append(/^\[.*\]$|^<.*>$/.test(part) ? el('span','cueText',part) : part);
+  }
+  top.append(text);
+  if (t.time) top.append(el('small','takeTime',stamp(t)));
+  info.append(top);
+  const labels = referenceLabels(t);
+  const refs = el('div','takeRefs');
+  refs.append(el('small','',labels.length && !t.transcripts ? '当前参考' : '参考'));
+  const list = el('div','refLines');
+  if (labels.length > 1) list.classList.add('multi');
+  for (const [i,label] of labels.entries()) {
+    const entry = el('small');
+    if (labels.length > 1) entry.append(el('span','refIndex',String(i+1).padStart(2,'0')));
+    entry.append(label);
+    list.append(entry);
+  }
+  if (!labels.length) list.append(el('small','',t.voice || '默认音色'));
+  refs.append(list);
+  info.append(refs);
+  const bottom = el('div','takeFacts');
+  bottom.append(el('small','seed','种子 '+t.seed));
+  if (context) bottom.append(el('small','',context));
+  info.append(bottom);
+  return info;
 }
 function takeRow(t) {
   const row = el('div', playing === t ? 'playing' : '');
-  const info = el('div', 'takeinfo');
+  const info = takeInfo(t);
   row.classList.add('take');
-
-  const top = el('div', 'trunc take-label');
-  top.append(el('b','',actorName(t)), el('small','variant',stamp(t)), el('small','seed','种子 '+t.seed));
-  if (t.scriptLine) top.prepend(el('small', 'takeID', pad(t.scriptLine)));
-  const labels = referenceLabels(t);
-  const refs = labels.length ? (t.transcripts ? '参考 ' : '当前参考 ') +
-    (labels.length>1 ? labels.length+' 段 · ' : '') + labels.join(' / ') : '默认音色';
-  const tags = t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g) || [];
-  const caption = scope === 1 && !library ? tags.join(' ') : t.text;
-  const detail = button('详情','takeDetail',()=>takeDetails(t));
-  detail.title = '查看完整台词、参考录音和采样参数';
-  const last = el('div','take-label');
-  last.append(el('small','trunc',[caption,parameters(t)].filter(Boolean).join(' · ')), detail);
-  info.append(top,el('div','meta',refs),last);
   if (t.job) return jobRow(t,info);
   const wrap = (row.wave = el('div', 'grow wave'));
   wrap.append(el('i'));
@@ -1029,12 +1055,12 @@ function takeRow(t) {
       else selected.delete(t);
       selectionStatus();
     };
-    row.append(box);
   }
-  if (library) top.prepend(el('small', 'takeID', pad(t.line)));
-  row.append(
+  row.append(info);
+  const controls = info.lastChild;
+  if (row.box) controls.prepend(row.box);
+  controls.append(
     ib(playing === t ? 'pause' : 'play', '播放 ' + stamp(t), () => play(t), 'play'),
-    info,
     wrap,
     el('small', 'duration', t.duration.toFixed(1) + ' s'),
     keep,
@@ -1126,7 +1152,7 @@ function renderResult(g) {
 
   return outer;
 }
-const results = listView('results', 74, renderResult);
+const results = listView('results', 82, renderResult);
 function changed(t) {
   indexLine(lines[t.line - 1]);
   paintGroupStar(t.line);
@@ -1417,9 +1443,10 @@ function jobRow(t, info) {
       pump();
     }
   });
-  row.append(el('span', 'actions'), info, el('small', 'status ' + t.job, msg[t.job]), act);
+  row.append(info);
+  info.lastChild.append(el('small', 'status ' + t.job, msg[t.job]), act);
   if (t.error && !busy) row.title = t.error;
-  if (!busy) row.append(ib('more', '更多操作', (e) => more(t, e.currentTarget)));
+  if (!busy) info.lastChild.append(ib('more', '更多操作', (e) => more(t, e.currentTarget)));
   return row;
 }
 function hasFilter() {
@@ -1729,7 +1756,7 @@ const project = books({
     draft().seed = preferences.seed==='random' ? crypto.getRandomValues(new Uint32Array(1))[0] : (draft().seed+size)>>>0;
     $('seed').value=draft().seed;
   },
-  takeDetails, referenceLabels, parameters, stamp,
+  takeInfo, referenceLabels,
   draft, refDB, bank, label:clipLabel, encode:readWav, state:()=>serviceState,
   begin(){
     if (!serviceState?.ready || voiceWarming || pending.size || active.size || resizing || batchLanes)
@@ -2163,7 +2190,7 @@ async function init() {
   loadEditor();
   filters();
   workspaceLoaded = true;
-  $('booksTab').disabled=false;
+  $('booksTab').disabled = $('presetsBtn').disabled = false;
   paintService();
 }
 init();

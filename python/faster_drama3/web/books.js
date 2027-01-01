@@ -185,8 +185,12 @@ export function books(h) {
       if (opt.dataset.transcript) result.push({ label: h.label(opt.dataset), refs: [id] });
     return result;
   }
+  function setVoiceLabel(button, name) {
+    button.replaceChildren(node('span',name));
+    button.classList.add('voiceLabel');
+  }
   function selector(el, v, update) {
-    el.textContent = voiceName(v) + ' ▾';
+    setVoiceLabel(el,voiceName(v));
     el.title = '更换这个角色后续生成的声音，已有录音保留';
     el.onclick = () => {
       const picker = $('Picker'), find = $('Find'), groups = new Map();
@@ -219,7 +223,7 @@ export function books(h) {
               btn.onclick = guard(async () => {
                 picker.close();
                 await update(item);
-                el.textContent = item.label + ' ▾';
+                setVoiceLabel(el,voiceName(item));
               });
               body.append(btn);
             }
@@ -497,7 +501,7 @@ export function books(h) {
     const refs = v.refs;
     const label = refs.length > 1 ? refs.length + ' 段参考' :
       refs.length ? (h.refDB.has(refs[0]) ? h.label(h.refDB.get(refs[0]).dataset) : '参考已移除') : '默认音色';
-    $('Voice').textContent = label + ' ▾';
+    setVoiceLabel($('Voice'),label);
     $('Voice').title = '查看本角色已选的参考，点左侧录音可更换或追加';
     $('Clear').hidden = !refs.length;
     syncRefs();
@@ -647,31 +651,14 @@ export function books(h) {
         ? !t.lines || t.lines.some((text, i) => text !== rows[n + i]?.text)
         : t.text !== row.text;
       const over = row.end != null && t.seconds * 1000 > row.end - row.start && !t.continuous;
-      const label = node(
-        'small',
-        (t.continuous
-          ? (old ? '修改前 · ' : '') + '连续对话至第 ' + t.end + ' 句'
-          : old
-            ? '修改前'
-            : '本句') +
-          '　' +
-          t.seconds.toFixed(2) +
-          ' 秒' +
-          (over ? ' · 超出字幕时长' : '') +
-          '　种子 ' +
-          t.seed,
-      );
-      label.className = 'grow bookMeta';
-      if (t.time) label.append(' · '+h.stamp(t));
-      const refs = h.referenceLabels(t);
-      label.append(node('small',refs.length ? (t.transcripts ? '参考 ' : '当前参考 ')+refs.join(' / ') : t.voice || '默认音色'),
-        node('small',[(t.text.match(/\[[^\]]+\]|<[^/][^>]*>/g)||[]).join(' '),h.parameters(t)].filter(Boolean).join(' · ')));
-      const details = node('button','详情');
-      details.onclick = ()=>h.takeDetails(t);
-      label.append(details);
+      const context = t.continuous ? (old ? '修改前 · ' : '') + '连续对话至第 ' + t.end + ' 句'
+        : old ? '修改前' : '';
+      const label = h.takeInfo(t, [context, t.seconds.toFixed(2) + ' 秒', over && '超出字幕时长'].filter(Boolean).join(' · '));
+      const controls = label.lastChild;
       const download = node('button', '下载');
       download.onclick = guard(async () => save(await audio(n, t.id), pad(n) + '-' + t.seed + '.wav'));
-      bar.append(listen, label, download);
+      bar.append(label);
+      controls.append(listen, download);
       if (!t.continuous && !old) {
         const pick = node('button', row.pick === t.id ? '★ 已选' : '☆ 选用');
         pick.classList.toggle('active', row.pick === t.id);
@@ -683,7 +670,7 @@ export function books(h) {
           paint(true);
           await takes();
         });
-        bar.append(pick);
+        controls.append(pick);
       }
       $('Takes').append(bar);
     }

@@ -32,11 +32,16 @@ def exercise(port):
         expect(q("#booksTab")).to_be_enabled()
         q("#find-clip").fill("演员")
         q(".clip-use").first.click()
-        q("#text").fill("[开心][轻声]试一下。")
+        q(".attach").nth(1).click()
+        tagged = "[开心][轻声]试一下。<slow>" + "长台词自动换行。" * 12 + "</slow>"
+        q("#text").fill(tagged)
         q("#generate").click()
         expect(q(".take .wave")).to_have_count(1)
         expect(q(".takeinfo")).to_contain_text("种子")
-        expect(q(".takeinfo")).to_contain_text("[开心] [轻声]")
+        expect(q(".takeText")).to_have_text(tagged)
+        expect(q(".refLines small")).to_have_count(2)
+        assert q(".takeText").evaluate("el => el.clientHeight > 20 && el.scrollWidth <= el.clientWidth")
+        assert q("#results .chunk").evaluate("el => el.scrollHeight <= el.clientHeight")
         q("#clearVoice").click()
         q("#renameFolder").click()
         q("#aliasFolder").select_option("演员")
@@ -44,10 +49,10 @@ def exercise(port):
         q("#aliasForm .primary").click()
         expect(q("#folderDialog")).to_be_hidden()
         expect(q(".takeinfo")).to_contain_text("小雨 · 测试原话")
-        q(".takeDetail").click()
-        expect(q(".takeDetails")).to_contain_text("小雨 · 测试原话")
-        page.keyboard.press("Escape")
+        expect(q(".takeinfo").get_by_text("详情", exact=True)).to_have_count(0)
         page.reload()
+        expect(q(".takeText")).to_have_text(tagged)
+        q("#clearVoice").click()
         q("#find-clip").fill("小雨")
         expect(q(".clip-use")).to_have_count(2)
         q("#find-clip").fill("演员")
@@ -74,9 +79,21 @@ def exercise(port):
         q("#bOptions summary").filter(has_text="小雨").click()
         expect(q("#bOptions details[open] button")).to_have_count(2)
         q("#bOptions details[open] button").first.click()
+        voice = q("#bCast button span").first
+        expect(voice).to_contain_text("小雨 · 测试原话")
+        assert voice.evaluate("""el => {
+          const name = el.textContent;
+          el.textContent = '赛飞儿 · ' + '很长的参考原话'.repeat(20);
+          const box = el.getBoundingClientRect(), button = el.parentElement.getBoundingClientRect();
+          const fits = box.left >= button.left && box.right < button.right &&
+            el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis';
+          el.textContent = name;
+          return fits;
+        }""")
         q("#bSaveCast").click()
         expect(q("#bAssign")).to_be_hidden()
         expect(q("#side")).to_be_visible()
+        assert q("#side").bounding_box()["x"] < q("#bWork").bounding_box()["x"] < q("#bList").bounding_box()["x"]
         q("#directory").select_option(label="未归类")
         expect(q(".clip-row")).to_have_count(1)
         q(".clip-use").click()

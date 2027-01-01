@@ -835,43 +835,33 @@ body.dark #generate:active {
   transform: rotate(45deg);
   margin-top: -3px;
 }
-#results .take {
-  height: 74px;
-}
-.takeinfo { line-height: 20px; }
-.take-label .seed { margin-left: 10px; flex: none; color: var(--ink); }
-.takeDetail { margin-left: 10px; font-size: 12px; color: var(--accent); flex: none; height: 20px; }
-.takeDetails { width:min(600px,94vw); overflow-wrap:anywhere; white-space:pre-wrap }
-.takeDetails small { display:block; margin:3px 0 12px }
-#bTakes .bookMeta { overflow-wrap:anywhere; line-height:1.6 }
-#bTakes .bookMeta small { display:block }
-
-.take::before {
-  display: none;
-}
-.divider,
-.library .take {
-  border-top: 1px solid var(--line);
-}
-.takeinfo {
-  flex: 1 1 46%;
-  min-width: 0;
-  font-size: 13px;
-}
-.takeinfo b {
-  font-weight: 400;
-}
-.tone,
-.variant {
-  margin-left: 9px;
-}
-.takeID {
-  margin-right: 9px;
+#results {overflow-anchor:auto}
+#results .take {padding:7px 6px}
+.divider,.library .take {border-top:1px solid var(--line)}
+.takeinfo {min-width:0;flex:1;line-height:20px;font-size:13px;overflow-wrap:anywhere}
+.take-label,.takeRefs,.takeFacts {display:flex;gap:10px;align-items:baseline}
+.takeText {flex:1;min-width:0;white-space:pre-wrap;user-select:text;color:var(--ink)}
+.cueText {color:var(--accent)}
+.takeTime,.takeID,.takeRefs > small,.seed,.refIndex {flex:none;font-variant-numeric:tabular-nums}
+.takeActor {max-width:24%;font-weight:500}
+.takeRefs {gap:8px}
+.refLines {min-width:0;flex:1;display:grid}
+.refLines.multi {grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));column-gap:18px}
+.refLines small {min-width:0;white-space:pre-wrap}
+.refIndex {margin-right:6px;font-size:11px}
+.takeFacts {align-items:center;gap:8px;min-height:28px}
+.seed {color:var(--ink);user-select:text;min-width:95px}
+#bTakes .takeFacts {flex-wrap:wrap}
+#bTakes .takeFacts button:first-of-type {margin-left:auto}
+@media(max-width:650px){
+  .take-label {flex-wrap:wrap;row-gap:0}
+  .takeTime {width:100%;order:-1}
+  .takeFacts {gap:3px}
 }
 .wave {
   position: relative;
   height: 23px;
-  flex: 1 1 42%;
+  flex: 1;
   min-width: 0;
   cursor: pointer;
   background: var(--wave);
@@ -1162,12 +1152,6 @@ progress {
   .take .play {
     width: 23px;
   }
-  #results .takeinfo {
-    flex-basis: 50%;
-  }
-  .take .wave {
-    flex-basis: 18%;
-  }
   .switch,
   #counts {
     gap: 9px;
@@ -1447,20 +1431,6 @@ a:hover,
   #diagnostics {
     display: none;
   }
-}
-
-.take-label {
-  display: flex;
-  align-items: baseline;
-}
-.take-label b,.take-label .variant {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 52%;
-}
-.take-label .tone {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 #refpanel .head {
@@ -1793,9 +1763,12 @@ a:hover,
 
 /* Scripts use one scroll surface per pane, independent of the free-form editor. */
 body.inBook main > #side ~ .stack { display:none }
-#books { flex:1; min-height:0; display:grid; grid-template-columns:clamp(230px,20vw,340px) minmax(0,1fr) }
+#books { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) clamp(230px,20vw,340px) }
 #books aside, #bWork { display:flex; flex-direction:column; gap:12px; padding:18px 22px; min-height:0; min-width:0 }
-#books aside { background:var(--side); border-right:1px solid var(--line) }
+#books aside { background:var(--side); border-bottom:1px solid var(--line) }
+@media(min-width:991px) {
+  #books:not(.ordered) aside {order:1;border-bottom:none;border-left:1px solid var(--line)}
+}
 #bWork { overflow:auto; padding:22px clamp(18px,4vw,68px) }
 #books .row, #bImport .row { flex-wrap:wrap; gap:10px }
 #books select, #books input:not([type=checkbox]), #books textarea, #bImport textarea, #bImport select {
@@ -1832,7 +1805,6 @@ body.inBook main > #side ~ .stack { display:none }
 @media(max-width:780px) {
   #books {grid-template-columns:minmax(0,1fr);grid-template-rows:35% 65%}
   #books aside,#bWork {padding:8px 14px;gap:5px}
-  #books aside {border-bottom:1px solid var(--line);border-right:none}
   #books aside>.row {flex-wrap:nowrap}
   #bCount {display:none}
 }
@@ -1871,7 +1843,11 @@ body.inBook { height:100dvh; overflow:hidden }
 #bOptions {max-height:50vh;overflow:auto}
 #bOptions button {width:100%;display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;height:auto;padding:8px}
 #bOptions button:hover {background:var(--hover)}
-#bCast button {max-width:68%}
+#bCast label,#roles label {grid-template-columns:minmax(0,26%) minmax(0,1fr);gap:10px}
+button.voiceLabel {justify-content:flex-start;text-align:left;min-width:0}
+.voiceLabel span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.voiceLabel::after {content:'▾';flex:none}
+#bCast .voiceLabel::after,#roles .voiceLabel::after {margin-left:auto}
 #books { min-width:0 }
 #books aside,#bWork {padding:14px;gap:10px}
 #books .head {flex-wrap:wrap;height:auto}
@@ -1896,7 +1872,6 @@ body.inBook { height:100dvh; overflow:hidden }
 }
 
 #bOptions button small {display:block}
-#roles button {max-width:65%}
 #customCount:not([hidden]) {border-bottom:1px solid var(--accent)}
 #general strong {padding-top:12px;border-top:1px solid var(--line)}
 
