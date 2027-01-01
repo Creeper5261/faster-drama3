@@ -31,6 +31,7 @@ public:
     std::optional<Codes> sample(const Vec&);
     Vec feedback(const Codes&) const;
 private:
+    int device_;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

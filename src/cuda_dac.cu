@@ -1,4 +1,5 @@
 #include "cuda_dac.hpp"
+#include "audio_device.cuh"
 #include "cuda_common.cuh"
 #include "dac.hpp"
 #include <cuda_fp16.h>
@@ -390,12 +391,26 @@ struct CudaDac::Impl {
     }
 };
 
-CudaDac::CudaDac(const Model& model) : impl_(std::make_unique<Impl>(model)) {}
+CudaDac::CudaDac(const Model& model) : device_(gpu::audio_device()) {
+    gpu::AudioScope scope(device_);
+    impl_=std::make_unique<Impl>(model);
+}
 CudaDac::CudaDac(CudaDac& source, ShareWeights)
-    : impl_(std::make_unique<Impl>(source.impl_->model,source.impl_->weights)) {}
-CudaDac::~CudaDac() = default;
-void CudaDac::reset() { impl_->reset(); }
-Vec CudaDac::decode(const std::vector<Codes>& frames) { return impl_->decode(frames); }
+    : device_(source.device_) {
+    gpu::AudioScope scope(device_);
+    impl_=std::make_unique<Impl>(source.impl_->model,source.impl_->weights);
+}
+CudaDac::~CudaDac() {
+    gpu::release_audio(device_,impl_);
+}
+void CudaDac::reset() {
+    gpu::AudioScope scope(device_);
+    impl_->reset();
+}
+Vec CudaDac::decode(const std::vector<Codes>& frames) {
+    gpu::AudioScope scope(device_);
+    return impl_->decode(frames);
+}
 size_t CudaDac::budget(const Model&, size_t) {
     // Fixed decoder: 384 MiB FP16, 48 MiB activations and history,
     // with additional headroom for cuBLAS workspace and allocator rounding.

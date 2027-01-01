@@ -1,5 +1,6 @@
 #include "numeric_trace.hpp"
 #include "cuda_speech.hpp"
+#include "audio_device.cuh"
 #include "prompt_audio.hpp"
 #include "cuda_common.cuh"
 #include "cuda_attention.cuh"
@@ -615,14 +616,22 @@ struct CudaSpeech::Impl {
 };
 
 CudaSpeech::CudaSpeech(const Model& m, uint32_t seed, Sampling s, std::span<const int> ids, size_t positions, bool compact)
-    : impl_(std::make_unique<Impl>(m, positions, compact)) {
+    : device_(gpu::audio_device()) {
+    gpu::AudioScope scope(device_);
+    impl_=std::make_unique<Impl>(m, positions, compact);
     reset(seed, s, ids);
 }
 CudaSpeech::CudaSpeech(CudaSpeech& source, ShareWeights tag)
-    : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
-CudaSpeech::~CudaSpeech() = default;
+    : device_(source.device_) {
+    gpu::AudioScope scope(device_);
+    impl_=std::make_unique<Impl>(*source.impl_,tag);
+}
+CudaSpeech::~CudaSpeech() {
+    gpu::release_audio(device_,impl_);
+}
 
 void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
+    gpu::AudioScope scope(device_);
     check(cudaStreamSynchronize(impl_->stream));
     impl_->sampler = Sampler(seed, s);
     for (int token : ids) impl_->sampler.observe(prompt_history(token));
@@ -634,6 +643,7 @@ void CudaSpeech::reset(uint32_t seed, Sampling s, std::span<const int> ids) {
 Sampler& CudaSpeech::sampler() { return impl_->sampler; }
 #ifdef FD3_NUMERIC_TRACE
 void CudaSpeech::dump_numeric(std::ostream& out, size_t frame) {
+    gpu::AudioScope scope(device_);
     const auto& heads = impl_->raw_heads;
     for (size_t i = 0; i < heads.size(); ++i)
         numeric_row(out, "head", frame, int(i), heads[i]);
@@ -647,14 +657,17 @@ void CudaSpeech::dump_numeric(std::ostream& out, size_t frame) {
 #endif
 
 void CudaSpeech::prefill(const Vec& hidden, std::span<const Codes> pair) {
+    gpu::AudioScope scope(device_);
     impl_->prefill(std::span<const Vec>(&hidden, 1),pair);
 }
 
 void CudaSpeech::prefill_batch(std::span<const Vec> rows, std::span<const Codes> audio) {
+    gpu::AudioScope scope(device_);
     impl_->prefill(rows,audio);
 }
 
 std::array<float*,13> CudaSpeech::kv_pages() const {
+    if (device_>=0) throw std::logic_error("KV lease requires a local Tower");
     static_assert(layers==13 && kv_stride==1024);
     std::array<float*,layers> pages{};
     for (int i=0;i<layers;++i) pages[i]=impl_->layer[i].cache;
@@ -667,6 +680,7 @@ size_t CudaSpeech::prefix_floats(size_t n) const {
 }
 
 void CudaSpeech::save_prefix(std::span<float> dest) {
+    gpu::AudioScope scope(device_);
     auto& t=*impl_;
     if (t.previous || t.pending || dest.size()!=prefix_floats(t.pos))
         throw std::logic_error("invalid Tower prefix state");
@@ -677,6 +691,7 @@ void CudaSpeech::save_prefix(std::span<float> dest) {
 }
 
 void CudaSpeech::restore_prefix(size_t n, std::span<const float> src) {
+    gpu::AudioScope scope(device_);
     auto& t=*impl_;
     if (t.pos || t.previous || t.pending || src.size()!=prefix_floats(n))
         throw std::logic_error("expected reset and saved Tower prefix");
@@ -688,14 +703,17 @@ void CudaSpeech::restore_prefix(size_t n, std::span<const float> src) {
 }
 
 std::optional<Codes> CudaSpeech::begin_frame(const Vec& hidden) {
+    gpu::AudioScope scope(device_);
     return impl_->step(hidden, Impl::Step::begin);
 }
 
 Codes CudaSpeech::finish_frame() {
+    gpu::AudioScope scope(device_);
     return impl_->step({}, Impl::Step::finish).value();
 }
 
 std::optional<Codes> CudaSpeech::sample(const Vec& hidden) {
+    gpu::AudioScope scope(device_);
     return impl_->step(hidden, Impl::Step::full);
 }
 
