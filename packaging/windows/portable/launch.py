@@ -125,10 +125,6 @@ def stop(child):
         child.wait(timeout=5)
 
 
-class StartupFailed(RuntimeError):
-    pass
-
-
 def preferred_port(data):
     """Reuse the browser origin for IndexedDB when this installation's port is free."""
     try:
@@ -156,20 +152,32 @@ def serve(args, address, options):
         Thread(target=watch, daemon=True).start()
     # Keep the existing server CLI (including its local library resolution).
     # Only the launcher handles Ctrl+C. Closing its pipe asks the child to stop.
-    child = subprocess.Popen([APP / "bin/fd3-server.exe", "--exit-on-stdin-eof", *args],
+    child = subprocess.Popen([APP / "bin/fd3-server.exe", "--exit-on-stdin-eof", "--preview-startup", *args],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
         ready = child.stdout.readline()
         if not ready:
-            raise StartupFailed("服务未能启动，请查看上面的错误信息。")
-        port = json.loads(ready)["port"]
+            raise RuntimeError("服务未能启动，请查看上面的错误信息。")
+        event = json.loads(ready)
+        port = event["port"]
+        shown = event.get("ready") is False
+        if shown:
+            print("正在预热引擎…", flush=True)
+            show(port, options.browser)
+            line = child.stdout.readline()
+            if not line:
+                raise RuntimeError("引擎预热时退出，请查看上面的错误信息。")
+            event = json.loads(line)
+            if not event.get("ready") or event.get("port") != port:
+                raise RuntimeError("未收到引擎就绪确认。")
         tmp = address.with_suffix(".tmp")
         tmp.write_text(str(port), encoding="ascii")
         tmp.replace(address)
         (address.parent / "last-port").write_text(str(port), encoding="ascii")
         print("引擎已就绪。请保留这个窗口，按 Ctrl+C 停止服务。", flush=True)
-        show(port, options.browser)
+        if not shown:
+            show(port, options.browser)
         while not stopping.wait(0.5):
             if child.poll() is not None:
                 raise RuntimeError(f"服务已退出，退出码 {child.returncode}")
@@ -205,20 +213,16 @@ def launch(options):
         model, asr = prepare(MODELS, source)
 
         print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
-        args = ["-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
+        serve(["-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
                "--preview-library", str(APP.parent / "voices"),
-               "--vram", "4G", "--compact-tower"]
-        try:
-            serve([*args, "--sessions", "2"], address, options)
-        except StartupFailed:
-            print("双路启动失败，正在尝试单路…", flush=True)
-            serve(args, address, options)
+               "--vram", "4G", "--compact-tower", "--sessions", str(options.sessions)], address, options)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", dest="browser", action="store_false")
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--sessions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--exit-on-stdin-eof", action="store_true")
     print("faster-drama3  ·  Built with Fish Audio", flush=True)
     print("仅使用已获授权的声音。使用须遵守 models 目录内的模型许可及使用限制。", flush=True)

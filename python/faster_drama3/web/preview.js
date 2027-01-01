@@ -99,11 +99,12 @@ function translate() {
 
 function renderEngine() {
   const phase = health?.residency?.phase;
+  const warming = health?.warmup?.phase === 'warming';
   const idle = health?.residency?.idle_s;
   const cuda = health?.placement?.device === 'cuda';
   const fixed = $('fixed-policy');
   policy.hidden = !cuda || !health.idle_control;
-  policy.disabled = !!job;
+  policy.disabled = !!job || warming;
   if (job !== 'policy') policy.value = idle == null ? 'resident' : 'idle';
   fixed.hidden = !cuda || health.idle_control;
   fixed.textContent = idle == null ? t('Keep in VRAM', '常驻显存')
@@ -112,12 +113,15 @@ function renderEngine() {
   const offline = health === null || health?.ready === false;
   const missing = !voice.value && !clip;
   $('warmup').disabled = !health?.ready || idle === 0 || !!job || missing;
-  $('speak-start').disabled = !!job || offline || missing;
+  $('speak-start').disabled = !!job || !health?.ready || missing;
+  $('speak-start').setAttribute('aria-busy', String(warming));
+  countLabel();
   $('import').disabled = $('count').disabled = !!job;
   for (const id of ['use-clip', 'append-clip', 'insert-cue', 'update-clip']) $(id).disabled = !!job;
-  $('next-batch').disabled = $('reroll').disabled = !!job || offline || missing;
+  $('next-batch').disabled = $('reroll').disabled = !!job || !health?.ready || missing;
   let state = 'busy', label;
   if (health === undefined) label = t('Connecting…', '连接中…');
+  else if (warming) label = t('Warming up…', '预热中');
   else if (offline) {
     state = 'offline';
     label = t('Engine offline', '引擎未连接');
@@ -152,7 +156,8 @@ async function refreshEngine() {
     clearTimeout(timeout);
     if (pending === probe) {
       renderEngine();
-      if (!document.hidden) refreshTimer = setTimeout(refreshEngine, 5000);
+      if (!document.hidden) refreshTimer = setTimeout(refreshEngine,
+        health?.warmup?.phase === 'warming' ? 250 : 5000);
     }
   }
 }
@@ -311,7 +316,8 @@ function reuse(prompt, seed) {
 
 function countLabel() {
   $('count').ariaLabel = t('Takes', '生成数量');
-  $('speak-start').textContent = $('count').value === '1' ? t('Generate & play', '生成并播放') : t('Generate takes', '批量生成');
+  $('speak-start').textContent = health?.warmup?.phase === 'warming' ? t('Warming up…', '预热中')
+    : $('count').value === '1' ? t('Generate & play', '生成并播放') : t('Generate takes', '批量生成');
 }
 $('count').onchange = countLabel;
 
@@ -335,7 +341,7 @@ async function requestAudio(body, signal) {
 }
 
 async function preview(action) {
-  if (job) return;
+  if (job || (action !== 'transcribe' && !health?.ready)) return;
   clearTimeout(noticeTimer);
   const speak = action === 'speak';
   const count = Number($('count').value);

@@ -17,6 +17,7 @@ public:
     Vec decode(const std::vector<Codes>& frames);
 
 private:
+    friend class CudaReference;
     struct Attention {
         size_t position = 0;
         std::deque<Vec> kv;

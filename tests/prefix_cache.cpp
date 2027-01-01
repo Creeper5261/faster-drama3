@@ -108,4 +108,18 @@ int main() {
     } catch (int e) { check(e==3); }
     follower.join();
     check(computed==2 && cache.restore(a,read) && cache.restore(b,read));
+
+    // The page preparation worker must finish before the entry is filled
+    // or discarded, even when prompt evaluation throws.
+    constexpr size_t words=(16u<<20)/sizeof(float);
+    cache.reset(17u<<20);
+    try {
+        cache.share(a,words,read,[]{ throw 4; },fill);
+        std::abort();
+    } catch (int e) { check(e==4); }
+    check(!cache.stats().bytes);
+    check(!cache.share(a,words,read,compute,fill));
+    check(cache.restore(a,[](std::span<const float> src) {
+        check(src.size()==words && std::all_of(src.begin(),src.end(),[](float v){ return v==3.f; }));
+    }));
 }

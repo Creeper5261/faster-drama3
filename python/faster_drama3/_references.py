@@ -283,6 +283,9 @@ class TranscriptionQueue:
             self.wake.clear()
             while not self.stop.is_set():
                 try:
+                    if getattr(server, "warming", False):
+                        self.stop.wait(.2)
+                        continue
                     state = server.pool.state()
                     if state.get("active") or state.get("waiting") or not server.asr_lock.acquire(timeout=.2):
                         self.stop.wait(.2)

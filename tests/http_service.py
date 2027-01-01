@@ -18,13 +18,13 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from faster_drama3 import Busy, Error, Finish, Placement, Pool
-from faster_drama3.server import Server, _parser, _run
+from faster_drama3.server import Server, _parser, _prepare_icl, _run, _warmup_mode
 
 
 SPEECH = "/v1/audio/speech"
@@ -233,6 +233,82 @@ with Server(Engine()) as server:
             finally:
                 server.shutdown()
                 os.close(read_fd)
+
+    def test_startup_exposes_preview_without_admitting_requests(self):
+        with Server(None, startup_slots=3) as server:
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
+            worker.start()
+            try:
+                port = server.server_port
+                instance = server.instance_id
+                self.assertEqual(request(port, "GET", "/")[0], 200)
+                self.assertEqual(request(port, "GET", VOICES)[2]["voices"][0]["id"], "default")
+                for mode in ("calibration", "prefault"):
+                    if mode == "prefault":
+                        server.pool = self.engine
+                        server.warmup = dict(phase="warming", mode=mode)
+                    code, headers, state = request(port, "GET", "/health")
+                    self.assertEqual((code, state["ready"], state["instance_id"]), (503, False, instance))
+                    self.assertEqual(state["warmup"], dict(phase="warming", mode=mode))
+                    self.assertEqual(headers["Retry-After"], "1")
+                    for verb, path in (("POST", SPEECH), ("POST", "/preview/residency"),
+                                       ("PUT", VOICES + "/tester"), ("DELETE", VOICES + "/tester")):
+                        code, headers, problem = request(port, verb, path, RAW)
+                        self.assertEqual((code, headers["Retry-After"], problem["error"]["code"]),
+                                         (503, "1", "warming_up"))
+                self.assertFalse(self.engine.calls)
+                server.warmup = dict(phase="ready", mode="prefault", elapsed_ms=20)
+                state = request(port, "GET", "/health")[2]
+                self.assertTrue(state["ready"])
+                self.assertEqual(state["warmup"]["elapsed_ms"], 20)
+                self.assertEqual(request(port, body=RAW)[2], PCM)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_startup_policy_and_legacy_fallback(self):
+        plan = SimpleNamespace(device="cuda", slots=11, expert_format="Q4_K")
+        pool = SimpleNamespace(placement=plan)
+        with patch.dict(os.environ, {"FD3_SSD_MAPPED": "0", "FD3_SSD_DIR": ""}), \
+                patch("faster_drama3.server._prefault_room", return_value=True) as room:
+            def mode(**kw):
+                return _warmup_mode(pool, kw.get("mode", "auto"), kw.get("preload", False),
+                                    kw.get("idle_s"), kw.get("cache"))
+            self.assertEqual(mode(), "prefault")
+            for opts in (dict(mode="off"), dict(cache=0), dict(cache=128), dict(idle_s=0)):
+                self.assertEqual(mode(**opts), "off")
+            for opts in (dict(mode="prefix"), dict(preload=True)):
+                self.assertEqual(mode(**opts), "prefix")
+            with patch.dict(os.environ, {"FD3_SSD_MAPPED": "1"}):
+                self.assertEqual(mode(), "prefix")
+            with patch.object(plan, "expert_format", "Q8_0"):
+                self.assertEqual(mode(), "prefix")
+            with patch.object(plan, "slots", 256):
+                self.assertEqual(mode(), "prefix")
+            room.return_value = False
+            self.assertEqual(mode(), "prefix")
+            plan.device = "cpu"
+            self.assertEqual(mode(), "off")
+
+        lane = Mock(reusable=True)
+
+        @contextmanager
+        def reserve():
+            yield lane
+
+        pool.reserve = reserve
+        lane._lib = object()
+        self.assertEqual(_prepare_icl(pool, "prefix"), "off")
+        lane.warmup_icl.assert_not_called()
+        lane._lib = SimpleNamespace(fd3_warmup_icl=True)
+        lane.warmup_icl.side_effect = [Error("memory pressure"), None]
+        self.assertEqual(_prepare_icl(pool, "prefault"), "prefix")
+        self.assertEqual([c.kwargs for c in lane.warmup_icl.call_args_list], [{"prefault": True}, {}])
+        lane.warmup_icl.side_effect = Error("incompatible")
+        self.assertEqual(_prepare_icl(pool, "prefix"), "off")
+        lane.reusable = False
+        with self.assertRaises(Error):
+            _prepare_icl(pool, "prefault")
 
     def test_startup_does_not_accept_connections_before_voice_registration(self):
         # TCP connects placed on the listen backlog during WAV encoding

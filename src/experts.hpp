@@ -31,10 +31,12 @@ struct HostWeights {
 // CPU and GPU always consume the eight selected IDs in router order.
 class Experts {
 public:
-    static constexpr size_t max_prompt_pairs = 32*8;
+    static constexpr int prompt_limit = 48;
+    static constexpr size_t max_prompt_pairs = prompt_limit*8;
     Experts(const Model&, int cpu_layers, int slots, bool adaptive, uint32_t flags);
     Experts(Experts& source, ShareWeights);
     ~Experts();
+    bool uses_ssd() const;
     void rank_experts(std::span<const uint32_t> counts);
     static size_t budget(const Model&, int cpu_layers, int slots);
     // Wall time visible to the dispatch thread. Device work can overlap
@@ -48,23 +50,29 @@ public:
     // Append the resident branch to a single-row Backbone graph.
     void capture(int layer, const float* logits, const float* input, const Dispatch*, CUstream_st* stream,
                  const unsigned char* next, int bytes);
-    void resize_team(unsigned active);
+    void resize_team(unsigned active, bool prefill);
+    bool wide_prefill() const;
     void plan(int position, std::ostream* trace, Dispatch&);
     void dac_active(bool active);
     int borrow(const KvLease::Pages&,int limit,int position,std::ostream*);
     int release(int position,std::ostream*);
     void freeze_hot();
     bool frozen() const;
+    bool mixed_prefix() const;
     bool resident(int layer) const;
     // Copy the frozen table once. The bank itself belongs to the shared model.
     struct ResidentBank { const unsigned char* data; bool q8; };
+    struct SharedOutput { const float* gate; float* values; };
     ResidentBank resident_bank(int* table, CUstream_st*);
     static constexpr int group_words=3200; // float words per (session, rank)
     static void capture_group(ResidentBank bank, const int* table, int count,
                               const float* logits, const float* input, float* residual,
-                              float* workspace, CUstream_st*, bool paired, unsigned* stats);
+                              float* workspace, CUstream_st*, bool paired, unsigned* stats, SharedOutput);
     void capture_resident(int layer, const float* logits, const float* input,
-                          float* residual, float* destination, CUstream_st*);
+                          float* residual, float* destination, CUstream_st*, SharedOutput,
+                          const unsigned char* down, const float* activation);
+    void resident_prompt(int layer, int count, const float* logits, const float* input,
+                         float* residual, CUstream_st*, SharedOutput);
     void batch(int layer, int count, const float* inputs, const int* ids, const float* probs,
                float* residuals, const float* device_inputs, Timing* timing=nullptr);
     void report(std::ostream&) const;

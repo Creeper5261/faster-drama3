@@ -43,7 +43,67 @@ Each routed expert uses 3.1875 MiB in Q8_0 versus 1.6875 MiB in Q4_K. With a fix
 
 The [CLI](../src/main.cpp) and [Python bindings](../python/faster_drama3/_native.py) call the same [C API](../include/fd3.h). The server manages request admission and voice selection. The native session builds the prompt, runs the backbone and Tower, and decodes audio into PCM packets.
 
-A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
+A reference adds encoded audio and its transcript to the prompt. The first use computes a prefix. After expert calibration, partial CUDA plans run this prefix in pairs of causal tiles. The GPU handles resident ranks while CPU workers compute the rest. Both paths merge the eight results in router order. Feedback scheduling and the opt-in SSD cache retain their own policies. Reusing that prefix saves work when the target line changes. A new reference needs its own state. Keep the process alive across lines to benefit from reuse.
+
+For an automatic CUDA session, set `FD3_CUDA_REFERENCE=1` before starting the process to try GPU encoding of WAVs up to 192 codec frames (about 8.9 seconds). A fully resident expert bank needs a further 1,280 MiB in the plan. A partially resident session with at least 384 positions and no scheduling overrides streams the encoder through 77 MiB of idle Backbone history. Each fork borrows its own history, including during concurrent encoding. Set `FD3_CUDA_REFERENCE=stream` to allow only this path without reserving a resident encoder. Before the first generation it uses temporary memory instead. The session keeps its expert slots. Other plans and longer clips use the CPU encoder.
+
+Call `Session.cuda()` before `encode_wav_bytes()` or pass inline references to a running CUDA pool. A managed pool registers named voices on its CPU owner so registration can run while the GPU is busy or suspended.
+
+```python
+from pathlib import Path
+from time import perf_counter
+from faster_drama3 import cuda_pool
+
+audio = Path("reference.wav").read_bytes()
+with cuda_pool("drama3.gguf", positions=512, vram_mib=4096, compact_tower=True) as pool:
+    for text in ["Is the train here yet?", "I can see it now."]:
+        packets = []
+        start = perf_counter()
+
+        def receive(pcm):
+            if not packets:
+                print("First PCM (ms)", round((perf_counter() - start) * 1000))
+            packets.append(pcm)
+
+        pool.speak(text, receive, references=[(audio, "This is my reference line.")],
+                   seed=17, max_frames=192)
+```
+
+Replace the transcript with the words spoken in your WAV. This measures from an in-memory request to the first packet. The second call can reuse both the encoded audio and the reference prefix.
+
+### Service startup
+
+The Windows bundle starts one stream by default. Run `启动配音.cmd --sessions 2` to share the model between two streams. You can edit text during startup. The Generate button becomes available when the service is ready. The separate Warm up button still runs a short sample for the selected voice.
+
+After calibration, `fd3-server` prepares the shared ICL instruction once across all CUDA sessions. The default `--icl-warmup auto` can also touch mapped Q4_K expert and encoder weights when the host has enough spare RAM. The pages are reclaimable. Use `--icl-warmup prefix` to skip the page walk or `--icl-warmup off` to keep only normal calibration. CPU, release-after-use, and caches smaller than 132 MiB skip this step. Preparation needs no reference or target text. The service defaults to streamed CUDA reference encoding on supported plans. Set `FD3_CUDA_REFERENCE=0` to use CPU encoding.
+
+During startup, the preview can read `/health` with HTTP 503, `ready: false` and `warmup.phase: "warming"`. Premature synthesis requests receive `warming_up` with `Retry-After: 1`. Wait for HTTP 200 and `ready: true`. The final `warmup.mode` reports `prefault`, `prefix` or `off`. Its `elapsed_ms` excludes model loading and ordinary expert calibration. A standalone server still prints its first stdout line when ready.
+
+### Warm up before a voice arrives
+
+A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. Prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.
+
+To use GPU reference encoding on supported plans, set `FD3_CUDA_REFERENCE=1` before starting Python. On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
+
+```python
+from faster_drama3 import Session
+
+with Session("drama3.gguf") as session:
+    session.cuda(positions=512, vram_mib=4096, compact_tower=True)
+    session.speak("Warm up the engine.", lambda _: None, max_frames=48)
+    session.warmup_icl()
+    # The voice and the target can arrive after warmup.
+    codes = session.encode_wav("reference.wav")
+    session.set_references([("This is my reference line.", codes)])
+    packets = []
+    session.speak("A new line.", packets.append, seed=901, max_frames=160)
+```
+
+If the host has room for all routed weights, use `session.warmup_icl(prefault=True)` to touch their existing mapping and the reference encoder before accepting traffic. This can add seconds to startup and substantially increase the process working set. Pages remain reclaimable. Leave it off on memory-constrained hosts or containers. SSD mode rejects this option. The native equivalent is `fd3_warmup_icl(model, FD3_ICL_PREFAULT)`. Use `0` for the checkpoint alone.
+
+The trace reports `icl_header reused=N` separately from reuse of the complete voice prefix. Time startup separately from the first WAV request.
+
+Set `FD3_TRACE_REFERENCE=1` for a per-encode diagnostic on stderr. `temporary` and `history` identify streamed CUDA, `resident` uses cached CUDA weights and `cpu` identifies fallback on a CUDA handle. Run `python tests/cuda_reference.py model.gguf sample.wav --vram-mib 4096` with the built library and SDK to compare all ten books against CPU on your device. A partial plan also checks A → B → A against uncached generation, including output codes, termination and PCM packets. Add `--siblings` to test simultaneous encodes and cross-session prefix reuse.
 
 ## Plan for the prompt as well as the output
 

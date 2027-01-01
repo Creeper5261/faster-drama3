@@ -11,6 +11,7 @@ public:
     static size_t budget(const Model&, size_t positions);
     Vec decode(const std::vector<Codes>&);
 private:
+    int device_;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
