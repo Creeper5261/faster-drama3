@@ -2015,6 +2015,8 @@ body :is(#generate, #books #bRun, .prefs button.primary, button.cuePrimary):enab
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 #books .bookActions { gap: 6px }
+.bookListen { display:flex; align-items:center; gap:4px }
+#books #bListenMode { font-size:13px; padding:3px 5px; min-height:29px }
 .bookActions button { color: var(--ink) }
 :is(#addLine,#clearVoice,#bClear,#cleanup,.danger):enabled:hover { color: #d44343 }
 .bookActions button:enabled:hover { color: var(--accent) }

@@ -774,7 +774,7 @@ export function books(h) {
     url = null;
     player.removeAttribute('src');
     $('Listen').textContent = '连续试听';
-    $('Listen').title = '从当前句开始按顺序播放已选录音';
+    $('Listen').title = '从当前句开始，按所选试听模式顺序播放';
   }
   async function play(n, take, id, at = 0) {
     const blob = await audio(n, take);
@@ -788,12 +788,14 @@ export function books(h) {
     catch (e) { if (id === playId) throw e; }
     if (id === playId && current !== n) go(n,true);
   }
+  $('ListenMode').onchange = stopAudio;
   click('Listen', () => listen());
   async function listen(selected) {
     const was = $('Listen').textContent === '停止试听';
     stopAudio();
     if (was && !selected) return;
     const remaining = selected || visible.slice(Math.max(0, visible.indexOf(current)));
+    const latest = $('ListenMode').value === 'latest';
     const seq = remaining.filter((i) => rows[i].pick);
     if (seq.length < remaining.length)
       message('连续试听将跳过 ' + (remaining.length - seq.length) + ' 句未选录音的台词');
@@ -807,7 +809,18 @@ export function books(h) {
       if (cursor === seq.length) return stopAudio();
       const n = seq[cursor++];
       try {
-        await play(n, rows[n].pick, id);
+        let take = rows[n].pick;
+        if (latest) {
+          // Resolve one sentence at a time. Old books have no round metadata.
+          const data = await api('takes', { book, n });
+          if (id !== playId) return;
+          const newest = data.takes.find(t => !t.continuous && t.text === rows[n].text);
+          if (newest) {
+            const first = newest.round && data.takes.find(t => t.round === newest.round && t.first);
+            take = (first || newest).id;
+          }
+        }
+        await play(n, take, id);
       } catch (e) {
         if (id === playId) {
           stopAudio();
@@ -1016,7 +1029,10 @@ export function books(h) {
               task = taskFor(n, job.end);
             const seed = (job.seed + index) >>> 0;
             const result = await h.generate({ ...task, seed, retrySilent: job.retrySilent }, index === streamIndex ? monitor.chunk : null, job.total);
-            return { n, audio: await h.encode(result.audio), info: { ...task, seed, peaks:Array.from(result.peaks), ...result.metadata } };
+            return { n, audio: await h.encode(result.audio), info: {
+              ...task, seed, round: job.token, first: index % job.copies === 0,
+              peaks: Array.from(result.peaks), ...result.metadata,
+            } };
           }),
         );
         for (const result of results) {

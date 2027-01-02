@@ -218,7 +218,7 @@
         <small id="bCount"></small>
       </aside>
       <section id="bWork">
-        <div class="head"><h2 id="bTitle">批量配音</h2><div class="row bookActions"><button id="bVoices">分配声音</button><button id="bListen">连续试听</button><button id="bExport">导出作品</button></div></div>
+        <div class="head"><h2 id="bTitle">批量配音</h2><div class="row bookActions"><button id="bVoices">分配声音</button><div class="bookListen"><select id="bListenMode" aria-label="连续试听版本" title="最新一轮听每句这一轮生成的第一条；已选版本听星标录音"><option value="latest">最新一轮</option><option value="picked">已选版本</option></select><button id="bListen">连续试听</button></div><button id="bExport">导出作品</button></div></div>
         <small id="bStatus" role="status"></small>
         <div id="bEmpty"><strong>从一份文稿开始</strong><br>拖入文件，或点「导入台词」粘贴对话。<br>TXT、MD、CSV、TSV、JSON、JSONL、SRT、VTT、ASS</div>
         <div id="bControls" hidden>
@@ -231,7 +231,7 @@
           <div class="row" id="bBatch"><select id="bScope" aria-label="生成范围"><option value="all">全部台词</option><option value="missing">仅补未生成</option><option value="filtered">筛选结果</option><option value="role">当前角色</option><option value="continuous">多角色连续生成</option></select>
             <label id="bToLabel" hidden>从本句到第 <input type="number" id="bTo" min="1"> 句</label><label><input type="checkbox" id="bAuto">自动连听</label><button id="bRun" class="primary">批量生成</button><button id="bPause" hidden>暂停</button><button id="bCancel" hidden>结束任务</button><small id="bProgress"></small></div>
           <small id="bHint"></small>
-          <div class="head"><h2>本句版本</h2><small>★ 用于连续试听和合并导出</small></div>
+          <div class="head"><h2>本句版本</h2><small>★ 用于合并导出和「已选版本」试听</small></div>
           <audio id="bPlayer" controls preload="none"></audio>
           <div id="bTakes"></div>
         </div>

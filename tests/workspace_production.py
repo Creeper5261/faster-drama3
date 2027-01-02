@@ -178,6 +178,30 @@ def exercise(port):
         assert not calls[-3].get("references")
         assert calls[-2]["references"][0]["transcript"] == "林晓"
         expect(q("#bTakes .row").last).to_contain_text("已选")
+        q("#bCopies").select_option("2")
+        q("#bRun").click()
+        expect(q("#bTakes .row")).to_have_count(5)
+        expect(q("#bRun")).to_be_enabled()
+        page.reload()
+        q("#booksTab").click()
+        expect(q("#bTakes .row")).to_have_count(5)
+        played = []
+
+        def audios(req):
+            if req.url.endswith("/preview/books") and req.post_data_json.get("action") == "audio":
+                played.append(req.post_data_json["take"])
+
+        page.on("request", audios)
+        q("#bListen").click()
+        expect(q("#bPosition")).to_contain_text("003 / 3")
+        expect(q("#bListen")).to_have_text("连续试听")
+        assert played == [10, 12, 14], played
+        q("#bList button").first.click()
+        q("#bListenMode").select_option("picked")
+        q("#bListen").click()
+        expect(q("#bPosition")).to_contain_text("003 / 3")
+        expect(q("#bListen")).to_have_text("连续试听")
+        assert played[3:] == [1, 2, 3], played
         assert not errors, errors
         browser.close()
 
