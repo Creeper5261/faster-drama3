@@ -404,7 +404,7 @@ export function books(h) {
       done = rows.reduce((n, r) => n + Number(!!r.pick), 0);
       current = opts.index || 0;
       $('Copies').value = opts.job?.copies || h.defaults();
-      $('Scope').value = opts.job?.scope || 'missing';
+      $('Scope').value = opts.job?.scope || 'all';
       $('Scope').onchange();
       $('Empty').hidden = true;
       $('Controls').hidden = false;
@@ -848,6 +848,7 @@ export function books(h) {
           await api('pick', { book, n, take: t.id });
           if (!row.pick) done++;
           row.pick = t.id;
+          lock();
           counter();
           paint(true);
           await takes();
@@ -873,9 +874,14 @@ export function books(h) {
     $('Controls').hidden = !visible.length && !busy && !job;
     if (book) $('Empty').hidden = !!visible.length || busy || !!job;
     if (job) {
-      $('Scope').value = job.scope || 'missing';
+      $('Scope').value = job.scope || 'all';
       $('Copies').value = job.copies;
     }
+    // A completed book is still a valid batch. Only explicit gap filling skips picks.
+    const missing = $('Scope').querySelector('option[value=missing]');
+    missing.disabled = done === rows.length;
+    missing.textContent = '仅补未生成（' + (rows.length - done) + ' 句）';
+    if (!job && missing.disabled && $('Scope').value === 'missing') $('Scope').value = 'all';
     $('Run').textContent = generation ? '生成中' : job ? '继续生成' : '批量生成';
     $('Pause').hidden = !generation;
     $('Cancel').hidden = generation || !job;
@@ -887,7 +893,7 @@ export function books(h) {
     $('Auto').parentElement.hidden = c;
     $('Hint').textContent = c
       ? '按原稿顺序合成一段，需给不同角色分配不同录音。成品保存在起始句，可单独下载。'
-      : '';
+      : '每次生成都会追加新录音，保留原录音和已选版本。';
   };
   function taskFor(n, end) {
     const r = rows[n],
@@ -949,7 +955,7 @@ export function books(h) {
       taskFor(current, end);
     }
     return {
-      scope: scope === 'one' ? 'filtered' : scope,
+      scope: scope === 'one' ? $('Scope').value : scope,
       token: crypto.randomUUID(),
       ids,
       end,

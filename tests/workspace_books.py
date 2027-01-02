@@ -231,6 +231,8 @@ def exercise(port):
         q("#bOne").click()
         expect(q("#bTakes .row")).to_have_count(2)
         expect(q("#bTakes .wave svg")).to_have_count(2)
+        expect(q("#bRun")).to_be_enabled()
+        expect(q("#bScope")).to_have_value("all")
         q("#bTakes .row").first.get_by_text("☆ 选用").click()
         expect(q("#bTakes .row").first).to_contain_text("已选")
         page.reload()
@@ -259,6 +261,20 @@ def exercise(port):
             assert records[1]["from_ms"] - records[0]["to_ms"] == 500
             with wave.open(io.BytesIO(z.read("合并.wav"))) as f:
                 assert round(f.getnframes() * 1000 / 44100) == records[-1]["to_ms"]
+        page.reload()
+        q("#booksTab").click()
+        expect(q("#bCount")).to_contain_text("已选 3 / 3")
+        q("#bAuto").uncheck()
+        q("#bList button").first.click()
+        q("#bText").fill("只补这一句")
+        q("#bEdit").click()
+        expect(q("#bCount")).to_contain_text("已选 2 / 3")
+        q("#bScope").select_option("missing")
+        q("#bRun").click()
+        expect(q("#bCount")).to_contain_text("已选 3 / 3")
+        expect(q("#bScope")).to_have_value("all")
+        q("#bNext").click()
+        expect(q("#bTakes .row")).to_have_count(1)
         assert not errors, errors
         browser.close()
 
