@@ -110,7 +110,42 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       ' 条参考计算，每条最多约 ' + (frames*2048/44100).toFixed(2) + ' 秒。';
   }
   $('refSeconds').oninput = $('positions').oninput = refHint;
-  $('savePrefs').onclick = async () => {
+  function engineValues() {
+    const cpu = device.value === 'cpu';
+    return {
+      model: $('modelFile').value, device: device.value,
+      positions: +$('positions').value, parallel: cpu ? 1 : +lanes.value,
+      vram: cpu ? 0 : budget.value === '-1' ? +cap.value : +budget.value,
+    };
+  }
+  let baseline;
+  function changed() {
+    return baseline && JSON.stringify(engineValues()) !== baseline;
+  }
+  function updateSave() {
+    $('savePrefs').textContent = changed() ? '保存并重新加载引擎' : '保存偏好';
+    $('savePrefs').title = changed() ? '保存所有设置，并重新加载所选模型' : '保存所有偏好';
+  }
+  $('settings').addEventListener('cancel', e => {
+    if ($('savePrefs').disabled) e.preventDefault();
+  });
+  $('engineForm').addEventListener('input', updateSave);
+  $('engineForm').addEventListener('change', updateSave);
+  $('savePrefs').onclick = () => apply(false);
+  async function apply(force) {
+    if ($('savePrefs').disabled) return;
+    const reload = force || changed();
+    const form = $('engineForm');
+    const status = $('prefStatus');
+    if (reload) {
+      page('compute');
+      if (busy() || $('engineControls').disabled) {
+        status.textContent = '请等引擎就绪、队列完成后再保存';
+        return;
+      }
+      if (!form.reportValidity()) return;
+    }
+    const request = reload && engineValues();
     if (!$('refSeconds').validity.valid) {
       page('imports');
       $('refSeconds').reportValidity();
@@ -137,20 +172,35 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     const sampling = Object.fromEntries(keys.map(k => [k, +$(k).value]));
     values.copies = +values.copies;
     $('savePrefs').disabled = true;
+    $('settings').inert = true;
+    status.textContent = reload ? '正在加载 ' + request.model + '…' : '正在保存…';
+    if (reload) pause();
     try {
       await save(values);
       const gpu = $('uiGpu');
       if (!$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked)
         gpu.defaultChecked = await gpuSetting(gpu.checked);
       draft().sampling = sampling;
-      $('settings').close();
-      notify('偏好已保存');
+      if (reload) {
+        const applied = await configure(request);
+        if (applied.model !== request.model) throw Error('引擎未确认切换到所选模型，请检查当前配置');
+        baseline = JSON.stringify(request);
+        updateSave();
+      }
     } catch (err) {
-      $('prefStatus').textContent = err.message;
+      status.textContent = err.message;
+      return;
     } finally {
-      $('savePrefs').disabled = false;
+      try {
+        if (reload) await reset();
+      } finally {
+        $('settings').inert = false;
+        $('savePrefs').disabled = false;
+      }
     }
-  };
+    $('settings').close();
+    notify(reload ? '已保存并加载 ' + request.model : '偏好已保存');
+  }
   function models(names, current) {
     $('modelFile').replaceChildren(...names.map((m) => new Option(m, m)));
     $('modelFile').value = names.includes(current) ? current : names[0];
@@ -182,6 +232,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       const result = await configure({action:'scan'});
       state().workspace.models = result.models;
       models(result.models, $('modelFile').value);
+      updateSave();
       $('modelHint').textContent = '找到 ' + result.models.length + ' 个可用模型';
     } catch (e) { $('modelHint').textContent = e.message; }
   };
@@ -189,6 +240,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     const ticket = ++opening;
     configured = false;
     $('pickStatus').textContent = '';
+    baseline = null;
+    updateSave();
     policyReady = false;
     $('gpuLabel').hidden = $('gpuHelp').hidden = true;
     gpuSetting().then(enabled => {
@@ -257,34 +310,14 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     lanes.value = w.parallel;
     $('positions').value = w.positions;
     refHint();
-    $('engineNote').textContent = '应用后将重新加载本地引擎';
+    baseline = JSON.stringify(engineValues());
+    updateSave();
+    $('engineNote').textContent = '更改模型或推理配置后，保存时会重新加载引擎';
     explain();
   }
   $('engineForm').onsubmit = async (e) => {
     e.preventDefault();
-    const note = $('engineNote');
-    if (busy()) return void (note.textContent = '请等队列完成再切换');
-    const cpu = device.value === 'cpu';
-    note.textContent = '正在加载…';
-    const form = e.currentTarget;
-    form.inert = true;
-    pause();
-    try {
-      await configure({
-        model: $('modelFile').value,
-        device: device.value,
-        positions: +$('positions').value,
-        parallel: cpu ? 1 : +lanes.value,
-        vram: cpu ? 0 : budget.value === '-1' ? +cap.value : +budget.value,
-      });
-      $('settings').close();
-      notify('设置已应用');
-    } catch (err) {
-      note.textContent = err.message;
-    } finally {
-      form.inert = false;
-      await reset();
-    }
+    apply(true);
   };
 
   const keys = Object.keys(presets[1]);
