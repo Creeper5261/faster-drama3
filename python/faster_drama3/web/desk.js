@@ -985,6 +985,37 @@ function selectVoiceWarmup() {
   if (refs.some(([, text]) => !text)) autoVoice.select(null);
   else autoVoice.select(refs.length ? JSON.stringify(refs) : 'default');
 }
+let setupShown = false, folderOpened = false;
+const setupDialog = $('modelSetup');
+$('skipModel').onclick = () => setupDialog.close();
+async function modelAction(action) {
+  try {
+    await configure({action});
+    if (action === 'open_models') folderOpened = true;
+    await status();
+  } catch (e) { $('setupStatus').textContent = e.message; }
+}
+$('getModel').onclick = () => modelAction('download');
+$('localModel').onclick = () => modelAction(folderOpened ? 'scan' : 'open_models');
+function paintSetup(setup) {
+  if (!setup) {
+    if (serviceState && setupDialog.open) setupDialog.close();
+    return;
+  }
+  const {received, total, downloading, message} = setup;
+  const percent = (received / total * 100).toFixed(1) + '%';
+  $('setupStatus').textContent = downloading
+    ? received >= total ? '正在校验模型…' : '正在下载 ' + percent
+    : message || (folderOpened ? '把 Drama 3 GGUF 放进打开的文件夹，再点「重新检测」。'
+      : received ? '已下载 ' + percent : '下载 Drama 3 Q4_K 或使用已有 GGUF。');
+  $('getModel').textContent = downloading ? '下载中' : received ? '继续下载' : '下载模型';
+  $('localModel').textContent = folderOpened ? '重新检测' : '使用已有模型';
+  $('localModel').disabled = $('getModel').disabled = downloading;
+  if (!setupShown && !document.querySelector('dialog[open]')) {
+    setupShown = true;
+    setupDialog.showModal();
+  }
+}
 function paintService() {
   autoVoice.resume();
   const s = serviceState;
@@ -993,10 +1024,15 @@ function paintService() {
   const warming = starting || voiceWarming;
   const disabled = bookBusy || !workspaceLoaded || !s?.ready || warming;
   const generate = $('generate');
-  generate.disabled = disabled;
+  paintSetup(s?.setup);
+  generate.disabled = disabled && !s?.setup;
   generate.textContent = warming || autoVoice.current ? '预热中' : count > 1 ? '生成 ' + count + ' 条' : '生成';
   generate.title = warming ? '正在准备引擎' : autoVoice.running ? '立即提交，优先生成当前台词' : '生成当前台词';
   generate.setAttribute('aria-busy', String(warming));
+  if (s?.setup) {
+    generate.textContent = s.setup.downloading ? '查看下载' : '选择模型';
+    generate.title = '打开模型选择';
+  }
   const auto = preferences.warm !== 'off' && s?.placement?.device !== 'cpu' && s?.residency?.idle_s !== 0;
   $('warmup').disabled = auto || disabled || s?.residency?.idle_s === 0;
   $('warmup').title = auto ? '已开启自动预热，空闲时准备所选参考。可在设置的推理引擎中更改。' : '提前准备当前参考，缩短首次生成等待时间';
@@ -1011,6 +1047,7 @@ function paintService() {
   else if (autoVoice.pending && (pending.size || active.size)) mode.textContent = '生成中 · 等待预热';
   else if (autoVoice.running) mode.textContent = '正在准备参考音频';
   else if (warming) mode.textContent = '预热中';
+  else if (s?.setup) mode.textContent = s.setup.downloading ? '下载中' : '待选择模型';
   else if (!s?.ready) mode.textContent = '引擎未连接';
   else if (phase === 'restoring') mode.textContent = '正在恢复显存';
   else if (phase === 'releasing') mode.textContent = '正在释放显存';
@@ -1042,7 +1079,7 @@ async function status() {
     markEncoding(t, preparingRefs.has(t) || !!encoding);
   }
   if (!document.hidden) statusTimer = setTimeout(status,
-    state?.warmup?.phase === 'warming' ? 250 : preparing.length ? 1200 : 6000);
+    state?.warmup?.phase === 'warming' ? 250 : state?.setup || preparing.length ? 1200 : 6000);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(statusTimer);
@@ -1434,7 +1471,7 @@ function warnPending(e) {
 }
 const unfinished = new Set();
 $('resume').onclick = () => {
-  if ($('generate').disabled) return notify('请等引擎就绪');
+  if (!serviceState?.ready || $('generate').disabled) return notify('请等引擎就绪');
   const tasks = all
     .filter((t) => unfinished.has(t))
     .sort((a, b) => a.time - b.time || (a.scriptLine || 0) - (b.scriptLine || 0) || a.n - b.n);
@@ -1620,7 +1657,7 @@ function jobRow(t, info) {
     if (busy) complete(t, 'cancelled');
     else if (t.model && t.model !== serviceState?.placement?.expert_format)
       notify('请先切回 ' + t.model + ' 模型');
-    else if ($('generate').disabled) notify('请等引擎就绪后再重试');
+    else if (!serviceState?.ready || $('generate').disabled) notify('请等引擎就绪后再重试');
     else {
       enqueue(t);
       refreshTask(t);
@@ -1688,7 +1725,7 @@ $('customCount').oninput = () => {
   }
 };
 function submit(items, copies, source = null) {
-  if ($('generate').disabled) throw Error('请等引擎就绪后再生成');
+  if (!serviceState?.ready || $('generate').disabled) throw Error('请等引擎就绪后再生成');
   if (!source && !$('seed').reportValidity()) throw Error('请检查种子');
   const stay = (playing && !autoPlaying) || managing || hasFilter() || $('results').scrollTop > 0;
   const scriptMode = !source && !!items[0].scriptLine;
@@ -1810,6 +1847,7 @@ function submit(items, copies, source = null) {
 }
 
 $('generate').onclick = () => {
+  if (serviceState?.setup) return setupDialog.showModal();
   update();
   try {
     if (!$('customCount').hidden && !$('customCount').reportValidity()) return;

@@ -1,4 +1,4 @@
-"""Opt-in, signed Windows WebUI updates. Never imported by the server or launcher."""
+"""Signed updates for the Windows workspace."""
 import ctypes as c
 from http.client import HTTPException
 import json
@@ -112,12 +112,13 @@ def fetch(entry, folder, sources):
             print("魔搭暂时不可用，改从 GitHub 续传。")
 
 
-def install(root, entry, archive):
+def install(root, entry, archive, *, versions=None):
     """Keep the old installation intact and publish the new directory in one rename."""
-    new = root.with_name(f"faster-drama3-WebUI-{entry['version']}")
+    new = (versions / entry["version"] if versions is not None else
+           root.with_name(f"faster-drama3-WebUI-{entry['version']}"))
     if new.exists():
         raise FileExistsError(f"目标目录已存在，请检查 {new}")
-    with TemporaryDirectory(dir=root.parent) as temp:
+    with TemporaryDirectory(dir=new.parent) as temp:
         stage = Path(temp) / "webui"
         with archive.open("rb") as stream:
             if archive.stat().st_size != entry["size"] or models._digest(stream) != entry["sha256"]:
@@ -135,7 +136,7 @@ def install(root, entry, archive):
                     raise ValueError("更新包不适用于 Windows WebUI")
                 bundle.extractall(stage)
         old = root / "models" / Q4.file
-        if old.exists():
+        if versions is None and old.exists():
             print("正在校验已有 Q4 模型…")
             if old.is_symlink() or not Q4.matches(old):
                 raise ValueError("本地模型不匹配，已保留原安装")
@@ -146,25 +147,54 @@ def install(root, entry, archive):
     return new
 
 
-def main():
-    current = (APP / "version.txt").read_text("ascii").strip()
-    print(f"当前整合包版本  {current}    正在检查更新…", flush=True)
-    offer, sources = latest(bytes.fromhex((APP / "webui-ed25519.pub").read_text("ascii")))
-    if version(offer["version"]) <= version(current):
-        print("已是最新可用版本。")
-        return
-    print(f"发现新版本  {offer['version']}    下载量约 {offer['size'] / 1e6:.0f} MB")
-    print("新版将安装到旁边的新文件夹，沿用已有 Q4 模型，旧版可继续使用。")
-    if input("下载并安装？[Y/N] ").strip().lower() != "y":
-        return
-    cache = APP / "data" / "updates" / offer["sha256"]
-    archive = fetch(offer, cache, sources)
-    new = install(APP.parent, offer, archive)
-    print(f"安装完成，请在新版文件夹中双击「启动配音.cmd」。\n{new}")
+def active(app):
+    """Resolve only complete installations published by install() under this bundle."""
     try:
-        os.startfile(new)
-    except OSError:
+        selected = (app / "versions/current").read_text("ascii").strip()
+        if version(selected) > version((app / "version.txt").read_text("ascii").strip()):
+            candidate = app / "versions" / selected / "app"
+            if (candidate.resolve() == candidate and
+                    (candidate / "version.txt").read_text("ascii").strip() == selected and
+                    all((candidate / name).is_file() for name in
+                        ("launch.py", "bin/runtime/python.exe", "bin/fd3-server.exe", "bin/fd3_api.dll"))):
+                return candidate
+    except (OSError, ValueError):
         pass
+    return app
+
+
+def check(app, automatic):
+    versions = app / "versions"
+    versions.mkdir(exist_ok=True)
+    with (versions / "update.lock").open("a+b") as lock:
+        models._lock(lock)
+        current = (active(app) / "version.txt").read_text("ascii").strip()
+        offer, sources = latest(bytes.fromhex((app / "webui-ed25519.pub").read_text("ascii")))
+        if version(offer["version"]) <= version(current):
+            if not automatic:
+                print("已是最新版本。")
+            return
+        print(f"发现新版 {offer['version']}", flush=True)
+        if not automatic and input("下载并安装？[Y/N] ").strip().lower() != "y":
+            return
+        cache = app / "data" / "updates" / offer["sha256"]
+        archive = fetch(offer, cache, sources)
+        pending = versions / "current.tmp"
+        pending.write_text(offer["version"], encoding="ascii")
+        install(app.parent, offer, archive, versions=versions)
+        pending.replace(versions / "current")
+        print("更新完成，下次启动自动使用新版。", flush=True)
+
+
+def background(app):
+    try:
+        check(app, True)
+    except (OSError, HTTPException, BadZipFile, KeyError, ValueError, AttributeError):
+        print("更新暂不可用，继续使用当前版本。", flush=True)
+
+
+def main():
+    check(APP, False)
 
 
 if __name__ == "__main__":

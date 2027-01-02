@@ -108,6 +108,38 @@ class Check(unittest.TestCase):
                 self.assertEqual(fetch.call_count, 1)
                 self.assertEqual(fetch.call_args.args[1].url, f"{source}/{update.ARCHIVE}")
 
+    def test_background_activates_only_a_complete_newer_package(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            app = root / "app"
+            app.mkdir()
+            (app / "version.txt").write_text("1.2.2", encoding="ascii")
+            (app / "webui-ed25519.pub").write_text(PUBLIC.hex(), encoding="ascii")
+            archive = root / "program.zip"
+            with ZipFile(archive, "w") as z:
+                for name in ("启动配音.cmd", "检查更新.cmd", "app/launch.py", "app/update.py",
+                             "app/download.json", "app/bin/runtime/python.exe", "app/bin/fd3_api.dll",
+                             "app/bin/fd3-server.exe", "app/webui-ed25519.pub"):
+                    z.writestr(name, b"fixture")
+                z.writestr("app/version.txt", "1.2.3")
+            entry = dict(SIGNED, size=archive.stat().st_size)
+            with patch.object(update, "latest", return_value=(entry, [update.HUB])) as latest, \
+                    patch.object(update, "fetch", return_value=archive) as fetch, \
+                    patch("builtins.input", side_effect=AssertionError("interactive update")):
+                update.background(app)
+                self.assertEqual(update.active(app), app)
+                entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+                update.background(app)
+                new = app / "versions/1.2.3/app"
+                self.assertEqual(update.active(app), new)
+                update.background(app)
+                self.assertEqual(fetch.call_count, 2)
+                latest.side_effect = OSError("offline")
+                update.background(app)
+                self.assertEqual(update.active(app), new)
+                (app / "versions/current").write_text("../elsewhere", encoding="ascii")
+                self.assertEqual(update.active(app), app)
+
     def test_side_by_side_install(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "旧版"

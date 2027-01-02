@@ -212,6 +212,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('engineControls').disabled = !ready || !w;
     const hint = $('engineState');
     hint.textContent = !s ? '正在连接本地引擎，连接后可更改配置。'
+      : s.setup ? '请在配音页选择模型。'
       : !ready ? '引擎正在准备，完成后可更改配置。'
       : !w ? '当前服务由命令行管理。用工作台启动器打开可更改引擎配置。'
       : !s.idle_control ? '当前服务的显存策略由启动参数管理。' : '';

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging/windows"))
 import build_webui
 from portable import launch
-from faster_drama3 import _asr, models
+from faster_drama3 import _asr, models, _portable
 
 
 def fake_runtime(stage, *_):
@@ -35,15 +35,15 @@ class Portable(unittest.TestCase):
         self.data = b"GGUF" + bytes(range(128))
         self.model = self.root / "base.gguf"
         self.model.write_bytes(self.data)
-        self.q4 = launch.Q4._replace(size=len(self.data), digest=sha256(self.data).hexdigest(),
+        self.q4 = _portable.Q4._replace(size=len(self.data), digest=sha256(self.data).hexdigest(),
                                      terms={"Notice": sha256(b"notice").hexdigest()})
         self.mirror = self.q4._replace(card="https://modelscope.cn/models/org/repo", revision="v1")
         for key, value in (("SAMPLE", 32), ("SAMPLE_SHA", sha256(self.data[:32]).hexdigest())):
-            sample = patch.object(launch, key, value)
+            sample = patch.object(_portable, key, value)
             sample.start()
             self.addCleanup(sample.stop)
         (self.root / "Notice").write_bytes(b"notice")
-        for target in (build_webui, launch):
+        for target in (build_webui, _portable):
             pin = patch.object(target, "Q4", self.q4)
             pin.start()
             self.addCleanup(pin.stop)
@@ -71,12 +71,12 @@ class Portable(unittest.TestCase):
         self.build(q4=self.model)
         self.assertNotIn("--download", self.cmd)
         self.assertFalse((self.app / "download.json").exists())
-        path, asr = launch.prepare(self.folder, None)
+        path, asr = _portable.prepare(self.folder, None)
         self.assertTrue(self.q4.matches(path))
         self.assertEqual(_asr._weights(asr), asr)
         path.rename(self.root / "held.gguf")
         with self.assertRaisesRegex(ValueError, "gguf"):
-            launch.prepare(self.folder, None)
+            _portable.prepare(self.folder, None)
 
     def test_do_not_publish_mismatched_weights_or_terms(self):
         self.model.write_bytes(b"x" * len(self.data))
@@ -96,13 +96,13 @@ class Portable(unittest.TestCase):
         self.assertFalse(path.exists())
         path.write_bytes(b"partial")
         with self.assertRaises(ValueError):
-            launch.prepare(self.folder, source)
+            _portable.prepare(self.folder, source)
         self.assertEqual(path.read_bytes(), b"partial")
         path.write_bytes(self.data)
-        self.assertEqual(launch.prepare(self.folder, source)[0], path)
+        self.assertEqual(_portable.prepare(self.folder, source)[0], path)
         (self.folder / "SenseVoiceSmall/tokens.txt").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "tokens"):
-            launch.prepare(self.folder, source)
+            _portable.prepare(self.folder, source)
 
     def test_edge_rendering_preference(self):
         edge = self.root / "Microsoft/Edge/Application/msedge.exe"
@@ -139,7 +139,7 @@ class Portable(unittest.TestCase):
         self.build(modelscope="org/repo", revision="v1")
         source = json.loads((self.app / "download.json").read_text())
         with self.assertRaisesRegex(ValueError, "下载源"):
-            launch.prepare(self.folder, dict(card="https://example.com", revision="x"))
+            _portable.prepare(self.folder, dict(card="https://example.com", revision="x"))
         partial = self.folder / f"{self.q4.file}.{self.q4.digest[:12]}.part"
         partial.write_bytes(self.data[:4])
         response = io.BytesIO(self.data[4:])
@@ -147,8 +147,8 @@ class Portable(unittest.TestCase):
         response.headers = {"Content-Range": f"bytes 4-{self.q4.size-1}/{self.q4.size}"}
         self.network.side_effect = None
         self.network.return_value = response
-        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
-            path, _ = launch.prepare(self.folder, source)
+        with patch.object(_portable, "_prefer", return_value=(self.mirror, self.q4)):
+            path, _ = _portable.prepare(self.folder, source)
         self.network.assert_called_once_with(f"https://modelscope.cn/models/org/repo/resolve/v1/{self.q4.file}",
                                              anonymous=True, Range="bytes=4-")
         self.assertTrue(self.q4.matches(path))
@@ -177,10 +177,10 @@ class Portable(unittest.TestCase):
                 return response
 
             self.network.side_effect = get
-            self.assertEqual(launch._prefer(self.mirror), (self.q4, self.mirror))
+            self.assertEqual(_portable._prefer(self.mirror), (self.q4, self.mirror))
             self.assertCountEqual([u for u, _ in calls], [self.q4.url, self.mirror.url])
             for _, options in calls:
-                self.assertEqual(options, {"anonymous": True, "timeout": launch.PROBE_SECONDS,
+                self.assertEqual(options, {"anonymous": True, "timeout": _portable.PROBE_SECONDS,
                                            "Range": "bytes=0-31"})
 
     def test_blocked_endpoint_does_not_hold_up_the_faster_source(self):
@@ -196,7 +196,7 @@ class Portable(unittest.TestCase):
             self.network.side_effect = get
             try:
                 start = monotonic()
-                self.assertEqual(launch._prefer(self.mirror), (fast, slow))
+                self.assertEqual(_portable._prefer(self.mirror), (fast, slow))
                 self.assertLess(monotonic() - start, 2)
             finally:
                 unblock.set()
@@ -204,7 +204,7 @@ class Portable(unittest.TestCase):
 
     def test_unavailable_probes_default_to_domestic(self):
         self.network.side_effect = TimeoutError()
-        self.assertEqual(launch._prefer(self.mirror), (self.mirror, self.q4))
+        self.assertEqual(_portable._prefer(self.mirror), (self.mirror, self.q4))
 
     def test_mid_download_switch_preserves_bytes_and_checks_digest(self):
         self.build(modelscope="org/repo", revision="v1")
@@ -212,8 +212,8 @@ class Portable(unittest.TestCase):
         for first, second in [(self.mirror, self.q4), (self.q4, self.mirror)]:
             self.network.reset_mock()
             self.network.side_effect = [self.reply(self.data[:42]), self.reply(self.data[42:], start=42)]
-            with patch.object(launch, "_prefer", return_value=(first, second)):
-                path, _ = launch.prepare(self.folder, source)
+            with patch.object(_portable, "_prefer", return_value=(first, second)):
+                path, _ = _portable.prepare(self.folder, source)
             self.assertTrue(self.q4.matches(path))
             self.assertEqual([(c.args[0], c.kwargs["Range"]) for c in self.network.call_args_list],
                              [(first.url, "bytes=0-"), (second.url, "bytes=42-")])
@@ -223,17 +223,72 @@ class Portable(unittest.TestCase):
     def test_local_and_integrity_errors_never_switch(self):
         self.build(modelscope="org/repo", revision="v1")
         source = json.loads((self.app / "download.json").read_text())
-        with patch.object(launch, "_prefer", return_value=(self.mirror, self.q4)):
+        with patch.object(_portable, "_prefer", return_value=(self.mirror, self.q4)):
             with patch.object(models, "disk_usage") as usage:
                 usage.return_value.free = 0
                 with self.assertRaisesRegex(OSError, "more bytes"):
-                    launch.prepare(self.folder, source)
+                    _portable.prepare(self.folder, source)
                 self.network.assert_not_called()
             self.network.side_effect = [self.reply(bytes(len(self.data)))]
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
-                launch.prepare(self.folder, source)
+                _portable.prepare(self.folder, source)
             self.network.assert_called_once()
             self.assertFalse((self.folder / self.q4.file).exists())
+
+    def test_launch_is_local_even_after_an_interruption(self):
+        self.build()
+        partial = self.folder / f"{self.q4.file}.{self.q4.digest[:12]}.part"
+        partial.write_bytes(self.data[:9])
+        options = SimpleNamespace(download=True, sessions=1, cpu=False)
+        with patch.object(launch, "APP", self.app), \
+                patch.object(launch, "serve") as serve:
+            launch.launch(options)
+            args = serve.call_args.args[0]
+            self.assertIn("--preview-download", args)
+            self.assertNotIn("--vram", args)
+            setup = _portable.Setup(self.folder, self.app / "download.json")
+            self.assertEqual(setup.info()["received"], 9)
+            self.assertTrue(setup.actions.empty())
+            renamed = self.folder / "我的模型.gguf"
+            renamed.write_bytes(self.data)
+            setup.submit({"action": "scan"})
+            self.assertEqual(setup.wait(Mock()), renamed)
+            launch.launch(options)
+            args = serve.call_args.args[0]
+            self.assertIn(str(renamed), args)
+            self.assertNotIn("--preview-download", args)
+        self.assertEqual(partial.read_bytes(), self.data[:9])
+        self.network.assert_not_called()
+
+    def test_editor_setup_does_not_open_an_engine(self):
+        self.build()
+        server = launch.server
+        for device in ("cuda", "cpu"):
+            args = vars(server._parser().parse_args([
+                "-m", str(self.folder / self.q4.file), "--preview-startup",
+                "--preview-download", str(self.app / "download.json"),
+                "--preview-library", str(self.root / "voices"), "--device", device]))
+            with patch.object(server, "Server") as fake, patch.object(server, "_listening") as listen, \
+                    patch.object(server, "_open_pool") as pool, patch("builtins.print"):
+                instance = fake.return_value.__enter__.return_value
+                instance.server_port = 50201
+                listen.return_value.__enter__.return_value.is_alive.return_value = False
+                server._run(args)
+                self.assertEqual(instance.warmup["phase"], "missing_model")
+                self.assertEqual(instance.workspace.selection["vram"], 0)
+                self.assertFalse(instance.setup.info()["downloading"])
+                pool.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_resume_only_after_explicit_request(self):
+        self.build()
+        partial = self.folder / f"{self.q4.file}.{self.q4.digest[:12]}.part"
+        partial.write_bytes(self.data[:9])
+        self.network.side_effect = [self.reply(self.data[9:], start=9)]
+        setup = _portable.Setup(self.folder, self.app / "download.json")
+        setup.submit({"action": "download"})
+        self.assertTrue(self.q4.matches(setup.wait(Mock())))
+        self.assertEqual(self.network.call_args.kwargs["Range"], "bytes=9-")
 
     def test_session_count_is_opt_in(self):
         for args, sessions in (([], 1), (["--sessions", "2"], 2)):

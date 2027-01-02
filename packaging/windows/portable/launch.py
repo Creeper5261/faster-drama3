@@ -1,106 +1,18 @@
 """Entry point for the extracted Windows WebUI, using only its private runtime."""
 import argparse
-from hashlib import sha256
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
-import re
+import runpy
 import socket
 import subprocess
 import sys
 from threading import Event, Thread
-from time import monotonic
 
-from faster_drama3 import _asr, models, server
+from faster_drama3 import _portable, models, server
 
 APP = Path(__file__).resolve().parent
-MODELS = APP.parent / "models"
-Q4 = models.ARTIFACTS["q4_k"]
-# SHA-256 of the first MiB of the pinned Q4, including the GGUF header.
-SAMPLE = 1024 * 1024
-SAMPLE_SHA = "ea3b89d500137542c682cafdc2091276b934789fea1c6e58d677f773cd52d952"
-PROBE_SECONDS = 6
-
-
-def _probe(artifact, results):
-    # Include connection setup and CDN redirects in the time to a usable sample.
-    ok = False
-    try:
-        with models._open(artifact.url, anonymous=True, timeout=PROBE_SECONDS,
-                          Range=f"bytes=0-{SAMPLE - 1}") as response:
-            digest = sha256()
-            for block in models._read_range(response, 0, SAMPLE - 1, artifact.size):
-                digest.update(block)
-            ok = digest.hexdigest() == SAMPLE_SHA
-    except (OSError, HTTPException, ValueError):
-        pass
-    results.put((artifact, ok))
-
-
-def _prefer(mirror):
-    """Race equal ranges without letting a blocked DNS lookup stall startup."""
-    results = Queue()
-    deadline = monotonic() + PROBE_SECONDS
-    for item in (mirror, Q4):
-        Thread(target=_probe, args=(item, results), daemon=True).start()
-    preferred = mirror
-    for _ in range(2):
-        try:
-            item, ok = results.get(timeout=max(0, deadline - monotonic()))
-        except Empty:
-            break
-        if ok and item == mirror:
-            return mirror, Q4
-        if ok:
-            preferred = Q4
-            # Prefer the domestic endpoint when completion times are nearly tied.
-            deadline = min(deadline, monotonic() + 0.15)
-    return (preferred, mirror if preferred == Q4 else Q4)
-
-
-def _obtain(path, artifact):
-    if artifact == Q4:
-        # Compatibility with HF-only download configurations.
-        models._fetch(path, Q4)
-        return
-    print("正在测试魔搭和 Hugging Face 下载速度…", flush=True)
-    first, second = _prefer(artifact)
-    print(f"下载源  {first.card}", flush=True)
-    try:
-        models._fetch(path, first)
-    except (models._Interrupted, models._SourceError):
-        # Same digest, same locked partial. Never retry local errors or failed integrity checks.
-        print(f"下载源连接中断，切换到 {second.card} 续传。", flush=True)
-        models._fetch(path, second)
-
-
-def prepare(folder, source):
-    path = folder / Q4.file
-    asr = folder / "SenseVoiceSmall"
-    for item in _asr._FILES:
-        part = asr / item.file
-        if not part.is_file() or part.stat().st_size != item.size:
-            raise ValueError(f"转写模型不完整，请重新解压 models/SenseVoiceSmall/{item.file}")
-    if not path.exists() and source is not None:
-        # The network build can change transport, never the artifact or its hash.
-        if not isinstance(source, dict) or not all(isinstance(source.get(k), str) for k in ("card", "revision")):
-            raise ValueError("下载源配置有误，请重新解压程序包。")
-        artifact = Q4._replace(card=source["card"], revision=source["revision"])
-        if artifact != Q4 and not (
-            re.fullmatch(r"https://modelscope\.cn/models/[\w-]+/[\w.-]+", artifact.card)
-            and re.fullmatch(r"[\w.-]+", artifact.revision)
-        ):
-            raise ValueError("下载源配置有误，请重新解压程序包。")
-        print(f"首次启动，正在下载 {Q4.file}，完成后自动启动。中断后可再次双击续传。", flush=True)
-        try:
-            _obtain(path, artifact)
-        except OSError as exc:
-            raise OSError(f"下载未完成，重新双击可续传。也可以手动将模型放到 {path}\n{exc}") from exc
-    if not path.is_file() or path.stat().st_size != Q4.size:
-        raise ValueError(f"请完整解压 models/{Q4.file}。已有文件不会被覆盖。")
-    return path, asr
 
 
 def show(port, browser):
@@ -206,7 +118,12 @@ def serve(args, address, options):
             port = event["port"]
             if event.get("ready") is not False:
                 break
-            print("正在预热引擎…", flush=True)
+            if event.get("setup"):
+                address.write_text(str(port), encoding="ascii")
+                (address.parent / "last-port").write_text(str(port), encoding="ascii")
+                print("工作台已打开，请在页面中选择模型。", flush=True)
+            else:
+                print("正在预热引擎…", flush=True)
             show(port, options.browser)
             shown = True
         tmp = address.with_suffix(".tmp")
@@ -227,8 +144,10 @@ def serve(args, address, options):
             address.unlink(missing_ok=True)
 
 
-def launch(options):
-    data = APP / "data"
+def launch(options, root=None, updater=None):
+    root = root or APP.parent
+    folder = root / "models"
+    data = root / "app/data"
     data.mkdir(exist_ok=True)
     address = data / "port"
     # The kernel releases the lock even when the console window is closed.
@@ -246,13 +165,21 @@ def launch(options):
             print("配音服务正在启动，请稍候。", flush=True)
             return
         address.unlink(missing_ok=True)
+        if updater:
+            Thread(target=updater["background"], args=(root / "app",), daemon=True).start()
         config = APP / "download.json"
-        source = json.loads(config.read_text("utf-8")) if options.download else None
-        model, asr = prepare(MODELS, source)
+        setup = []
+        if options.download:
+            local = _portable.local_models(folder)
+            model = local[0] if local else folder / _portable.Q4.file
+            asr = folder / "SenseVoiceSmall"
+            if not local:
+                setup = ["--preview-download", str(config)]
+        else:
+            model, asr = _portable.prepare(folder, None)
 
-        print("正在加载 Drama 3，首次启动可能需要一点时间…", flush=True)
-        serve(["-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
-               "--preview-library", str(APP.parent / "voices"),
+        serve([*setup, "-m", str(model), "--asr", str(asr), "--port", preferred_port(data), "--positions", "512",
+               "--preview-library", str(root / "voices"),
                *(["--device", "cpu"] if options.cpu else ["--compact-tower"]),
                "--sessions", str(options.sessions)], address, options)
 
@@ -261,13 +188,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", dest="browser", action="store_false")
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--no-update", action="store_true")
+    parser.add_argument("--workspace-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--sessions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--exit-on-stdin-eof", action="store_true")
+    options = parser.parse_args()
+    root = options.workspace_root or APP.parent
     print("faster-drama3  ·  Built with Fish Audio", flush=True)
-    print("仅使用已获授权的声音。使用须遵守 models 目录内的模型许可及使用限制。", flush=True)
     try:
-        launch(parser.parse_args())
+        if not options.download:
+            return launch(options)
+        updater = runpy.run_path(str(root / "app/update.py"))
+        current = updater["active"](root / "app")
+        if not options.workspace_root and current != APP:
+            command = [current / "bin/runtime/python.exe", "-I", "-B", "-X", "utf8",
+                       current / "launch.py", "--workspace-root", root, *sys.argv[1:]]
+            with subprocess.Popen(command) as child:
+                try:
+                    sys.exit(child.wait())
+                except KeyboardInterrupt:
+                    child.wait()
+                    return
+        launch(options, root, None if options.no_update else updater)
     except KeyboardInterrupt:
         pass
     except (OSError, RuntimeError, ValueError) as exc:
