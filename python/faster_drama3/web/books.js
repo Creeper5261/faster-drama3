@@ -595,16 +595,17 @@ export function books(h) {
   function audio(n, take) {
     return api('audio', { book, n, take }, true);
   }
-  const collapse = node('button', '收起左栏');
+  const collapse = node('button', '');
+  collapse.setAttribute('aria-label','收起左栏');
   collapse.id = 'bSidebar';
   collapse.setAttribute('aria-controls','side');
   collapse.setAttribute('aria-expanded','true');
   collapse.title = '收起表达控制和参考音频，扩大台词本';
-  $('Title').before(collapse);
+  document.getElementById('books').append(collapse);
   collapse.onclick = () => {
     const wide = document.getElementById('books').classList.toggle('wide');
     collapse.setAttribute('aria-expanded',String(!wide));
-    collapse.textContent = wide ? '展开左栏' : '收起左栏';
+    collapse.setAttribute('aria-label', wide ? '展开左栏' : '收起左栏');
     collapse.title = wide ? '显示表达控制和参考音频' : '收起表达控制和参考音频，扩大台词本';
     paint(true);
   };

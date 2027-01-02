@@ -208,8 +208,13 @@ def exercise(port):
         q("#bEdit").click()
         expect(q("#bStatus")).to_contain_text("已保存")
         width = q("#bWork").bounding_box()["width"]
+        handle = q("#bSidebar").bounding_box()
+        panel = q("#books").bounding_box()
+        assert abs(handle["x"] + handle["width"]/2 - panel["x"]) < 1
+        assert abs(handle["y"] + handle["height"]/2 - panel["y"] - panel["height"]/2) < 1
         q("#bSidebar").click()
         expect(q("#side")).to_be_hidden()
+        assert q("#bSidebar").bounding_box()["x"] == 0
         assert q("#bWork").bounding_box()["width"] > width
         q("#bSidebar").click()
         expect(q("#side")).to_be_visible()
