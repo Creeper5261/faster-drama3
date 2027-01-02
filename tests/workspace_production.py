@@ -119,12 +119,12 @@ def exercise(port):
         q("#studio").click()
         q("#text").fill("回来吧。")
         q("#generate").click()
-        expect(q(".wave")).to_have_count(1)
+        expect(q(".take .wave")).to_have_count(1)
         page.wait_for_function("window.starts===1", timeout=4000)
         q("#generate").click()
-        expect(q(".wave")).to_have_count(2)
+        expect(q(".take .wave")).to_have_count(2)
         page.reload()
-        expect(q(".wave")).to_have_count(2)
+        expect(q(".take .wave")).to_have_count(2)
         q("#manage").click()
         q("#checkAll").check()
         with page.expect_download() as merged:
@@ -155,10 +155,53 @@ def exercise(port):
         q("#again").click()
         expect(q("#jobs")).to_have_text("")
         expect(q("#text")).to_have_value("尚未提交的修改")
-        expect(q(".wave")).to_have_count(6)
+        expect(q(".take .wave")).to_have_count(6)
         assert page.evaluate("window.starts") == 0
         assert len(calls) == 9, calls
         assert all(c["temperature"] == 0.8 and c["top_k"] == 42 and c["input"] == "回来吧。" for c in calls[3:])
+        # Reopen a completed book and reroll both unchanged and with a new voice.
+        q("#booksTab").click()
+        expect(q("#bCount")).to_contain_text("已选 3 / 3")
+        expect(q("#bScope")).to_have_value("all")
+        expect(q("#bScope option[value=missing]")).to_be_disabled()
+        q("#bRun").click()
+        expect(q("#bTakes .row")).to_have_count(2)
+        expect(q("#bRun")).to_be_enabled()
+        assert [c["input"] for c in calls[-3:]] == [c["input"] for c in calls[:3]]
+        assert [c["references"][0]["transcript"] for c in calls[-3:]] == ["小雨", "林晓", "小雨"]
+        q("#bClear").click()
+        expect(q("#bVoice")).to_contain_text("默认音色")
+        q("#bRun").click()
+        expect(q("#bTakes .row")).to_have_count(3)
+        expect(q("#bRun")).to_be_enabled()
+        assert len(calls) == 15
+        assert not calls[-3].get("references")
+        assert calls[-2]["references"][0]["transcript"] == "林晓"
+        expect(q("#bTakes .row").last).to_contain_text("已选")
+        q("#bCopies").select_option("2")
+        q("#bRun").click()
+        expect(q("#bTakes .row")).to_have_count(5)
+        expect(q("#bRun")).to_be_enabled()
+        page.reload()
+        q("#booksTab").click()
+        expect(q("#bTakes .row")).to_have_count(5)
+        played = []
+
+        def audios(req):
+            if req.url.endswith("/preview/books") and req.post_data_json.get("action") == "audio":
+                played.append(req.post_data_json["take"])
+
+        page.on("request", audios)
+        q("#bListen").click()
+        expect(q("#bPosition")).to_contain_text("003 / 3")
+        expect(q("#bListen")).to_have_text("连续试听")
+        assert played == [10, 12, 14], played
+        q("#bList button").first.click()
+        q("#bListenMode").select_option("picked")
+        q("#bListen").click()
+        expect(q("#bPosition")).to_contain_text("003 / 3")
+        expect(q("#bListen")).to_have_text("连续试听")
+        assert played[3:] == [1, 2, 3], played
         assert not errors, errors
         browser.close()
 

@@ -110,7 +110,66 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       ' 条参考计算，每条最多约 ' + (frames*2048/44100).toFixed(2) + ' 秒。';
   }
   $('refSeconds').oninput = $('positions').oninput = refHint;
-  $('savePrefs').onclick = async () => {
+  function engineValues() {
+    const cpu = device.value === 'cpu';
+    return {
+      model: $('modelFile').value, device: device.value,
+      positions: +$('positions').value, parallel: cpu ? 1 : +lanes.value,
+      vram: cpu ? 0 : budget.value === '-1' ? +cap.value : +budget.value,
+    };
+  }
+  let baseline;
+  function changed() {
+    return baseline && JSON.stringify(engineValues()) !== baseline;
+  }
+  function updateSave() {
+    $('savePrefs').textContent = changed() ? '保存并重新加载引擎' : '保存偏好';
+    $('savePrefs').title = changed() ? '保存所有设置，并重新加载所选模型' : '保存所有偏好';
+  }
+  let loadingModel = '';
+  const indicator = document.createElement('small');
+  indicator.setAttribute('role','status');
+  indicator.hidden = true;
+  $('engineSettings').before(indicator);
+  async function reloadEngine(request) {
+    loadingModel = request.model;
+    indicator.textContent = '模型加载中…';
+    indicator.title = request.model;
+    indicator.hidden = false;
+    pause();
+    try {
+      const applied = await configure(request);
+      if (applied.model !== request.model) throw Error('引擎未确认切换到所选模型，请检查当前配置');
+      notify('已加载 ' + request.model);
+    } catch (err) {
+      const detail = '切换模型未完成 · ' + err.message;
+      notify(detail);
+      if ($('settings').open) $('prefStatus').textContent = detail;
+    } finally {
+      await reset();
+      loadingModel = '';
+      indicator.hidden = true;
+      configured = policyReady = false;
+      syncEngine();
+    }
+  }
+  $('engineForm').addEventListener('input', updateSave);
+  $('engineForm').addEventListener('change', updateSave);
+  $('savePrefs').onclick = () => apply(false);
+  async function apply(force) {
+    if ($('savePrefs').disabled) return;
+    const reload = force || changed();
+    const form = $('engineForm');
+    const status = $('prefStatus');
+    if (reload) {
+      page('compute');
+      if (busy() || $('engineControls').disabled) {
+        status.textContent = '请等引擎就绪、队列完成后再保存';
+        return;
+      }
+      if (!form.reportValidity()) return;
+    }
+    const request = reload && engineValues();
     if (!$('refSeconds').validity.valid) {
       page('imports');
       $('refSeconds').reportValidity();
@@ -137,26 +196,41 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     const sampling = Object.fromEntries(keys.map(k => [k, +$(k).value]));
     values.copies = +values.copies;
     $('savePrefs').disabled = true;
+    const ticket = opening;
+    const gpu = $('uiGpu');
+    const gpuChange = !$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked;
+    const enabled = gpu.checked;
+    const target = draft();
+    status.textContent = '正在保存…';
     try {
       await save(values);
-      const gpu = $('uiGpu');
-      if (!$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked)
-        gpu.defaultChecked = await gpuSetting(gpu.checked);
-      draft().sampling = sampling;
-      $('settings').close();
-      notify('偏好已保存');
+      if (gpuChange) await gpuSetting(enabled);
+      target.sampling = sampling;
     } catch (err) {
-      $('prefStatus').textContent = err.message;
+      if ($('settings').open && ticket === opening) status.textContent = err.message;
+      else notify(err.message);
+      return;
     } finally {
       $('savePrefs').disabled = false;
     }
-  };
+    if (ticket === opening) $('settings').close();
+    if (reload) {
+      notify('正在后台加载 ' + request.model);
+      void reloadEngine(request);
+    } else notify('偏好已保存');
+  }
   function models(names, current) {
     $('modelFile').replaceChildren(...names.map((m) => new Option(m, m)));
     $('modelFile').value = names.includes(current) ? current : names[0];
     $('modelHint').textContent = '';
   }
   const picker = $('pickModel');
+  const setupRow = picker.parentElement;
+  const modelActions = $('folderModels').parentElement;
+  const pickStatus = $('pickStatus');
+  const syncPickStatus = () => { pickStatus.hidden = !pickStatus.textContent; };
+  new MutationObserver(syncPickStatus).observe(pickStatus, { childList:true });
+  syncPickStatus();
   picker.onclick = async () => {
     picker.disabled = true;
     $('pickStatus').textContent = '';
@@ -166,7 +240,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       if (result.selected) {
         state().workspace.models = result.models;
         models(result.models, result.selected);
-        $('pickStatus').textContent = '点击下方应用以切换模型';
+        updateSave();
+        $('pickStatus').textContent = '点击保存并重新加载引擎以切换模型';
       } else {
         await reset();
       }
@@ -182,6 +257,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       const result = await configure({action:'scan'});
       state().workspace.models = result.models;
       models(result.models, $('modelFile').value);
+      updateSave();
       $('modelHint').textContent = '找到 ' + result.models.length + ' 个可用模型';
     } catch (e) { $('modelHint').textContent = e.message; }
   };
@@ -189,6 +265,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     const ticket = ++opening;
     configured = false;
     $('pickStatus').textContent = '';
+    baseline = null;
+    updateSave();
     policyReady = false;
     $('gpuLabel').hidden = $('gpuHelp').hidden = true;
     gpuSetting().then(enabled => {
@@ -220,18 +298,27 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   function syncEngine() {
     if (!$('settings').open) return;
     const s = state(), w = s?.workspace;
-    const ready = !!s?.ready;
+    const ready = !loadingModel && !!s?.ready;
     const policy = $('residency');
     policy.disabled = !ready || !s.idle_control;
     if (!policyReady && !policy.disabled) {
       policy.value = s.residency?.idle_s == null ? 'resident' : 'idle';
       policyReady = true;
     }
+    // Initial setup hides the engine form, so its file picker must remain reachable.
+    const setup = !!s?.setup;
+    setupRow.hidden = !setup;
+    if (setup && picker.parentElement !== setupRow) setupRow.append(picker, pickStatus);
+    if (!setup && picker.parentElement !== modelActions) {
+      modelActions.prepend(picker);
+      modelActions.after(pickStatus);
+    }
     picker.hidden = !w && !s?.setup;
     $('engineForm').hidden = !!s?.setup;
     $('engineControls').disabled = !ready || !w;
     const hint = $('engineState');
-    hint.textContent = !s ? '正在连接本地引擎，连接后可更改配置。'
+    hint.textContent = loadingModel ? '后台正在加载 ' + loadingModel + '，可以关闭设置继续编辑。'
+      : !s ? '正在连接本地引擎，连接后可更改配置。'
       : s.setup ? s.setup.message || (s.setup.downloading ? '正在下载模型' : '请选择模型文件')
       : !ready ? '引擎正在准备，完成后可更改配置。'
       : !w ? '当前服务由命令行管理。用工作台启动器打开可更改引擎配置。'
@@ -250,41 +337,21 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       return;
     }
     configured = ready;
-    models(w.models, w.model);
+    models(w.models, loadingModel || w.model);
     device.value = w.device;
     budget.value = [0, 4096, 6144].includes(w.vram) ? w.vram : -1;
     cap.value = w.vram || 4096;
     lanes.value = w.parallel;
     $('positions').value = w.positions;
     refHint();
-    $('engineNote').textContent = '应用后将重新加载本地引擎';
+    baseline = JSON.stringify(engineValues());
+    updateSave();
+    $('engineNote').textContent = '更改模型或推理配置后，保存时会重新加载引擎';
     explain();
   }
   $('engineForm').onsubmit = async (e) => {
     e.preventDefault();
-    const note = $('engineNote');
-    if (busy()) return void (note.textContent = '请等队列完成再切换');
-    const cpu = device.value === 'cpu';
-    note.textContent = '正在加载…';
-    const form = e.currentTarget;
-    form.inert = true;
-    pause();
-    try {
-      await configure({
-        model: $('modelFile').value,
-        device: device.value,
-        positions: +$('positions').value,
-        parallel: cpu ? 1 : +lanes.value,
-        vram: cpu ? 0 : budget.value === '-1' ? +cap.value : +budget.value,
-      });
-      $('settings').close();
-      notify('设置已应用');
-    } catch (err) {
-      note.textContent = err.message;
-    } finally {
-      form.inert = false;
-      await reset();
-    }
+    apply(true);
   };
 
   const keys = Object.keys(presets[1]);

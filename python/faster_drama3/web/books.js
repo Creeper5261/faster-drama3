@@ -1,5 +1,6 @@
 import { Player } from './player.js';
-import { save } from './wav.js';
+import { LivePeaks, waveform } from './speech-engine.js';
+import { save, pcmLayout } from './wav.js';
 
 const $ = (id) => document.getElementById('b' + id);
 const formats = ['txt', 'md', 'csv', 'tsv', 'json', 'jsonl', 'srt', 'vtt', 'ass'];
@@ -403,7 +404,7 @@ export function books(h) {
       done = rows.reduce((n, r) => n + Number(!!r.pick), 0);
       current = opts.index || 0;
       $('Copies').value = opts.job?.copies || h.defaults();
-      $('Scope').value = opts.job?.scope || 'missing';
+      $('Scope').value = opts.job?.scope || 'all';
       $('Scope').onchange();
       $('Empty').hidden = true;
       $('Controls').hidden = false;
@@ -594,17 +595,130 @@ export function books(h) {
   function audio(n, take) {
     return api('audio', { book, n, take }, true);
   }
+  const collapse = node('button', '');
+  collapse.setAttribute('aria-label','收起左栏');
+  collapse.id = 'bSidebar';
+  collapse.setAttribute('aria-controls','side');
+  collapse.setAttribute('aria-expanded','true');
+  collapse.title = '收起表达控制和参考音频，扩大台词本';
+  document.getElementById('books').append(collapse);
+  collapse.onclick = () => {
+    const wide = document.getElementById('books').classList.toggle('wide');
+    collapse.setAttribute('aria-expanded',String(!wide));
+    collapse.setAttribute('aria-label', wide ? '展开左栏' : '收起左栏');
+    collapse.title = wide ? '显示表达控制和参考音频' : '收起表达控制和参考音频，扩大台词本';
+    paint(true);
+  };
+
   const live = new Player();
+  player.controls = false;
+  player.hidden = true;
+  const growing = node('div','');
+  growing.className = 'wave growing';
+  growing.hidden = true;
+  player.before(growing);
+  let playingTake, liveTake, streaming, timer;
+  function progress() {
+    clearTimeout(timer);
+    if (!document.hidden) {
+      if (streaming && streaming.n === current && streaming.peaks.count) {
+        growing.hidden = false;
+        if (streaming.drawn !== streaming.peaks.count) {
+          streaming.drawn = streaming.peaks.count;
+          const svg = waveform(streaming.peaks.peaks, growing.firstChild);
+          if (!growing.firstChild) growing.append(svg);
+          svg.style.width = Math.min(100,live.duration / 6 * 100) + '%';
+        }
+      } else growing.hidden = true;
+      for (const bar of $('Takes').children) {
+        const active = bar.take === playingTake;
+        const running = active && (bar.take === liveTake ? live.playing : !player.paused);
+        if (bar.toggle && bar.running !== running) {
+          bar.running = running;
+          bar.toggle.textContent = running ? 'Ⅱ' : '▶';
+          bar.toggle.title = bar.toggle.ariaLabel = running ? '暂停试听' : '试听这条录音';
+        }
+        if (!active && !bar.progress) continue;
+        bar.progress = active;
+        const ratio = !active ? 0 : bar.take === liveTake ? live.position/live.duration : player.currentTime/player.duration;
+        fill(bar.track, ratio);
+      }
+      if (!growing.hidden) fill(growing,live.position/live.duration);
+    }
+    if (live.playing || !player.paused) timer = setTimeout(progress,80);
+  }
+  function fill(track, ratio) {
+    if (track?.firstChild) track.firstChild.lastChild.style.clipPath =
+      'inset(0 ' + (100 - 100 * (ratio || 0)) + '% 0 0)';
+  }
+  for (const event of ['play','pause','seeked','ended']) player.addEventListener(event,progress);
+
+  // Books saved before peak metadata was added. Read only visible takes.
+  const cache = new Map();
+  const lazy = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) if (isIntersecting && target.isConnected) {
+      lazy.unobserve(target);
+      target.load().catch(report);
+    }
+  });
+  function takeWave(bar, n, t) {
+    const track = node('div',''), toggle = node('button','▶');
+    track.className = 'wave';
+    track.title = '点击波形从这里试听';
+    bar.take = t.id;
+    bar.track = track;
+    bar.toggle = toggle;
+    const key = book + '/' + t.id;
+    const draw = peaks => {
+      track.replaceChildren(waveform(peaks));
+      if (bar.isConnected) progress();
+    };
+    if (t.peaks?.length || cache.has(key)) draw(t.peaks || cache.get(key));
+    else {
+      track.load = async () => {
+        const blob = await audio(n,t.id);
+        if (!track.isConnected) return;
+        const layout = await pcmLayout(blob);
+        if (!layout) return;
+        const bins = new LivePeaks();
+        bins.push(new Int16Array(await blob.slice(layout.offset).arrayBuffer(),0,layout.count));
+        if (cache.size >= 128) cache.delete(cache.keys().next().value);
+        cache.set(key,bins.peaks);
+        draw(bins.peaks);
+      };
+      lazy.observe(track);
+    }
+    toggle.onclick = guard(async () => {
+      if (playingTake === t.id && url) {
+        if (player.paused) await player.play();
+        else player.pause();
+        return;
+      }
+      stopAudio();
+      await play(n,t.id,playId);
+    });
+    track.onclick = guard(async e => {
+      const at = Math.max(0,Math.min(1,e.offsetX/track.clientWidth))*t.seconds;
+      if (playingTake === t.id && url) {
+        player.currentTime = at;
+        await player.play();
+      } else {
+        stopAudio();
+        await play(n,t.id,playId,at);
+      }
+    });
+    return [toggle,track];
+  }
   // The first candidate of each line plays in script order. When synthesis
   // gets ahead, queue IDs from the project instead of keeping more PCM in RAM.
   function startMonitor() {
     const id = playId;
-    const ready = live.begin(44100);
+    const stream = h.streamEnabled();
     const queue = [];
     let finished = false, fetching = false;
     const active = () => id === playId;
     const drain = async () => {
-      if (!active() || fetching || live.playing || !player.paused) return;
+      if (!active() || fetching || streaming || live.playing || (url && !player.ended)) return;
       if (!queue.length) {
         if (finished) stopAudio();
         return;
@@ -615,14 +729,35 @@ export function books(h) {
       catch (e) { if (active()) { stopAudio(); report(e); } }
       finally { fetching = false; }
     };
-    live.onchange = player.onended = drain;
+    live.onchange = () => { progress(); drain(); };
+    player.onended = drain;
     $('Listen').textContent = '停止试听';
     $('Listen').title = '停止连听，继续生成并保存录音';
     return {
-      ready,
-      canStream: () => active() && !fetching && !queue.length && player.paused &&
-        live.duration - live.position < 8,
-      chunk(data) { if (active()) live.push(data,false); },
+      async prepare(n) {
+        if (!stream || !active() || fetching || queue.length || live.playing || (url && !player.ended)) return false;
+        try { await live.begin(44100); } catch { return false; }
+        if (!active()) return false;
+        streaming = {n, peaks:new LivePeaks()};
+        return true;
+      },
+      chunk(data) {
+        if (!active() || !streaming) return;
+        if (!streaming.peaks.count) {
+          playingTake = liveTake = null;
+          if (current !== streaming.n) go(streaming.n,true);
+        }
+        streaming.peaks.push(data);
+        live.push(data,false);
+      },
+      stored(take) {
+        if (!active() || !streaming) return false;
+        const heard = streaming.peaks.count > 0;
+        streaming = null;
+        if (heard) playingTake = liveTake = take;
+        progress();
+        return heard;
+      },
       enqueue(n,take) { if (active()) { queue.push([n,take]); drain(); } },
       finish() { finished = true; drain(); },
     };
@@ -630,28 +765,37 @@ export function books(h) {
   function stopAudio() {
     live.onchange = () => {};
     live.pause();
+    streaming = playingTake = liveTake = null;
     playId++;
     player.onended = null;
     player.pause();
+    progress();
     if (url) URL.revokeObjectURL(url);
     url = null;
     player.removeAttribute('src');
     $('Listen').textContent = '连续试听';
-    $('Listen').title = '从当前句开始按顺序播放已选录音';
+    $('Listen').title = '从当前句开始，按所选试听模式顺序播放';
   }
-  async function play(n, take, id) {
+  async function play(n, take, id, at = 0) {
     const blob = await audio(n, take);
     if (id !== playId) return;
     if (url) URL.revokeObjectURL(url);
     player.src = url = URL.createObjectURL(blob);
-    await player.play();
+    if (at) player.currentTime = at;
+    playingTake = take;
+    liveTake = null;
+    try { await player.play(); }
+    catch (e) { if (id === playId) throw e; }
+    if (id === playId && current !== n) go(n,true);
   }
+  $('ListenMode').onchange = stopAudio;
   click('Listen', () => listen());
-  async function listen(selected, generated) {
+  async function listen(selected) {
     const was = $('Listen').textContent === '停止试听';
     stopAudio();
     if (was && !selected) return;
     const remaining = selected || visible.slice(Math.max(0, visible.indexOf(current)));
+    const latest = $('ListenMode').value === 'latest';
     const seq = remaining.filter((i) => rows[i].pick);
     if (seq.length < remaining.length)
       message('连续试听将跳过 ' + (remaining.length - seq.length) + ' 句未选录音的台词');
@@ -664,9 +808,19 @@ export function books(h) {
       if (id !== playId) return;
       if (cursor === seq.length) return stopAudio();
       const n = seq[cursor++];
-      go(n, true);
       try {
-        await play(n, generated?.get(n) ?? rows[n].pick, id);
+        let take = rows[n].pick;
+        if (latest) {
+          // Resolve one sentence at a time. Old books have no round metadata.
+          const data = await api('takes', { book, n });
+          if (id !== playId) return;
+          const newest = data.takes.find(t => !t.continuous && t.text === rows[n].text);
+          if (newest) {
+            const first = newest.round && data.takes.find(t => t.round === newest.round && t.first);
+            take = (first || newest).id;
+          }
+        }
+        await play(n, take, id);
       } catch (e) {
         if (id === playId) {
           stopAudio();
@@ -681,6 +835,7 @@ export function books(h) {
     const ticket = ++renderId,
       n = current,
       row = rows[n];
+    lazy.disconnect();
     $('Takes').replaceChildren();
     const data = await api('takes', { book, n });
     if (ticket !== renderId) return;
@@ -688,11 +843,6 @@ export function books(h) {
     for (const t of data.takes) {
       const bar = node('div', '');
       bar.className = 'row';
-      const listen = node('button', '▶ 试听');
-      listen.onclick = guard(async () => {
-        stopAudio();
-        await play(n, t.id, playId);
-      });
       const old = t.continuous
         ? !t.lines || t.lines.some((text, i) => text !== rows[n + i]?.text)
         : t.text !== row.text;
@@ -704,7 +854,7 @@ export function books(h) {
       const download = node('button', '下载');
       download.onclick = guard(async () => save(await audio(n, t.id), pad(n) + '-' + t.seed + '.wav'));
       bar.append(label);
-      controls.append(listen, download);
+      controls.append(...takeWave(bar,n,t), download);
       if (!t.continuous && !old) {
         const pick = node('button', row.pick === t.id ? '★ 已选' : '☆ 选用');
         pick.classList.toggle('active', row.pick === t.id);
@@ -712,6 +862,7 @@ export function books(h) {
           await api('pick', { book, n, take: t.id });
           if (!row.pick) done++;
           row.pick = t.id;
+          lock();
           counter();
           paint(true);
           await takes();
@@ -720,6 +871,7 @@ export function books(h) {
       }
       $('Takes').append(bar);
     }
+    progress();
   }
   function lock() {
     const busy = generation || loading || writes > 0,
@@ -736,9 +888,14 @@ export function books(h) {
     $('Controls').hidden = !visible.length && !busy && !job;
     if (book) $('Empty').hidden = !!visible.length || busy || !!job;
     if (job) {
-      $('Scope').value = job.scope || 'missing';
+      $('Scope').value = job.scope || 'all';
       $('Copies').value = job.copies;
     }
+    // A completed book is still a valid batch. Only explicit gap filling skips picks.
+    const missing = $('Scope').querySelector('option[value=missing]');
+    missing.disabled = done === rows.length;
+    missing.textContent = '仅补未生成（' + (rows.length - done) + ' 句）';
+    if (!job && missing.disabled && $('Scope').value === 'missing') $('Scope').value = 'all';
     $('Run').textContent = generation ? '生成中' : job ? '继续生成' : '批量生成';
     $('Pause').hidden = !generation;
     $('Cancel').hidden = generation || !job;
@@ -750,7 +907,7 @@ export function books(h) {
     $('Auto').parentElement.hidden = c;
     $('Hint').textContent = c
       ? '按原稿顺序合成一段，需给不同角色分配不同录音。成品保存在起始句，可单独下载。'
-      : '';
+      : '每次生成都会追加新录音，保留原录音和已选版本。';
   };
   function taskFor(n, end) {
     const r = rows[n],
@@ -812,7 +969,7 @@ export function books(h) {
       taskFor(current, end);
     }
     return {
-      scope: scope === 'one' ? 'filtered' : scope,
+      scope: scope === 'one' ? $('Scope').value : scope,
       token: crypto.randomUUID(),
       ids,
       end,
@@ -848,13 +1005,15 @@ export function books(h) {
     lock();
     message('正在生成');
     let lanes = 1;
-    const generated = new Map();
-    let monitor = h.streamEnabled() && ($('Auto').checked || job.end != null) ? startMonitor() : null;
+    const generated = new Set();
+    const monitor = $('Auto').checked || (h.streamEnabled() && job.end != null) ? startMonitor() : null;
+    const shown = monitor && visible.length < rows.length ? new Set(visible) : null;
+    if (shown && job.ids.some(n => !shown.has(n))) {
+      $('Search').value = $('Role').value = '';
+      $('Missing').checked = false;
+      filter();
+    }
     try {
-      if (monitor) {
-        try { await monitor.ready; }
-        catch { stopAudio(); monitor = null; }
-      }
       await persist();
       if (job.total - job.pos > 1) lanes = await h.resize(Math.min(8, job.total - job.pos));
       while (job.pos < job.total && !stop) {
@@ -862,14 +1021,18 @@ export function books(h) {
         const tasks = Array.from({ length: size }, (_, i) => job.pos + i);
         // Only the first lane can be heard immediately. Later lanes finish
         // in arbitrary order and join playback after their take is stored.
-        const streamIndex = monitor?.canStream() && job.pos % job.copies === 0 ? job.pos : -1;
+        const first = job.pos % job.copies === 0;
+        const streamIndex = first && await monitor?.prepare(job.ids[job.pos / job.copies]) ? job.pos : -1;
         const results = await Promise.allSettled(
           tasks.map(async (index) => {
             const n = job.ids[Math.floor(index / job.copies)],
               task = taskFor(n, job.end);
             const seed = (job.seed + index) >>> 0;
             const result = await h.generate({ ...task, seed, retrySilent: job.retrySilent }, index === streamIndex ? monitor.chunk : null, job.total);
-            return { n, audio: await h.encode(result.audio), info: { ...task, seed, ...result.metadata } };
+            return { n, audio: await h.encode(result.audio), info: {
+              ...task, seed, round: job.token, first: index % job.copies === 0,
+              peaks: Array.from(result.peaks), ...result.metadata,
+            } };
           }),
         );
         for (const result of results) {
@@ -877,16 +1040,16 @@ export function books(h) {
           const { n, info, audio } = result.value;
           const { id } = await api('store', { book, n, info, audio, token: job.token, pos: job.pos + 1 });
           if (!generated.has(n)) {
-            generated.set(n, id);
-            if (monitor && job.pos !== streamIndex) monitor.enqueue(n,id);
+            generated.add(n);
+            if (monitor && (job.pos !== streamIndex || !monitor.stored(id))) monitor.enqueue(n,id);
           }
           if (!info.continuous && !rows[n].pick) {
             rows[n].pick = id;
             done++;
           }
           job.pos++;
-          if (current === n) await takes();
         }
+        if (results.some(r => r.value.n === current)) await takes();
         $('Progress').textContent = job.pos + ' / ' + job.total + ' 条';
         counter();
         paint(true);
@@ -904,7 +1067,6 @@ export function books(h) {
             ' 条' +
             (job.end != null ? '，在第 ' + (job.ids[0] + 1) + ' 句试听连续对话' : ''),
         );
-        if (autoplay && !monitor) await listen(job.ids, generated).catch(report);
       } else message('已暂停，进度已保存');
     } catch (e) {
       if (monitor) stopAudio();

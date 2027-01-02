@@ -1832,7 +1832,39 @@ body.inBook main > #side ~ .stack { display:none }
 #bTo { width:84px }
 #bBatch { border:1px solid var(--line) }
 #bTakes .row { border-bottom:1px solid var(--line); padding:7px 0 }
-#bPlayer { width:100%; height:36px }
+#bControls > .wave.growing { min-height:23px }
+#bTakes .takeFacts .wave { flex:1 0 110px }
+#bTakes .takeFacts button:first-of-type { margin-left:0; min-width:26px }
+#books { position:relative }
+#bSidebar {
+  position:absolute; z-index:3; top:50%; left:0; transform:translate(-50%,-50%);
+  display:grid; place-items:center; width:24px; height:56px; padding:0;
+  border:1px solid var(--stroke); border-radius:9px;
+  color:var(--accent); background:var(--paper);
+  box-shadow:0 1px 4px #0002; cursor:pointer;
+}
+#bSidebar::before {
+  content:''; width:7px; height:7px; border:solid currentColor; border-width:0 0 2px 2px;
+  transform:translateX(2px) rotate(45deg);
+}
+#bSidebar:enabled:hover, #bSidebar:focus-visible { border-color:var(--accent); background:var(--soft) }
+#books.wide #bSidebar { transform:translateY(-50%); border-radius:0 9px 9px 0; border-left:0 }
+#books.wide #bSidebar::before { transform:translateX(-2px) rotate(225deg) }
+@media(min-width:861px) and (min-height:611px) {
+  #books #bWork { padding-left:20px }
+  #books.wide #bWork { padding-left:32px }
+}
+@media(max-width:860px), (max-height:610px) {
+  #books #bSidebar { top:0; left:50%; width:56px; height:24px; transform:translate(-50%,0); border:1px solid var(--stroke); border-radius:0 0 9px 9px }
+  #books #bSidebar::before { transform:translateY(2px) rotate(135deg) }
+  #books.wide #bSidebar::before { transform:translateY(-2px) rotate(315deg) }
+  #books { padding-top:26px }
+}
+body.inBook:not(.editPreset) main:has(> #books.wide) { grid-template-columns:minmax(0,1fr) }
+body.inBook:not(.editPreset) main:has(> #books.wide) > #side { display:none }
+@media (min-width:991px) {
+  #books.wide { grid-template-columns:minmax(0,1fr) clamp(300px,29vw,560px) }
+}
 #books #bRun { margin-inline-start: auto }
 #bStatus:empty, #bHint:empty {display:none}
 #bStatus, #bSummary, #bRange { overflow-wrap:anywhere }
@@ -1983,6 +2015,8 @@ body :is(#generate, #books #bRun, .prefs button.primary, button.cuePrimary):enab
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 #books .bookActions { gap: 6px }
+.bookListen { display:flex; align-items:center; gap:4px }
+#books #bListenMode { font-size:13px; padding:3px 5px; min-height:29px }
 .bookActions button { color: var(--ink) }
 :is(#addLine,#clearVoice,#bClear,#cleanup,.danger):enabled:hover { color: #d44343 }
 .bookActions button:enabled:hover { color: var(--accent) }

@@ -62,6 +62,18 @@ def check_stream(port, engine):
         page.on("pageerror", errors.append)
         online = False
 
+        model = "sample"
+        changes = []
+
+        def configure(route):
+            nonlocal model
+            data = route.request.post_data_json
+            changes.append(data)
+            model = data["model"]
+            route.fulfill(json=data)
+
+        page.route("**/preview/engine", configure)
+
         def health(route):
             if not online:
                 return route.abort()
@@ -69,7 +81,7 @@ def check_stream(port, engine):
             state.update(ready=True, idle_control=True, residency={"idle_s": None},
                          placement={"positions":512, "device":"cuda", "sessions":1, "slots":37},
                          workspace=dict(device="cuda", parallel=0, vram=0, positions=512,
-                                        model="sample", models=["sample"], elastic=True))
+                                        model=model, models=["sample","default"], elastic=True))
             route.fulfill(json=state)
 
         page.route("**/health", health)
@@ -86,6 +98,7 @@ def check_stream(port, engine):
         expect(q("#residency")).to_be_enabled()
         q("#budget").select_option("-1")
         q("#cap").fill("5000")
+        q("#modelFile").select_option("default")
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         q("[data-page=general]").click()
         q("[data-page=compute]").click()
@@ -93,15 +106,40 @@ def check_stream(port, engine):
         q("[data-page=general]").click()
         expect(q("#retrySilent")).to_be_checked()
         q("#retrySilent").uncheck()
+        page.evaluate("""() => {
+          const original = window.fetch;
+          window.fetch = async (...args) => {
+            if (args[0] === '/preview/engine')
+              await new Promise(resolve => window.finishLoad = resolve);
+            return original(...args);
+          };
+        }""")
         q("#savePrefs").click()
         expect(q("#settings")).not_to_be_visible()
+        page.wait_for_function("!!window.finishLoad", timeout=3000)
+        expect(q("#generate")).to_be_disabled()
+        q("#text").fill("后台加载期间继续写台词")
+        q("#engineSettings").click()
+        q("[data-page=compute]").click()
+        expect(q("#modelFile")).to_be_disabled()
+        page.evaluate("window.finishLoad()")
+        expect(q("#modelFile")).to_be_enabled()
+        expect(q("#settings")).to_be_visible()
+        expect(q("#modelFile")).to_have_value("default")
+        page.keyboard.press("Escape")
+        expect(q("#text")).to_have_value("后台加载期间继续写台词")
+        q("#text").fill("")
         page.reload()
         q("#engineSettings").click()
         expect(q("#retrySilent")).not_to_be_checked()
+        assert len(changes) == 1 and changes[0]["vram"] == 5000
+        expect(q("#modelFile")).to_have_value("default")
         q("#retrySilent").check()
         q("#seedPolicy").select_option("fixed")
         expect(q("#retrySilent")).to_be_disabled()
         expect(q("#retrySilent")).not_to_be_checked()
+        assert len(changes) == 1 and changes[0]["vram"] == 5000
+        expect(q("#modelFile")).to_have_value("default")
         q("#seedPolicy").select_option("random")
         expect(q("#retrySilent")).to_be_checked()
         q("#seedPolicy").select_option("fixed")
@@ -146,6 +184,7 @@ def check_stream(port, engine):
         try:
             q("#bOne").click()
             page.wait_for_function("window.played > 0", timeout=1800)
+            expect(q("#bControls .wave.growing svg")).to_be_visible()
             expect(q("#bListen")).to_have_text("停止试听")
             q("#bListen").click()
             expect(q("#bListen")).to_have_text("连续试听")
