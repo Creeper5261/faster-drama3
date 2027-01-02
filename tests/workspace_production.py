@@ -119,12 +119,12 @@ def exercise(port):
         q("#studio").click()
         q("#text").fill("回来吧。")
         q("#generate").click()
-        expect(q(".wave")).to_have_count(1)
+        expect(q(".take .wave")).to_have_count(1)
         page.wait_for_function("window.starts===1", timeout=4000)
         q("#generate").click()
-        expect(q(".wave")).to_have_count(2)
+        expect(q(".take .wave")).to_have_count(2)
         page.reload()
-        expect(q(".wave")).to_have_count(2)
+        expect(q(".take .wave")).to_have_count(2)
         q("#manage").click()
         q("#checkAll").check()
         with page.expect_download() as merged:
@@ -155,7 +155,7 @@ def exercise(port):
         q("#again").click()
         expect(q("#jobs")).to_have_text("")
         expect(q("#text")).to_have_value("尚未提交的修改")
-        expect(q(".wave")).to_have_count(6)
+        expect(q(".take .wave")).to_have_count(6)
         assert page.evaluate("window.starts") == 0
         assert len(calls) == 9, calls
         assert all(c["temperature"] == 0.8 and c["top_k"] == 42 and c["input"] == "回来吧。" for c in calls[3:])

@@ -207,13 +207,30 @@ def exercise(port):
         expect(q("#bText")).to_have_value("修改中")
         q("#bEdit").click()
         expect(q("#bStatus")).to_contain_text("已保存")
+        width = q("#bWork").bounding_box()["width"]
+        q("#bSidebar").click()
+        expect(q("#side")).to_be_hidden()
+        assert q("#bWork").bounding_box()["width"] > width
+        q("#bSidebar").click()
+        expect(q("#side")).to_be_visible()
+        q("#bAuto").check()
+        page.evaluate("""() => {
+          window.follow = [];
+          const pos = document.querySelector('#bPosition');
+          new MutationObserver(() => window.follow.push(pos.textContent.trim().slice(0,3)))
+            .observe(pos, {childList:true});
+        }""")
         q("#bRun").click()
         expect(q("#bCount")).to_contain_text("已选 3 / 3")
         expect(q("#bRun")).to_be_enabled()
-        q("#bNext").click()
-        q("#bNext").click()
+        expect(q("#bPosition")).to_contain_text("003 / 3")
+        expect(q("#bListen")).to_have_text("连续试听")
+        assert page.evaluate("follow") == ["002", "003"]
+        expect(q("#bPlayer")).to_be_hidden()
+        expect(q("#bTakes .wave svg")).to_be_visible()
         q("#bOne").click()
         expect(q("#bTakes .row")).to_have_count(2)
+        expect(q("#bTakes .wave svg")).to_have_count(2)
         q("#bTakes .row").first.get_by_text("☆ 选用").click()
         expect(q("#bTakes .row").first).to_contain_text("已选")
         page.reload()

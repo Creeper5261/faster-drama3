@@ -163,6 +163,7 @@ def check_stream(port, engine):
         try:
             q("#bOne").click()
             page.wait_for_function("window.played > 0", timeout=1800)
+            expect(q("#bControls .wave.growing svg")).to_be_visible()
             expect(q("#bListen")).to_have_text("停止试听")
             q("#bListen").click()
             expect(q("#bListen")).to_have_text("连续试听")
