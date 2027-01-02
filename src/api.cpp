@@ -273,7 +273,7 @@ int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) {
     return fd3_cuda_auto_ex(model, plan, 0);
 }
 int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) try {
-    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE|FD3_CACHE_TEXT|FD3_ELASTIC|FD3_UNIFORM_SLOTS)) return failed("unknown feedback flag");
+    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE|FD3_CACHE_TEXT|FD3_ELASTIC|FD3_UNIFORM_SLOTS|FD3_TIME_EXPERTS)) return failed("unknown feedback flag");
     if (!model || !plan || plan->size!=sizeof(*plan) || plan->tower>1 ||
         !plan->positions || plan->positions>12288 || !plan->sessions)
         return failed("invalid automatic CUDA plan");
@@ -291,7 +291,7 @@ int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) t
   catch(...) { return failed("automatic CUDA placement failed"); }
 
 int fd3_cuda_tune(fd3_model* model,unsigned op,const uint32_t* config,uint32_t length,double* value) try {
-    if (!model || !value || op>5 || !config || length!=8 || !config[0] || !config[1] || !config[7])
+    if (!model || !value || op>18 || !config || length!=8 || !config[0] || !config[1] || !config[7])
         return failed("invalid tuning request");
 #ifdef FD3_CUDA
     Operation use(*model);

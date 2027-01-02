@@ -441,6 +441,8 @@ uint32_t Hybrid::sibling_mib(uint32_t positions) {
     return uint32_t((session_bytes(rounded(positions))+unit-1)/unit);
 }
 std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan,uint32_t feedback) {
+    if ((feedback & FD3_TIME_EXPERTS) && feedback!=(FD3_TIME_EXPERTS|FD3_BALANCE))
+        throw std::invalid_argument("expert timing requires standalone balance");
     const bool uniform=feedback & FD3_UNIFORM_SLOTS;
     feedback &= ~uint32_t(FD3_UNIFORM_SLOTS);
     const bool elastic=feedback & FD3_ELASTIC;

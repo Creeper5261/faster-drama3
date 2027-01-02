@@ -25,15 +25,76 @@ LONG = "今天傍晚我们沿着河边走了一段路，路过那家很久没有
 
 
 def configure(lane, config, op=0):
+    with lane._operation() as handle:
+        return _configure(lane, handle, config, op)
+
+
+def _configure(lane, handle, config, op=0):
     fn = getattr(lane._lib, "fd3_cuda_tune", None)
     if fn is None:
         raise ValueError("Update the native CUDA library to use autotuning")
     data = (c.c_uint32 * 8)(*config, lane.placement.sessions)
     value = c.c_double()
-    with lane._operation() as handle:
-        if fn(c.c_void_p(handle), op, data, len(data), c.byref(value)):
-            raise _native.error(lane._lib)
+    if fn(c.c_void_p(handle), op, data, len(data), c.byref(value)):
+        raise _native.error(lane._lib)
     return value.value
+
+
+class LoadMonitor:
+    """Compare steady audio rates across complete requests, never inside a decode."""
+    def __init__(self, tuned):
+        self.tuned = tuned
+        self.current = tuned
+        self.pending = None
+        self.reference = None
+        self.challenge = None
+        self.batch = []
+
+    def observe(self, rate):
+        self.batch.append(rate)
+        # Three is the smallest odd median that tolerates one outlier.
+        if len(self.batch) < 3:
+            return
+        values, self.batch = self.batch, []
+        level = median(values)
+        spread = median(abs(x-level) for x in values)
+        if self.challenge is not None:
+            old, previous, noise = self.challenge
+            self.challenge = None
+            if level <= previous + max(noise, spread):
+                self.pending = old
+                self.reference = (previous, noise)
+                return
+        elif self.reference is not None:
+            previous, noise = self.reference
+            # Require a sustained shift beyond both windows' observed scatter.
+            if (max(values) < previous-max(noise, spread) or
+                    (self.current == DEFAULT and min(values) > previous+max(noise, spread))):
+                self.challenge = (self.current, level, spread)
+                self.pending = DEFAULT if self.current != DEFAULT else self.tuned
+        self.reference = (level, spread)
+
+    def start(self, lane, handle, sink):
+        if self.pending is not None:
+            _configure(lane, handle, self.pending)
+            self.current, self.pending = self.pending, None
+        self.elapsed = self.size = 0
+        self.last = None
+
+        def timed(data):
+            now = time.perf_counter()
+            if self.last is not None:
+                self.elapsed += now-self.last
+                self.size += len(data)
+            result = sink(data)
+            self.last = time.perf_counter()
+            return result
+        return timed
+
+
+def activate(lane, cfg):
+    configure(lane, cfg)
+    lane._load_monitor = LoadMonitor(cfg) if cfg != DEFAULT else None
 
 
 def folder():
@@ -95,7 +156,12 @@ def profile(lane, sessions=None, signature=None):
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return
     mode = report.get("policy", 0)
-    return tuple(cfg), mode if type(mode) is int and mode in (0, 1024, 32768) else 0
+    if type(mode) is not int or mode not in (0,1024,32768):
+        return
+    cap = report.get("gpu_cap")
+    if mode == 1024 and type(cap) is int and 0 <= cap <= 8 and lane is not None:
+        lane._gpu_cap = cap
+    return tuple(cfg), mode
 
 
 def startup(lane, elastic):
@@ -110,6 +176,10 @@ def startup(lane, elastic):
         dual = profile(lane, sessions=2, signature=signature)
         if config != DEFAULT or (dual and dual[0] != DEFAULT):
             lane._schedules = {1: config, 2: dual[0] if dual else DEFAULT}
+    # BALANCE currently disables the streaming CUDA reference encoder.
+    # Preserve an explicit request for it when restoring a saved plan.
+    if mode == 1024 and os.environ.get("FD3_CUDA_REFERENCE") in ("1", "stream"):
+        mode = 0
     return config, mode
 
 
@@ -117,9 +187,8 @@ def restore(lanes):
     cfg, _ = profile(lanes[0]) or (DEFAULT, 0)
     for lane in lanes:
         lane._schedules = {**getattr(lane, "_schedules", {}), len(lanes): cfg}
-    if cfg != DEFAULT:
-        for lane in lanes:
-            configure(lane, cfg)
+    for lane in lanes:
+        activate(lane, cfg)
 
 
 def change(cfg, i, value):
@@ -199,10 +268,57 @@ def measure(lanes, cfg, text, frames, workers, capture=False):
                 pcm=[r[3] for r in results], finish=[r[4] for r in results])
 
 
-def wins(a, b):
-    return (a["pcm"] == b["pcm"] and a["finish"] == b["finish"]
-            and b["throughput"] > a["throughput"] and b["first_ms"] <= a["first_ms"]
-            and b["deficit_ms"] <= a["deficit_ms"] and b["p99_ms"] <= a["p99_ms"])
+def decision(controls, candidates):
+    """Interleaved A B A B A. Only the controls set the noise floor."""
+    base = controls[0]
+    if any(r["pcm"] != base["pcm"] or r["finish"] != base["finish"]
+           or any(end != "EOS" for end in r["finish"]) for r in controls+candidates):
+        return dict(accept=False, reason="audio")
+    # Two adjacent controls bracket each candidate. A stall-free control
+    # on either side rules out accepting a new playback gap.
+    if any(r["deficit_ms"] > min(a["deficit_ms"], b["deficit_ms"])
+           for a,r,b in zip(controls, candidates, controls[1:])):
+        return dict(accept=False, reason="deficit")
+    metrics = {}
+    for key in ("throughput", "first_ms", "p99_ms"):
+        values = [r[key] for r in controls]
+        center = median(values)
+        noise = median(abs(x-center) for x in values)
+        samples = [r[key] for r in candidates]
+        if key == "throughput":
+            passed = median(samples) > center+noise and min(samples) > center-noise
+        else:
+            passed = max(samples) <= center+noise
+        metrics[key] = dict(center=center, tolerance=noise, samples=samples, passed=passed)
+    failed = [k for k,v in metrics.items() if not v["passed"]]
+    return dict(accept=not failed, reason=",".join(failed), metrics=metrics)
+
+
+def search_caps(probe):
+    # Start at the extremes. Only bisect a bracket with a sign change.
+    # The two timings do not share a start instant, so rank by actual time.
+    rows = {}
+    def sample(cap):
+        if cap not in rows:
+            rows[cap] = probe(cap)
+        return rows[cap]["host_ms"] - rows[cap]["gpu_ms"]
+    left, right = 0, 8
+    lo, hi = sample(left), sample(right)
+    if lo >= 0 >= hi:
+        while right-left > 1:
+            mid = (left+right)//2
+            if sample(mid) > 0:
+                left = mid
+            else:
+                right = mid
+    else:
+        for cap in (2,4,6):
+            sample(cap)
+    best = max(rows, key=lambda k: rows[k]["throughput"])
+    for cap in (best-1,best+1):
+        if 0 <= cap <= 8:
+            sample(cap)
+    return max(rows, key=lambda k: rows[k]["throughput"]), rows
 
 
 def calibrate(lanes, full=False, reset=False, reference=None, transcript=None):
@@ -221,11 +337,13 @@ def calibrate(lanes, full=False, reset=False, reference=None, transcript=None):
     if reset:
         save(path, report)
         for s in lanes:
-            configure(s, DEFAULT)
+            activate(s, DEFAULT)
             s._schedules = {**getattr(s, "_schedules", {}), len(lanes): DEFAULT}
         return report
     if p.positions < 256:
         raise ValueError("Tune with at least 256 context positions")
+    for s in lanes:
+        s._load_monitor = None
     try:
         with ThreadPoolExecutor(len(lanes)) as workers:
             measure(lanes, DEFAULT, SHORT, 16, workers, capture=True)
@@ -268,9 +386,10 @@ def calibrate(lanes, full=False, reset=False, reference=None, transcript=None):
             report["finalist"] = best
             for text in (SHORT, LONG if full else "夜色渐渐深了，远处的灯光也慢慢亮了起来。"):
                 frames = min(p.positions-lane.prompt_rows(text), 400 if full else 160)
-                a,b,c,d = [run(x,text,frames) for x in (DEFAULT,best,best,DEFAULT)]
-                if not (wins(a,b) and wins(d,c) and a["pcm"] == d["pcm"]
-                        and all(x == "EOS" for x in a["finish"])):
+                a,b,c,d,g = [run(x,text,frames) for x in (DEFAULT,best,DEFAULT,best,DEFAULT)]
+                result = decision([a,c,g], [b,d])
+                report.setdefault("decisions", []).append(result)
+                if not result["accept"]:
                     break
             else:
                 report["selected"] = best
@@ -281,7 +400,6 @@ def calibrate(lanes, full=False, reset=False, reference=None, transcript=None):
     finally:
         for s in lanes:
             configure(s, DEFAULT, 3)
-            configure(s, DEFAULT)
         restore(lanes)
 
 
@@ -293,26 +411,55 @@ def compare_policies(args, report):
     trials = report["policies"] = []
     cfg = report["selected"]
     with Session(args.model, library=args.library) as host, ThreadPoolExecutor(args.sessions) as workers:
-        for mode in (0, 1024, 32768, 32768, 1024, 0):
-            with ExitStack() as stack:
-                lanes = _cuda_lanes(host, args.positions, args.sessions, args.vram_mib,
-                                    args.compact_tower, "Can we take a short break?", None, policy=mode)
+        def open_lanes(stack, mode):
+            lanes = _cuda_lanes(host, args.positions, args.sessions, args.vram_mib,
+                                args.compact_tower, "Can we take a short break?", None, policy=mode)
+            for lane in lanes:
+                stack.enter_context(lane)
+            if identity(lanes[0])[0] != report["hardware"]:
+                raise ValueError("Placement changed during policy comparison")
+            measure(lanes, cfg, SHORT, 16, workers)
+            return lanes
+
+        with ExitStack() as stack:
+            lanes = open_lanes(stack, 65536 | 1024)
+            def probe(cap):
                 for lane in lanes:
-                    stack.enter_context(lane)
-                if identity(lanes[0])[0] != report["hardware"]:
-                    raise ValueError("Placement changed during policy comparison")
-                measure(lanes, cfg, SHORT, 16, workers)
+                    configure(lane, cfg, 7+cap)
+                row = measure(lanes, cfg, SHORT, 16, workers, capture=True)
+                for key, op in (("host_ms",4), ("join_ms",5), ("gpu_ms",6), ("ranks",17), ("calls",18)):
+                    row[key] = sum(configure(lane,cfg,op) for lane in lanes)
+                if row["calls"] != 40*8*len(lanes):
+                    raise ValueError("Incomplete GPU timing window")
+                if row["gpu_ms"] <= 0:
+                    raise ValueError("GPU timer did not capture expert projections")
+                print("cap", cap, row["host_ms"], row["gpu_ms"], row["ranks"], file=sys.stderr, flush=True)
+                return row
+            cap, report["cap_trials"] = search_caps(probe)
+            if len({tuple(r["pcm"]) for r in report["cap_trials"].values()}) != 1:
+                raise ValueError("GPU split changed PCM during search")
+        # Rebuild without event nodes to measure real serving overhead.
+        modes = [(0,None), (1024,None), (32768,None), (1024,cap)]
+        for index in (0,1,2,3,0,3,2,1,0):
+            mode, limit = modes[index]
+            with ExitStack() as stack:
+                lanes = open_lanes(stack, mode)
+                if limit is not None:
+                    for lane in lanes:
+                        configure(lane, cfg, 7+limit)
                 pair = [measure(lanes, cfg, text, min(400, args.positions-lanes[0].prompt_rows(text)), workers)
                         for text in (SHORT, LONG)]
                 trials.append(pair)
-                print("policy", mode, [round(x["throughput"],3) for x in pair], file=sys.stderr, flush=True)
-    def better(i):
-        return all(wins(a,b) and all(f=="EOS" for f in a["finish"])
-                   for j in (0,-1) for a,b in zip(trials[j],trials[i if j==0 else -i-1]))
-    eligible = [i for i in (1,2) if better(i)]
+                print("policy", mode, limit, [round(x["throughput"],3) for x in pair], file=sys.stderr, flush=True)
+    report["policy_modes"] = modes
+    results = report["policy_decisions"] = {}
+    for i in (1,2,3):
+        results[i] = [decision([trials[j][k] for j in (0,4,8)], [trials[j][k] for j in (i,8-i)])
+                      for k in (0,1)]
+    eligible = [i for i in results if all(d["accept"] for d in results[i])]
     if eligible:
         best = max(eligible, key=lambda i:min(x["throughput"] for x in trials[i]+trials[-i-1]))
-        report["policy"] = (0,1024,32768)[best]
+        report["policy"], report["gpu_cap"] = modes[best]
     report["seconds"] += time.perf_counter()-start
 
 

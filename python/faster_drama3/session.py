@@ -111,6 +111,7 @@ class Session:
         self._release = weakref.finalize(self, lib.fd3_close, handle)
         self._lib = lib
         self._handle = handle
+        self._load_monitor = None
         if not hasattr(lib, "fd3_speak_and_reference"):
             self._speak_as_reference = None
         self._lock = threading.Lock()
@@ -323,6 +324,9 @@ class Session:
         data = _encode(text)
         with self._operation() as handle:
             opt = _options(self._lib, **settings)
+            monitor = self._load_monitor
+            if monitor is not None:
+                sink = monitor.start(self, handle, sink)
             errors = []
 
             @native.Sink
@@ -338,6 +342,8 @@ class Session:
                 raise errors[0]
             if result < 0:
                 raise native.error(self._lib)
+            if monitor is not None and result == Finish.EOS and monitor.elapsed > 0:
+                monitor.observe(monitor.size / (88200 * monitor.elapsed))
             return Finish(result)
 
     def stream(self, text: str, **settings):

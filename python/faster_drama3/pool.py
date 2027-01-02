@@ -150,10 +150,10 @@ class Pool:
                 # Keep hardware probes and profile I/O off the live resize path.
                 schedules = next((s._schedules for s in self._idle if getattr(s, "_schedules", None)), {})
                 if schedules:
-                    from ._autotune import configure, DEFAULT
+                    from ._autotune import activate, DEFAULT
                     for lane in self._idle:
                         lane._schedules = schedules
-                        configure(lane, schedules.get(self.capacity, DEFAULT))
+                        activate(lane, schedules.get(self.capacity, DEFAULT))
             self._condition.notify_all()
             return self.capacity
 
@@ -539,11 +539,8 @@ class Pool:
                 self.suspend()
 
 
-def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False, policy=0):
+def _warm_cuda(first, plan, warmup, expert_profile):
     rows = first.prompt_rows(warmup)
-    flags = 16384 if elastic else policy
-    plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
-                      compact_tower=compact_tower, **({"feedback": flags} if flags else {}))
     if expert_profile is not None:
         first.rank_experts(expert_profile)
     frames = min(64, plan.positions-rows)
@@ -558,11 +555,10 @@ def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expe
     first.speak(warmup, discard, max_frames=frames)
     if produced < 2 * 2048 * 2:
         raise RuntimeError("Warm-up ended before feedback, choose a longer prompt")
-    if sessions == 1 and plan.slots:
+    if plan.sessions == 1 and plan.slots:
         # A fork freezes unfilled expert slots. Do so before advertising
         # readiness even when no second consumer will attach.
         first.speak(warmup, discard, max_frames=1)
-    return plan
 
 
 def _pool_retry(plan, number, pressure, profile, attempts):
@@ -590,7 +586,22 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
         # All unpublished lanes must close before the next calibration.
         with ExitStack() as stack:
             first = stack.enter_context(host.fork())
-            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic, loaded_policy)
+            flags = 16384 if elastic else loaded_policy
+            plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
+                              compact_tower=compact_tower, **({"feedback": flags} if flags else {}))
+            # Resolve the profile before the first speak allocates weights and
+            # captures graphs. Replanning must never warm the model twice.
+            tuning = policy is None and hasattr(first._lib, "fd3_cuda_tune")
+            if tuning:
+                from ._autotune import startup, configure, activate, DEFAULT
+                config, mode = startup(first, elastic)
+                if not elastic and expert_profile is None and mode != loaded_policy:
+                    if loaded_policy:
+                        policy = loaded_policy = 0
+                    else:
+                        loaded_policy = mode
+                    continue
+            _warm_cuda(first, plan, warmup, expert_profile)
             lanes = [first]
             for number in range(2, sessions + 1):
                 peer, pressure = first._fork_pool()
@@ -605,18 +616,13 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
                     placement = replace(plan, fallbacks=tuple(retries))
                     for lane in lanes:
                         lane.placement = placement
-                if policy is None and hasattr(first._lib, "fd3_cuda_tune"):
-                    from ._autotune import startup, configure, DEFAULT
-                    config, mode = startup(first, elastic)
-                    if not elastic and expert_profile is None and mode != loaded_policy:
-                        if loaded_policy:
-                            policy = loaded_policy = 0
-                        else:
-                            loaded_policy = mode
-                        continue
+                if tuning:
+                    if loaded_policy == 1024 and hasattr(first, "_gpu_cap"):
+                        for lane in lanes:
+                            configure(lane, config, 7+first._gpu_cap)
                     if config != DEFAULT:
                         for lane in lanes:
-                            configure(lane, config)
+                            activate(lane, config)
                 stack.pop_all()
                 return lanes
 

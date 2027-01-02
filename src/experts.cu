@@ -254,6 +254,15 @@ struct Experts::Impl {
         return reinterpret_cast<const Byte**>(work.get()+start);
     }
     uint32_t feedback;
+    struct Timer {
+        cudaEvent_t event{};
+        explicit Timer(bool enabled) { if (enabled) check(cudaEventCreate(&event)); }
+        ~Timer() { if (event) cudaEventDestroy(event); }
+    };
+    Timer gpu_start, gpu_end;
+    double capture_gpu=0;
+    unsigned capture_ranks=0, capture_calls=0;
+    int forced_cap=-1;
     DispatchPolicy policy;
     Dispatch decision{};
     std::atomic<bool> decoding{false};
@@ -273,7 +282,8 @@ struct Experts::Impl {
         routes(hot ? 40*256+8 : 0),
         work(hot ? prompt_work : capacity ? workspace : 0), stage(hot ? prompt_rows*sizeof(float) : cpu<40 ? 8*stride : 0),
         lease(flags & FD3_KV_LEASE ? std::make_unique<KvLease>() : nullptr),
-        feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE)) {
+        feedback(flags & (FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE)),
+        gpu_start(flags & FD3_TIME_EXPERTS), gpu_end(flags & FD3_TIME_EXPERTS) {
         for (int i=0; i<40; ++i) {
             int k=0;
             for (auto part : {"gate","up","down"})
@@ -295,7 +305,8 @@ struct Experts::Impl {
         : q8(src.q8), cpu(src.cpu), capacity(src.capacity), hot(src.hot), adaptive(src.adaptive),
           frozen(src.frozen), offsets(src.offsets), cache(src.cache),
           routes(hot ? 40*256+8 : 0), work(hot ? prompt_work : 0),
-          stage(hot ? prompt_rows*sizeof(float) : 0), feedback(src.feedback) {
+          stage(hot ? prompt_rows*sizeof(float) : 0), feedback(src.feedback),
+          gpu_start(src.gpu_start.event!=nullptr), gpu_end(src.gpu_end.event!=nullptr) {
         for (int i=0;i<40;++i) {
             auto& b=banks[i];
             const auto& from=src.banks[i];
@@ -456,20 +467,30 @@ struct Experts::Impl {
 #ifdef FD3_SSD_LAB
         if (disk && layer<39) disk->hint(layer+1,input,banks[layer+1].slot);
 #endif
-        auto sampled=recording ? Clock::now() : Clock::time_point{};
+        bool sample=recording;
         if (recording && count<8) {
             auto& row=samples.emplace_back();
             row.layer=layer;
             row.mask=mask;
             std::copy_n(ids,8,row.ids);
             std::copy_n(input,2048,row.input);
-            if (samples.size()==320) recording=false;
         }
+        // Keep the same eight decoder steps even when every rank is resident.
+        if (sample && ++capture_calls==40*8) recording=false;
+        auto sampled=sample ? Clock::now() : Clock::time_point{};
         if (count<8) Experts::host_split(team,weights,input,ids,mask,outputs);
         if (sampled!=Clock::time_point{}) capture_host+=lap(sampled);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
-        if (sampled!=Clock::time_point{}) capture_join+=lap(sampled);
+        if (sampled!=Clock::time_point{}) {
+            capture_join+=lap(sampled);
+            capture_ranks+=count;
+            if (gpu_start.event) {
+                float ms=0;
+                check(cudaEventElapsedTime(&ms,gpu_start.event,gpu_end.event));
+                capture_gpu+=ms;
+            }
+        }
         if (timing) timing->join_ms+=lap(t);
         if (feedback) {
             if (mask!=control->mask) throw std::logic_error("CPU and GPU rank masks disagree");
@@ -562,10 +583,22 @@ Experts::Experts(Experts& source, ShareWeights tag) {
 Experts::~Experts() = default;
 double Experts::tune(unsigned op,const uint32_t* c) {
     auto& h=*impl_;
+    if (op==18) return h.capture_calls;
+    if (op==17) return h.capture_ranks;
+    if (op==6) {
+        if (!h.gpu_start.event) throw std::logic_error("expert timing disabled");
+        return h.capture_gpu;
+    }
+    if (op>=7 && op<=16) {
+        if (h.feedback!=FD3_BALANCE) throw std::logic_error("requires BALANCE");
+        h.forced_cap=op==16 ? -1 : int(op)-7;
+        return 0;
+    }
     if (op==4) return h.capture_host;
     if (op==5) return h.capture_join;
     if (op==1 || op==3) {
-        h.capture_host=h.capture_join=0;
+        h.capture_gpu=h.capture_host=h.capture_join=0;
+        h.capture_calls=h.capture_ranks=0;
         h.recording=op==1;
         std::vector<Impl::Sample>().swap(h.samples);
         if (h.recording) h.samples.reserve(320);
@@ -784,6 +817,7 @@ void Experts::capture(int layer,const float* logits,const float* input,const Dis
     float* mid=h.work.get();
     float* out=mid+8*512;
     int* read=reinterpret_cast<int*>(out+8*2048);
+    if (h.gpu_start.event) check(cudaEventRecordWithFlags(h.gpu_start.event,stream,cudaEventRecordExternal));
     if (h.feedback)
         gpu::resident_slots<true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
                                                     decision,Impl::wire(h.stage.mapped),bytes>=8192 ? read : nullptr);
@@ -796,6 +830,7 @@ void Experts::capture(int layer,const float* logits,const float* input,const Dis
     }
     publish<<<dim3(4,8),128,0,stream>>>(slots,reinterpret_cast<float4*>(out),
                                       reinterpret_cast<float4*>(h.stage.mapped));
+    if (h.gpu_end.event) check(cudaEventRecordWithFlags(h.gpu_end.event,stream,cudaEventRecordExternal));
     if (bytes>=8192) {
         if (h.feedback) lookahead<true><<<bytes/8192,256,0,stream>>>(read,next);
         else lookahead<<<bytes/8192,256,0,stream>>>(slots,next);
@@ -812,6 +847,7 @@ void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
     auto* wire=Impl::wire(h.stage.ptr);
     h.audio=h.decoding.load(std::memory_order_relaxed);
     input=h.decision=h.policy.plan(h.feedback,h.audio);
+    if (h.forced_cap>=0) input.cap=h.decision.cap=h.forced_cap;
     wire->mask=256;
     wire->read=-1;
 }

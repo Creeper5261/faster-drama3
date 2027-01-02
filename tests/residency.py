@@ -38,6 +38,20 @@ class ForkBudget(unittest.TestCase):
         lane.fork.side_effect = lambda: self.lane_with_plan(lane.placement)
         return lane
 
+    def test_policy_replan_warms_only_final_lane(self):
+        from faster_drama3._autotune import DEFAULT
+        probe, final = self.lane(), self.lane()
+        for lane in (probe, final):
+            lane._lib = MagicMock()
+        plan = final.cuda.side_effect
+        final.cuda.side_effect = lambda feedback, **kw: plan(**kw)
+        self.host.fork.side_effect = [probe, final]
+        with patch("faster_drama3._autotune.startup", return_value=(DEFAULT, 32768)):
+            with cuda_pool("model", positions=512, sessions=1):
+                self.assertEqual(final.cuda.call_args.kwargs["feedback"], 32768)
+                probe.speak.assert_not_called()
+                self.assertEqual(final.speak.call_count, 2)
+
     def test_rebuild_after_late_fork(self):
         first, sibling, retry = self.lane(), self.lane(), self.lane(97, 10071)
         first.fork.side_effect = [sibling, Error(self.budget)]

@@ -172,7 +172,7 @@ enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, F
        FD3_CACHE_TEXT=8192,
        /* Opt-in desktop plan. Start with one lane, permit up to eight via
           fd3_fork subject to the budget and current device headroom. */
-       FD3_ELASTIC=16384, FD3_UNIFORM_SLOTS=32768 };
+       FD3_ELASTIC=16384, FD3_UNIFORM_SLOTS=32768, FD3_TIME_EXPERTS=65536 };
 /* Additional per-lane allowance for an existing automatic plan. */
 FD3_API uint32_t fd3_sibling_mib(uint32_t positions);
 /* KV leases are restricted to a single session. They borrow unused
@@ -180,7 +180,9 @@ FD3_API uint32_t fd3_sibling_mib(uint32_t positions);
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);
 
 /* Idle warmed lane. 0 configure, 1 capture next split routes, 2 replay
- * captured host work (returns ms), 3 clear, 4/5 captured host/join ms. Config is decode, prefill,
+ * captured host work (returns ms), 3 clear, 4/5 captured host/join ms,
+ * 6 GPU ms (TIME_EXPERTS), 7..15 force a BALANCE cap of 0..8,
+ * 16 restore feedback, 17 count GPU ranks, 18 sampled layers. Config is decode, prefill,
  * spins, adaptive, physical, fused, QoS, active lanes. */
 FD3_API int fd3_cuda_tune(fd3_model*, unsigned op, const uint32_t* config, uint32_t length, double* value);
 /* Optional layer-major top-8 counts [40][256] from a matching model.
