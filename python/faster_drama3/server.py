@@ -473,6 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                                     busy=self.server.asr_lock.locked())
             if self.server.workspace and pool is not None:
                 state["workspace"] = self.server.workspace.info(pool)
+            setup = self.server.setup
+            if setup:
+                state["setup"] = setup.info()
             state["warmup"] = warmup
             ready = (pool is not None and warmup["phase"] != "warming" and not state["closed"]
                      and state["retired"] < pool.capacity)
@@ -529,6 +532,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "POST" and self.path == _ENGINE and self.server.workspace:
             if origins != ["http://" + hosts[0].lower()]:
                 raise Problem("Local preview only", status=403, code="forbidden")
+            setup = self.server.setup
+            if setup:
+                return self._json(200, setup.submit(self._body()))
             if self.server.warming:
                 raise Busy("引擎预热中")
             return self._json(200, self.server.workspace.apply(self.server, self._body()))
@@ -697,6 +703,7 @@ class Server(ThreadingHTTPServer):
         self.request_queue_size = max(self.request_queue_size, min(capacity, socket.SOMAXCONN))
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{name}:{self.server_port}" for name in ("localhost", "127.0.0.1")}
+        self.setup = None
         self.workspace = None
         self.pool = pool
         self.warmup = (dict(phase="warming", mode="calibration") if startup_slots is not None
@@ -728,7 +735,7 @@ class Server(ThreadingHTTPServer):
 
     @property
     def warming(self):
-        return self.warmup["phase"] == "warming"
+        return self.warmup["phase"] in ("warming", "missing_model")
 
     def watch_stdin(self, fd):
         """An owning process can close its private input pipe to request shutdown."""
@@ -780,6 +787,7 @@ def _parser():
                         help="Prepare the shared reference prefix at startup. Auto also touches "
                              "mapped Q4_K weights on hosts with enough free memory")
     # Only the bundled launcher opts in to a pre-ready stdout event.
+    parser.add_argument("--preview-download", help=argparse.SUPPRESS)
     parser.add_argument("--preview-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--asr", nargs="?", const="", metavar="DIR",
                         help="Enable CPU transcription in the preview. Load SenseVoiceSmall on first "
@@ -955,7 +963,10 @@ def _run(args):
     print("Preparing the model and sessions...", file=sys.stderr, flush=True)
     # The portable launcher can open the editor during calibration. Keep
     # the ordinary stdout handshake and voice registration contract intact.
-    early = early and not voices and args["device"] == "cuda"
+    config = args.pop("preview_download", None)
+    if config and not (early and preview_library and not voices and not burst and idle_s is None):
+        raise ValueError("Model setup requires a portable workspace")
+    early = early and not voices and (bool(config) or args["device"] == "cuda")
     slots = args["sessions"] + args["max_queue"]
     with ExitStack() as stack:
         workspace = None
@@ -972,6 +983,10 @@ def _run(args):
         with Server(pool, port, queue_wait_ms=wait_ms, max_queue_wait_ms=max_wait_ms,
                     transcriber=transcriber, idle_control=idle_control, preview_library=preview_library,
                     startup_slots=slots) as server:
+            if config:
+                from . import _portable
+                server.setup = _portable.Setup(Path(args["model"]).parent, config)
+                server.warmup = dict(phase="missing_model", mode="off")
             server.workspace = workspace
             server.auto_asr = preferences.get("asr", True)
             port = server.server_port
@@ -979,15 +994,40 @@ def _run(args):
                 server.watch_stdin(owner)
             with _listening(server) as listener:
                 if early:
-                    print(json.dumps(dict(port=port, ready=False, warmup=server.warmup)), flush=True)
-                    try:
-                        pool = stack.enter_context(_open_pool(args))
-                    except Error as exc:
-                        if not workspace or not workspace.args.get("elastic"):
-                            raise
-                        print(f"CUDA setup failed ({exc}). Starting CPU workspace.", file=sys.stderr, flush=True)
-                        pool = stack.enter_context(_open_pool(workspace.cpu_fallback()))
-                        server.idle_control = False
+                    event = dict(port=port, ready=False, warmup=server.warmup)
+                    if config:
+                        event["setup"] = True
+                    print(json.dumps(event), flush=True)
+                    setup = server.setup
+                    while True:
+                        if setup:
+                            path = setup.wait(listener)
+                            if path is None:
+                                return
+                            server.warmup = dict(phase="warming", mode="calibration")
+                            server.setup = None
+                            args["model"] = str(path)
+                        try:
+                            pool = stack.enter_context(_open_pool(args.copy()))
+                        except (OSError, ValueError, RuntimeError, MemoryError) as exc:
+                            if setup:
+                                print(f"Model load failed: {exc}", file=sys.stderr, flush=True)
+                                setup.message = f"无法加载 {path.name}，请检查模型是否兼容 Drama 3 或显存是否充足。"
+                                server.setup = setup
+                                server.warmup = dict(phase="missing_model", mode="off")
+                                continue
+                            if not isinstance(exc, Error) or not workspace or not workspace.args.get("elastic"):
+                                raise
+                            print(f"CUDA setup failed ({exc}). Starting CPU workspace.", file=sys.stderr, flush=True)
+                            pool = stack.enter_context(_open_pool(workspace.cpu_fallback()))
+                            server.idle_control = False
+                        if setup:
+                            workspace.args["model"] = str(path)
+                            workspace.initial = path
+                            workspace.selection["model"] = path.name
+                            workspace.scan()
+                            _portable.remember(path)
+                        break
                     server.pool = pool
                 if release_warmup:
                     pool.suspend()

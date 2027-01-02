@@ -17,7 +17,7 @@
 
 [技术详解 · 专家分配、跨帧流水线、前缀缓存与 GPU 批处理](docs/performance.md)
 
-[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows 0.1.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.1) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
+[双路示例](#双路共享权重) · [性能实测](#性能实测) · [一键测速](#一键测速与提交结果) · [Windows 0.1.2](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.2) · [HF 发行包与源码](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [模型下载](https://huggingface.co/dat218/faster-drama3-GGUF) · [源码构建](#源码构建)
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ pip install faster-drama3
 
 需要 HTTP 服务时改用 `pip install "faster-drama3[server]"`。pip 会安装 NVIDIA 运行库，安装后可运行 `fd3 doctor --json` 检查环境。
 
-使用 [**Windows 0.1.1 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.1/faster-drama3-0.1.1-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
+使用 [**Windows 0.1.2 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.2/faster-drama3-0.1.2-win-x64.zip) 可直接解压并在根目录运行 `Setup.cmd`，然后在同一目录的 PowerShell 执行 `$env:Path = "$PWD\bin;$env:Path"` 即可使用以下 CLI 命令。Python SDK 需要安装 wheel。
 
 任选一种方式将模型注册为 `drama-3`。
 
@@ -126,7 +126,7 @@ Windows 整合包默认打开配音工作台。手动启动服务时可加 `--pr
 
 转写由 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 在 CPU 上完成。启用 `--asr` 后，首次转写时才加载识别模型。服务会把 [sherpa-onnx 的 INT8 版模型和词表](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 下载到 `FD3_HOME` 下。离线使用可传 `--asr 目录`，目录中放上述版本的 `model.int8.onnx`、`tokens.txt`。音频只在本机处理。
 
-拿到 [Windows 试听整合包](packaging/windows/portable/README.md) 后，完整解压，双击 **启动配音.cmd**。离线版已内置 Q4_K 和转写模型。分离版首次启动时下载 Q4_K，已有同款权重可放到 `models/drama3-Q4_K.gguf` 直接复用。
+[下载 Windows WebUI 整合包](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.2/FD3-WebUI-Windows-Download.zip)，解压后双击 **启动配音.cmd**。可直接选择已有 GGUF，或在页面中下载模型。
 
 ### 多个应用共用服务
 
@@ -339,7 +339,7 @@ CPU 需支持 x86-64、AVX2、FMA 和 F16C。
 
 4 GiB 是引擎的显存预算，需另外给桌面、驱动和其他程序留出余量。Q4_K 建议配备 32 GB 系统内存，Q8_0 的笔记本测试使用了 48 GB 内存。16 GB 机器可能频繁换页。首条请求包含模型预热，首次使用新参考还需编码录音并处理前缀。
 
-Windows 0.1.1 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
+Windows 0.1.2 ZIP 用户可把 GGUF 拖到 `bin\fd3-bench.cmd` 做快速检查。要生成可提交的三阶段报告，请用[一键测速](#一键测速与提交结果)。参考录音、文本和生成音频共用上下文额度，长剧本建议按句切分。
 
 ## 源码构建
 

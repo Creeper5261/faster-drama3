@@ -154,8 +154,25 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   function models(names, current) {
     $('modelFile').replaceChildren(...names.map((m) => new Option(m, m)));
     $('modelFile').value = names.includes(current) ? current : names[0];
-    $('modelHint').textContent = '放入官方 Q4_K 或 Q8_0 GGUF 后刷新列表。';
+    $('modelHint').textContent = '';
   }
+  const picker = $('pickModel');
+  picker.onclick = async () => {
+    picker.disabled = true;
+    $('pickStatus').textContent = '';
+    try {
+      const result = await configure({action:'pick_model'});
+      if (result.cancelled) return;
+      if (result.selected) {
+        state().workspace.models = result.models;
+        models(result.models, result.selected);
+        $('pickStatus').textContent = '点击下方应用以切换模型';
+      } else {
+        await reset();
+      }
+    } catch (e) { $('pickStatus').textContent = e.message; }
+    finally { picker.disabled = false; }
+  };
   $('folderModels').onclick = async () => {
     try { await configure({action:'open_models'}); }
     catch (e) { $('modelHint').textContent = e.message; }
@@ -171,6 +188,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   $('engineSettings').onclick = () => {
     const ticket = ++opening;
     configured = false;
+    $('pickStatus').textContent = '';
     policyReady = false;
     $('gpuLabel').hidden = $('gpuHelp').hidden = true;
     gpuSetting().then(enabled => {
@@ -209,9 +227,12 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       policy.value = s.residency?.idle_s == null ? 'resident' : 'idle';
       policyReady = true;
     }
+    picker.hidden = !w && !s?.setup;
+    $('engineForm').hidden = !!s?.setup;
     $('engineControls').disabled = !ready || !w;
     const hint = $('engineState');
     hint.textContent = !s ? '正在连接本地引擎，连接后可更改配置。'
+      : s.setup ? s.setup.message || (s.setup.downloading ? '正在下载模型' : '请选择模型文件')
       : !ready ? '引擎正在准备，完成后可更改配置。'
       : !w ? '当前服务由命令行管理。用工作台启动器打开可更改引擎配置。'
       : !s.idle_control ? '当前服务的显存策略由启动参数管理。' : '';

@@ -114,7 +114,6 @@ def build(native, notices, cache, terms, asr, output, q4=None, modelscope=None, 
             for item in _asr._FILES:
                 archive.write(asr / item.file, "models/SenseVoiceSmall/" + item.file)
             command = (PORTABLE / "launch.cmd").read_text("utf-8")
-            edition = "离线完整版。已包含 Q4_K 和 SenseVoiceSmall，首次启动也无需联网。"
             if q4:
                 print("Packing and verifying Q4_K…", flush=True)
                 write_model(archive, q4, Q4)
@@ -123,11 +122,7 @@ def build(native, notices, cache, terms, asr, output, q4=None, modelscope=None, 
                 config = dict(card=card, revision=revision or Q4.revision)
                 archive.writestr("app/download.json", json.dumps(config))
                 command = command.replace("%*", "--download %*")
-                sources = ("默认使用魔搭，Hugging Face 实测更快时优先用它。断线后自动换源续传。"
-                           if modelscope else "从 Hugging Face 下载，可断点续传。")
-                edition = (f"分离版。首次启动自动下载 Q4_K，无需登录。{sources}\n"
-                           f"已有相同模型可放在 models/{Q4.file}，跳过下载。转写模型已内置。")
-            guide = (PORTABLE / "guide.txt").read_text("utf-8").format(edition=edition)
+            guide = (PORTABLE / "guide.txt").read_text("utf-8")
             archive.writestr("启动配音.cmd", command.replace("\n", "\r\n"))
             archive.writestr("使用说明.txt", guide.replace("\n", "\r\n").encode("utf-8-sig"))
         result.rename(output)

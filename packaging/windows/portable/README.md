@@ -1,25 +1,7 @@
 # Windows WebUI 整合包
 
-将整包解压到本机可写目录，双击 **启动配音.cmd**。页面会在默认浏览器打开，只监听本机。输入文字即可试听。参考录音可选，上传 WAV 后留空原文会在本机自动转写。关闭命令行窗口会停止服务。
-
-| 版本 | 首次启动 | 以后启动 |
-| --- | --- | --- |
-| 离线完整版 | 直接使用包内的 Drama 3 Q4_K 和 SenseVoiceSmall | 无需联网 |
-| 分离版 | 内置 SenseVoiceSmall，缺少 Q4_K 时自动下载 | 复用本地模型 |
-
-已有对应版本的 GGUF 时，放在 `models/drama3-Q4_K.gguf`。分离版下载中断后，再次双击即可续传。下载器在 SHA-256 校验通过后才会写入正式文件名。请使用支持硬链接的本地 NTFS 目录下载。
-
-双源下载包默认使用魔搭。首次下载时，启动器同时从魔搭和 Hugging Face 匿名试读同一段权重，Hugging Face 更快时会优先使用它。下载中断会尝试从另一站点接着下载。已有模型和离线版均跳过测速，无需登录或配置令牌。
-
-两个版本都面向 Windows x64。显卡推理需要 NVIDIA 显卡和兼容 CUDA 13 的驱动。仅包含通用基座，无角色录音或适配器。默认自动规划显存，单路常驻，批量任务按余量临时增加会话，转写按需在 CPU 加载。可在「推理设置」选固定并行数或 CPU，也可用 `启动配音.cmd --cpu` 启动。
-
-## 检查更新
-
-双击 **检查更新.cmd** 即可手动查询。确认安装时输入 `Y`。新版放在原目录旁边，启动时双击新版的 **启动配音.cmd** 即可。正常启动不查询更新，不需要登录。
-
-- 从魔搭和 GitHub Release 查询签名清单。两站版本不同时，只从提供较新有效清单的站点下载。两站清单一致时优先走魔搭，网络中断后可从 GitHub 续传。只有一个站点可用也能更新。
-- 更新只下载包含程序和转写模型的分离版。已有 Q4_K 通过校验后以 NTFS 硬链接复用，旧版目录保留。需要回退时关闭新版并启动旧版即可。
-- 若检查更新时提示无法验证或版本冲突，稍后再试。手动安装请完整解压到新目录，避免覆盖已有程序。
+1. 解压 ZIP，双击 **启动配音.cmd**。
+2. 点击 **下载模型**，或直接选择电脑上的 GGUF 文件。
 
 ## Building local candidates
 
@@ -51,6 +33,8 @@ These checks use real warmup, WAV, ASR, reference-conditioned synthesis, PCM and
 The launcher owns one local server. A second launch reopens the same address. Ctrl+C closes the owner pipe to let the server shut down. If the child is still stuck after 15 seconds, the launcher terminates only that child. On Windows this also bounds a possible wait during native library teardown.
 
 ## Update channel
+
+The download edition checks in the background on each fresh launch. Signed updates install under `app/versions` and take effect on the next launch from the same shortcut. Models, recordings, settings and browser origin stay in the original workspace. Run `启动配音.cmd --no-update` to skip network checks, or use `检查更新.cmd` to check manually. Offline editions skip automatic checks.
 
 The client checks `fd3-webui-update.json` on the [Windows mirror](https://modelscope.cn/models/Creeper5261/faster-drama3-WebUI) and the latest stable [GitHub release](https://github.com/Creeper5261/faster-drama3/releases/latest). A regular CLI release without the Windows ZIP and signed manifest does not offer a WebUI upgrade. Each version must identify exactly one download ZIP.
 

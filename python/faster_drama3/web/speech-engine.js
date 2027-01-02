@@ -25,7 +25,7 @@ export class SpeechEngine {
   async health() {
     const r = await fetch('/health', { signal: AbortSignal.timeout(4000) });
     const state = await r.json();
-    if (!r.ok && !(r.status === 503 && state.warmup?.phase === 'warming')) throw Error('引擎未就绪');
+    if (!r.ok && !(r.status === 503 && (state.setup || state.warmup?.phase === 'warming'))) throw Error('引擎未就绪');
     state.lanes = Math.max(1, (state.placement?.sessions || 1) - (state.retired || 0));
     return state;
   }

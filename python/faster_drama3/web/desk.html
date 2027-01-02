@@ -58,6 +58,15 @@
         <button id="engineSettings" data-icon="gear" aria-label="设置" title="设置" hidden></button>
         <button id="theme" aria-label="明暗切换"></button></div
     ></header>
+    <dialog class="prefs" id="modelSetup" aria-labelledby="setupHeading">
+      <h2 id="setupHeading">选择语音模型</h2>
+      <p id="setupStatus" role="status"></p>
+      <div class="row">
+        <button id="getModel" class="primary">下载模型</button>
+        <button id="localModel">选择 GGUF 文件</button>
+        <button id="skipModel">稍后再说</button>
+      </div>
+    </dialog>
     <input type="file" hidden id="bFile" accept=".txt,.md,.csv,.cvs,.tsv,.json,.jsonl,.srt,.vtt,.ass">
     <dialog closedby="any" class="prefs" id="bImport">
       <div class="head"><h2>导入台词</h2><button data-dismiss>取消</button></div>
@@ -289,6 +298,7 @@
         <label id="idleLabel">显存管理<select id="residency" aria-label="显存管理" disabled
         ><option value="resident">显存常驻</option
         ><option value="idle">空闲 60 秒释放</option></select></label>
+        <div class="row"><button type="button" id="pickModel">选择 GGUF 文件</button><small id="pickStatus" role="status"></small></div>
         <form id="engineForm"><fieldset id="engineControls" disabled>
         <label>模型<select id="modelFile"></select></label>
         <div class="row"><button type="button" id="folderModels">打开模型目录</button><button type="button" id="scanModels">刷新模型列表</button></div>

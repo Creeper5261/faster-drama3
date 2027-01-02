@@ -22,7 +22,7 @@ def request(port, path, body=None):
         conn.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
         with conn.getresponse() as response:
             data = response.read()
-            if response.status != 200:
+            if response.status != 200 and not (path == "/health" and response.status == 503):
                 raise RuntimeError(path, response.status, data[:512])
             return json.loads(data) if "json" in response.getheader("Content-Type") else data
     finally:
@@ -126,7 +126,7 @@ def smoke(root, audit, direct=False):
     elif not model.is_file():
         raise ValueError("Provide a fully populated directory. This test never downloads weights.")
     system = Path(os.environ["SystemRoot"])
-    command = [system / "System32/cmd.exe", "/d", "/c", "启动配音.cmd"]
+    command = [system / "System32/cmd.exe", "/d", "/c", "启动配音.cmd", "--no-update"]
     if not audit:
         command.append("--no-browser")
     with TemporaryDirectory(dir=root.parent) as tmp:
@@ -150,17 +150,29 @@ def smoke(root, audit, direct=False):
             try:
                 # Keep the regular startup timeout separate from a progressing download.
                 deadline = time.monotonic() + 120
-                previous = 0
                 while child.poll() is None and time.monotonic() < deadline:
                     if address.is_file() and address.stat().st_size:
                         break
-                    if direct and log.stat().st_size > previous:
-                        previous = log.stat().st_size  # flushed progress while receiving weights
-                        deadline = time.monotonic() + 300
                     time.sleep(0.2)
                 else:
                     raise RuntimeError("Server failed to start")
                 port = int(address.read_text("ascii"))
+                if direct:
+                    assert request(port, "/health")["setup"]
+                    request(port, "/preview/engine", {"action": "download"})
+                    previous = 0
+                    while child.poll() is None and time.monotonic() < deadline:
+                        state = request(port, "/health")
+                        if state["ready"]:
+                            break
+                        if state.get("setup", {}).get("message"):
+                            raise RuntimeError(state["setup"]["message"])
+                        if log.stat().st_size > previous:
+                            previous = log.stat().st_size
+                            deadline = time.monotonic() + 300
+                        time.sleep(1)
+                    else:
+                        raise RuntimeError("Model did not become ready")
                 repeat = subprocess.run(command + (["--no-browser"] if audit else []),
                                         input=b"", capture_output=True, timeout=10, **options)
                 assert repeat.returncode == 0 and f"127.0.0.1:{port}/".encode() in repeat.stdout
