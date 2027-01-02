@@ -77,6 +77,21 @@ class Workspace:
             except OSError as exc:
                 raise Problem("无法打开模型目录") from exc
             return {"opened": True}
+        if body in ({"action": "autotune"}, {"action": "reset_tuning"}):
+            from ._autotune import calibrate, DEFAULT
+            with self.use(change=True), ExitStack() as borrowed:
+                if pool is not server.pool or pool.capacity not in (1, 2):
+                    raise Busy("请先选择单路或双路引擎")
+                if pool.placement.device != "cuda" or not 0 < pool.placement.slots < 256:
+                    raise Problem("自动优化适用于部分专家驻留显存的 CUDA 引擎")
+                lanes = [borrowed.enter_context(pool.reserve()) for _ in range(pool.capacity)]
+                if len(lanes) != pool.capacity:
+                    raise Busy("并行数已变化，请重新优化")
+                try:
+                    result = calibrate(lanes, reset=body["action"] == "reset_tuning")
+                except (ValueError, RuntimeError, OSError) as exc:
+                    raise Problem("校准失败，请检查原生库版本、驱动和上下文长度") from exc
+                return dict(default=tuple(result["selected"]) == DEFAULT, seconds=result.get("seconds"))
         if body == {"action": "scan"}:
             with self.lock:
                 return self.scan()

@@ -12,6 +12,7 @@ public:
     ~CudaBackbone();
     std::span<float> idle_history();
     bool uses_ssd() const;
+    double tune(unsigned op, const uint32_t* config);
     void rank_experts(std::span<const uint32_t> counts);
     class Activity {
         std::atomic<unsigned>& active;

@@ -124,6 +124,7 @@ class Pool:
             if not self._elastic or not self._can_suspend() or self._retired:
                 return self.capacity
             self._last_use = monotonic()
+            previous = self.capacity
             if target == 1:
                 self._trim()
             elif self.capacity == 1:
@@ -145,6 +146,14 @@ class Pool:
                                              estimated_mib=self.placement.estimated_mib + extra)
                     for lane in self._idle:
                         lane.placement = self.placement
+            if self.capacity != previous:
+                # Keep hardware probes and profile I/O off the live resize path.
+                schedules = next((s._schedules for s in self._idle if getattr(s, "_schedules", None)), {})
+                if schedules:
+                    from ._autotune import activate, DEFAULT
+                    for lane in self._idle:
+                        lane._schedules = schedules
+                        activate(lane, schedules.get(self.capacity, DEFAULT))
             self._condition.notify_all()
             return self.capacity
 
@@ -530,10 +539,8 @@ class Pool:
                 self.suspend()
 
 
-def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
+def _warm_cuda(first, plan, warmup, expert_profile):
     rows = first.prompt_rows(warmup)
-    plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
-                      compact_tower=compact_tower, **({"feedback": 16384} if elastic else {}))
     if expert_profile is not None:
         first.rank_experts(expert_profile)
     frames = min(64, plan.positions-rows)
@@ -548,11 +555,10 @@ def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expe
     first.speak(warmup, discard, max_frames=frames)
     if produced < 2 * 2048 * 2:
         raise RuntimeError("Warm-up ended before feedback, choose a longer prompt")
-    if sessions == 1 and plan.slots:
+    if plan.sessions == 1 and plan.slots:
         # A fork freezes unfilled expert slots. Do so before advertising
         # readiness even when no second consumer will attach.
         first.speak(warmup, discard, max_frames=1)
-    return plan
 
 
 def _pool_retry(plan, number, pressure, profile, attempts):
@@ -573,13 +579,29 @@ def _pool_retry(plan, number, pressure, profile, attempts):
     return PoolRetry(number, plan.vram_mib, plan.slots, plan.estimated_mib, free, required, cap)
 
 
-def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
+def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False, policy=None):
     retries = []
+    loaded_policy = policy or 0
     while True:
         # All unpublished lanes must close before the next calibration.
         with ExitStack() as stack:
             first = stack.enter_context(host.fork())
-            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
+            flags = 16384 if elastic else loaded_policy
+            plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
+                              compact_tower=compact_tower, **({"feedback": flags} if flags else {}))
+            # Resolve the profile before the first speak allocates weights and
+            # captures graphs. Replanning must never warm the model twice.
+            tuning = policy is None and hasattr(first._lib, "fd3_cuda_tune")
+            if tuning:
+                from ._autotune import startup, configure, activate, DEFAULT
+                config, mode = startup(first, elastic)
+                if not elastic and expert_profile is None and mode != loaded_policy:
+                    if loaded_policy:
+                        policy = loaded_policy = 0
+                    else:
+                        loaded_policy = mode
+                    continue
+            _warm_cuda(first, plan, warmup, expert_profile)
             lanes = [first]
             for number in range(2, sessions + 1):
                 peer, pressure = first._fork_pool()
@@ -594,6 +616,13 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
                     placement = replace(plan, fallbacks=tuple(retries))
                     for lane in lanes:
                         lane.placement = placement
+                if tuning:
+                    if loaded_policy == 1024 and hasattr(first, "_gpu_cap"):
+                        for lane in lanes:
+                            configure(lane, config, 7+first._gpu_cap)
+                    if config != DEFAULT:
+                        for lane in lanes:
+                            activate(lane, config)
                 stack.pop_all()
                 return lanes
 
@@ -601,7 +630,7 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
-              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0, elastic=False):
+              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0, elastic=False, _policy=None):
     """A resident model by default. idle_s=0 releases lanes after the last borrower.
     elastic=True opts a single desktop session into idle resize() support on
     compatible runtimes. Strict budgets can leave no room for extra sessions.
@@ -624,7 +653,7 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
         elastic = elastic and sessions == 1 and hasattr(host._lib, "fd3_sibling_mib")
 
         def create():
-            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
+            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic, _policy)
 
         pool = Pool(create(), max_queue, burst_after_ms=burst_after_ms)
         try:

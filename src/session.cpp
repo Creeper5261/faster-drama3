@@ -441,6 +441,10 @@ uint32_t Hybrid::sibling_mib(uint32_t positions) {
     return uint32_t((session_bytes(rounded(positions))+unit-1)/unit);
 }
 std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan,uint32_t feedback) {
+    if ((feedback & FD3_TIME_EXPERTS) && feedback!=(FD3_TIME_EXPERTS|FD3_BALANCE))
+        throw std::invalid_argument("expert timing requires standalone balance");
+    const bool uniform=feedback & FD3_UNIFORM_SLOTS;
+    feedback &= ~uint32_t(FD3_UNIFORM_SLOTS);
     const bool elastic=feedback & FD3_ELASTIC;
     if (elastic && (plan.sessions!=1 || feedback!=FD3_ELASTIC))
         throw std::invalid_argument("elastic placement requires a single standard session");
@@ -480,7 +484,7 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     const bool requires_bank=feedback & (FD3_KV_LEASE|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2);
     if (!pool->slots && requires_bank)
         throw std::invalid_argument("expert feedback requires a resident bank");
-    if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
+    if (pool->slots && !uniform) flags|=FD3_ADAPTIVE_SLOTS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->cost=cost;
     // Keep full expert residency ahead of the experimental WAV encoder.
@@ -550,6 +554,10 @@ Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
         throw std::runtime_error("insufficient CUDA budget for another session");
     }
     state=std::make_unique<State>(src,tag);
+}
+double Hybrid::tune(unsigned op,const uint32_t* config) {
+    if (!state || invalid) throw std::logic_error("warm up a CUDA session before tuning");
+    return state->backbone.tune(op,config);
 }
 void Hybrid::rank_experts(std::span<const uint32_t> counts) {
     if (state || cpu!=40 || !slots || invalid)

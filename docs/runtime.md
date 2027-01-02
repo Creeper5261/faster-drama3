@@ -79,6 +79,43 @@ After calibration, `fd3-server` prepares the shared ICL instruction once across 
 
 During startup, the preview can read `/health` with HTTP 503, `ready: false` and `warmup.phase: "warming"`. Premature synthesis requests receive `warming_up` with `Retry-After: 1`. Wait for HTTP 200 and `ready: true`. The final `warmup.mode` reports `prefault`, `prefix` or `off`. Its `elapsed_ms` excludes model loading and ordinary expert calibration. A standalone server still prints its first stdout line when ready.
 
+### Calibrate local CUDA inference
+
+Run once on an idle machine with a partially resident expert bank. The CLI and WebUI both use the installed Python package and its matching native library.
+
+```sh
+fd3 bench --autotune -m drama3-Q4_K.gguf --vram 6G --positions 512 --compact-tower
+fd3 bench --autotune -m drama3-Q4_K.gguf --vram 6G --positions 512 --compact-tower --sessions 2
+```
+
+In the local WebUI, open **设置 → 推理引擎 → 开始优化**. The engine is reserved during the run. The quick pass captures up to 320 real host expert calls per lane, replays the same inputs with different worker counts and wait strategies, then checks the finalists using real audio. Two lanes replay concurrently. On one lane the prefill sweep uses a longer prompt. Supply `--tune-reference clip.wav --tune-transcript "the words in the clip"` to measure uncached reference prefill instead.
+
+Final trials interleave three controls and two candidates (A B A B A). For each metric, the baseline is the median of the three controls. Its noise estimate is the median absolute deviation (MAD) of those controls alone. Candidate median throughput must exceed the baseline plus its MAD and both rates must exceed the baseline minus its MAD. Each first packet latency and packet interval p99 must stay within its own upper bound (median plus MAD). Zero MAD gives zero allowance. PCM and normal completion must match. Each playback deficit must be no worse than either adjacent control. Reports include decisions and observed tolerances. This small-sample rule is a conservative screen, not a confidence interval.
+
+When a non-default worker profile passes, each lane measures steady audio delivery after the first packet, excluding caller sink time. Only completed, multi-packet utterances count. Three consecutive samples form the smallest median window robust to one outlier. A sustained slowdown outside both windows' scatter triggers a trial of the other validated worker profile at the next request boundary. A lane running the fallback can also retry the tuned profile on recovery. The new profile must beat the previous window beyond observed scatter or the lane reverts. Content changes can affect this signal. Default-only lanes skip monitoring. No model, graph, sample rate or in-flight thread budget changes are made by this mechanism.
+
+- Add `--full` to include longer tests and compare adaptive expert placement against feedback-based dispatch and uniform per-layer slot counts at the same total budget. Each policy needs a fresh CUDA plan. The full pass can take several minutes. Fixed-session pools can restore these policies. Elastic pools apply worker settings only.
+- Full calibration also probes GPU routing limits from zero through eight resident ranks. A timed CUDA graph brackets resident rank selection, projection and publication with CUDA events. It excludes dense work and subsequent lookahead. Host work and the exposed stream wait are recorded separately for the same 320 layer calls per lane. The probes bisect a sign change in host minus GPU duration, otherwise sample intermediate caps. The measured fastest candidate and its neighbors are compared using real throughput. The cap only limits already resident experts. Production comparisons use fresh graphs without timing events, with three baseline plans bracketing two trials of each alternative in opposite order.
+- Add `--report local.json` to keep measurements. The report contains hardware identifiers. Host and join times measure host work and the remaining stream synchronization wait during capture. Neither measures total GPU time.
+- Add `--reset` to restore defaults for the matching plan. Relaunch existing servers to rebuild frozen CUDA placement. Manual scheduling environment variables take precedence.
+- Local profiles live in `~/.cache/faster-drama3/tuning` or `FD3_TUNE_DIR`. Matching checks CPU, GPU and driver inventory, CUDA visibility, native library digest, quantization, context, Tower mode, sessions, VRAM budget and slots. A missing profile or unavailable nvidia-smi keeps defaults. Calibration is explicit and never runs during ordinary startup.
+
+#### Interleaved validation on an RTX 4060 Laptop
+
+On a Windows Q4_K run with 6 GiB, compact Tower and 512 positions, the control first-packet MAD was 1.03 ms for a thread comparison and 5.67 ms for a short policy comparison. In the latter case the dynamic BALANCE policy produced 159.94 and 175.43 ms against a 171.24 ms control median. Both passed the measured upper bound. The policy passed the long prompt too. The worker search retained the default 12/18 budgets.
+
+In eight decode steps the diagnostic graph processed 1,309 resident ranks at cap eight and zero at cap zero. Cumulative host time fell from 93.10 to 49.34 ms, while GPU event time rose from 6.95 to 19.48 ms. These overlapping intervals have different start points. With no sign change, the search used a coarse sweep and neighboring caps. A fixed cap of eight failed short-prompt latency validation. These are machine-specific observations. Re-run calibration for other environments.
+
+With no profile, alternating the two native libraries in ABBA and BAAB order gave 2.0303× before and 2.0299× after the timing changes. Across 24 Hot requests per library, median first audio was 155.6 and 149.1 ms respectively. Nearest-rank p95 was 195.5 and 205.2 ms. This small sample cannot exclude a tail latency regression. Both versions had zero Warm and Hot stalls and matched PCM. A separate six-request Hot run restored BALANCE from the profile and reached 2.058×.
+
+#### Earlier validation with the original strict ABBA gate on one RTX 4060 Laptop
+
+Windows, Q4_K, 6 GiB, compact Tower, 512 positions, seed 17. A short-prompt sweep tested 1 through 20 decode threads in both orders with a 48-frame cap. All 40 outputs matched. Nine threads had the highest two-run mean (1.944×), followed by 11 (1.935×). This measures a fixed prefix and varies only one parameter. It cannot establish the fastest schedule for complete utterances.
+
+The WebUI shortlisted 9 decode and 16 prefill threads. It delivered 2.192× and 2.197× against 2.115× and 2.157×, but the first comparison added 7 ms to first audio. A separate quick CLI run took 24.8 seconds including startup. It shortlisted 13 decode threads and lost its reverse comparison. Both kept defaults. A two-lane replay also failed to identify a consistent winner.
+
+For a default-path regression check, the same Python benchmark alternated the original and tuning-enabled CUDA libraries in ABBA order. Each run measured six Hot requests. The original averaged 2.017× and the new library averaged 2.021×. Mean per-run first-packet p95 rose from 192.6 to 198.3 ms. All Hot PCM matched, with zero simulated stalls in Warm and Hot. The sample is too small to infer a speedup or rule out a small latency regression.
+
 ### Tune CPU experts on a partially resident CUDA model
 
 Set variables before creating a team. Defaults preserve the existing schedule.
@@ -103,7 +140,7 @@ The tool runs the stock phased benchmark in fresh processes at 512 positions wit
 
 ### Warm up before a voice arrives
 
-A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. By default, prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.
+A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. By default, prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and feedback modes using `OBSERVE`, `GUARD_L2` or `KV_LEASE` keep 32-row panels. Standalone `BALANCE` retains mixed prefix and wide prefill eligibility.
 
 To use GPU reference encoding on supported plans, set `FD3_CUDA_REFERENCE=1` before starting Python. On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
 
