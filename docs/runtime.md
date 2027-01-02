@@ -79,9 +79,31 @@ After calibration, `fd3-server` prepares the shared ICL instruction once across 
 
 During startup, the preview can read `/health` with HTTP 503, `ready: false` and `warmup.phase: "warming"`. Premature synthesis requests receive `warming_up` with `Retry-After: 1`. Wait for HTTP 200 and `ready: true`. The final `warmup.mode` reports `prefault`, `prefix` or `off`. Its `elapsed_ms` excludes model loading and ordinary expert calibration. A standalone server still prints its first stdout line when ready.
 
+### Tune CPU experts on a partially resident CUDA model
+
+Set variables before creating a team. Defaults preserve the existing schedule.
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `FD3_DECODE_THREADS` / `FD3_PREFILL_THREADS` | 12 / 18 | Caps including the caller. The runtime limits each cap to hardware concurrency and divides it among active lanes, with at least one participant per lane. |
+| `FD3_SPINS` | 14000 | Worker pause iterations before parking. Zero parks immediately. |
+| `FD3_ADAPTIVE_SPIN` | 0 | Set to 1 to halve the local budget on timeout and double it on a hit, up to the configured limit. |
+| `FD3_PHYSICAL_CORES` | 0 | Set to 1 for Windows ideal processor hints on single-group systems. Workers prefer separate physical cores, starting with higher performance cores. Hints can overlap across teams. |
+| `FD3_HIGH_QOS` | 0 | Set to 1 to opt worker threads out of Windows execution speed throttling. The process power plan stays unchanged. |
+| `FD3_FUSE_PACK` | 0 | Set to 1 to pack each activation half on completion of its last tile, saving one team barrier during host decode. |
+| `FD3_SCHEDULE_TRACE` | 0 | Set to 1 for effective settings, team sizes and hint diagnostics on stderr. |
+
+From a checkout with the Python package installed and a matching CUDA build, compare profiles locally. Each candidate gives decode threads, prefill threads, spins, adaptive spin, physical cores, fused packing and optional Windows QoS, in that order.
+
+```sh
+python tools/tune_hybrid.py --model drama3-Q4_K.gguf --library ./libfd3_api.so --vram 6G --candidate 8,18,14000,0,0,0,0 --candidate 12,18,14000,0,0,1,0 --output local-profile.json
+```
+
+The tool runs the stock phased benchmark in fresh processes at 512 positions with compact Tower and seed 17. Use `--sessions 2` for two simultaneous clients. It runs defaults and candidates in forward and reverse order, rejecting changed Hot PCM hashes or GPU slot counts. Both passes must improve Hot throughput without increasing first packet p95 or stalled requests. An empty `recommended_environment` keeps defaults. Apply recommendations manually for the tested workload. Repeat under representative background load and check long prompts separately before changing prefill limits.
+
 ### Warm up before a voice arrives
 
-A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. Prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.
+A single Q4_K session with a calibrated, partially resident expert bank can process two panels of up to 48 prompt rows each. When several rows use the same CPU expert, up to three inputs share the work of unpacking a weight block. By default, prefill can use up to 18 hardware threads. The first Backbone decode step restores the usual limit of 12. Shared banks, SSD mode, Q8_0 and expert feedback modes (`OBSERVE`, `BALANCE`, `GUARD_L2` or `KV_LEASE`) keep 32-row panels.
 
 To use GPU reference encoding on supported plans, set `FD3_CUDA_REFERENCE=1` before starting Python. On a CUDA session with batched prefill and prefix caching, call `session.warmup_icl()` after a normal warmup utterance. It stores the text before the first speaker tag in the shared host LRU (about 66 MiB on the standard model). It does not require any recording, transcript or target. The first request for a new voice restores that checkpoint, then processes the rest of the prompt normally. A full voice hit skips this step. Resetting or evicting the entry restores the ordinary path.
 

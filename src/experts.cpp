@@ -85,7 +85,7 @@ void run(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* i
     for (int i=0;i<8;++i) if (!(mask & (1u<<i))) active[count++]=i;
     // Constant tile sizes keep rank lookup out of integer division.
     constexpr int tile=32, chunks=512/tile;
-    team.run(count*chunks,[&](int k) noexcept {
+    auto gate_tile=[&](int k) noexcept {
         int e=active[k/chunks], start=(k%chunks)*tile;
         dispatch(weights,bank,ids[e],[&]<bool q>(const Byte* gate,const Byte* up,const Byte*) {
             for (int j=start; j<start+tile; ++j) {
@@ -94,11 +94,27 @@ void run(ExpertTeam& team, HostWeights weights, const Byte* bank, const float* i
                 mid[e][j]=expert_activation(g,dot<use_vnni,8,q,q8>(up+pos,x));
             }
         });
-    });
-    team.run(count*2,[&](int k) noexcept {
+    };
+    auto pack_half=[&](int k) noexcept {
         int e=active[k/2];
         pack<q8>(packed[e][k%2],mid[e]+(k%2)*256);
-    });
+    };
+    if (team.settings().fuse_pack) {
+        // Each half consumes exactly eight tiles. The last producer sees
+        // all preceding writes through the counter's acquire/release chain.
+        struct alignas(64) Half { std::atomic<int> done{0}; };
+        Half halves[16];
+        constexpr int tiles=chunks/2;
+        team.run(count*chunks,[&](int k) noexcept {
+            gate_tile(k);
+            int half=k/tiles;
+            if (halves[half].done.fetch_add(1,std::memory_order_acq_rel)==tiles-1)
+                pack_half(half);
+        });
+    } else {
+        team.run(count*chunks,gate_tile);
+        team.run(count*2,pack_half);
+    }
     team.run(count*16,[&](int k) noexcept {
         int e=active[k/16], start=k%16*128;
         dispatch(weights,bank,ids[e],[&]<bool q>(const Byte*,const Byte*,const Byte* down) {

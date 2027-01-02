@@ -776,8 +776,9 @@ void Experts::resize_team(unsigned active, bool prefill) {
     // Large prompt groups share unpacked weights across rows. Only the
     // unshared lane can use the wider team. The first Backbone decode
     // step restores the decode cap, when work is bandwidth bound again.
-    const unsigned total=std::min(prefill ? 18u : 12u,std::thread::hardware_concurrency());
-    impl_->team.resize(impl_->cpu ? total / std::max(1u,active) : 1);
+    auto& team=impl_->team;
+    team.resize(impl_->cpu ? team.settings().participants(
+        std::thread::hardware_concurrency(),active,prefill) : 1);
 }
 
 int Experts::borrow(const KvLease::Pages& pages,int limit,int position,std::ostream* trace) {

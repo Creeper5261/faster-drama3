@@ -54,6 +54,26 @@ static void cancellation() {
 // Reuse stack-backed jobs of different lengths, including one tile and
 // no tiles, without requiring the operating system to wake every worker.
 int main() {
+    fd3::ExpertSchedule cfg;
+    if (cfg.participants(20,1,false)!=12 || cfg.participants(20,1,true)!=18 ||
+        cfg.participants(8,2,false)!=4 || cfg.participants(0,0,true)!=1 ||
+        cfg.participants(4,8,false)!=1)
+        throw std::runtime_error("invalid default expert budget");
+    cfg.decode=7;
+    cfg.prefill=5;
+    if (cfg.participants(20,2,false)!=3 || cfg.participants(20,2,true)!=2)
+        throw std::runtime_error("invalid custom expert budget");
+    for (unsigned spins : {0u, 1u, 16u, 14000u}) {
+        cfg.spins=spins;
+        cfg.adaptive=true;
+        cfg.physical=true;
+        fd3::ExpertTeam tuned(4,cfg);
+        for (int pass=0;pass<1000;++pass) {
+            std::atomic<int> n=0;
+            tuned.run(pass%31,[&](int) noexcept { ++n; });
+            if (n!=pass%31) throw std::runtime_error("adaptive worker lost tiles");
+        }
+    }
     cancellation();
     for (unsigned n : {1u, 2u, 8u}) {
         fd3::ExpertTeam team(n);

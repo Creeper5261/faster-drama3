@@ -5,6 +5,19 @@
 #include <vector>
 
 namespace fd3 {
+// Per-team settings. One participant is the owner, including with SMT.
+struct ExpertSchedule {
+    unsigned decode=12, prefill=18, spins=14000;
+    bool adaptive=false, physical=false, fuse_pack=false, high_qos=false;
+    static ExpertSchedule environment();
+    unsigned participants(unsigned hardware, unsigned active, bool wide) const noexcept {
+        unsigned budget=wide ? prefill : decode;
+        unsigned total=hardware < budget ? hardware : budget;
+        unsigned share=active ? total/active : total;
+        return share ? share : 1;
+    }
+};
+
 // One producer (the request thread), which also processes tiles. Other
 // workers claim work only when available: a descheduled worker need not
 // cross a barrier on each gate, activation pack and down projection.
@@ -15,6 +28,7 @@ class ExpertTeam {
     void (*invoke)(void*, int) noexcept{};
     std::vector<std::thread> workers;
 
+    const ExpertSchedule schedule;
     bool assist() noexcept;
     void worker() noexcept;
     void stop() noexcept;
@@ -22,7 +36,8 @@ class ExpertTeam {
     int join_optional(bool cancel) noexcept;
 
 public:
-    explicit ExpertTeam(unsigned participants);
+    explicit ExpertTeam(unsigned participants, ExpertSchedule config=ExpertSchedule::environment());
+    const ExpertSchedule& settings() const noexcept { return schedule; }
     ~ExpertTeam();
     // Owner only, between jobs. One participant is the caller.
     void resize(unsigned participants);
