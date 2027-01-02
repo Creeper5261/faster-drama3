@@ -17,7 +17,7 @@ Use the CLI, Python SDK or [OpenAI-compatible speech endpoint](#connect-an-app) 
 
 [How it works · Expert placement, frame pipeline, prefix caching and GPU batching](docs/performance.md)
 
-[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows 0.1.1](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.1) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
+[Two streams](#two-streams-one-model) · [Benchmarks](#benchmarks) · [Test your GPU](#benchmark-your-gpu) · [Windows 0.1.2](https://github.com/Creeper5261/faster-drama3/releases/tag/v0.1.2) · [HF downloads](https://huggingface.co/spaces/dat218/faster-drama3) · [PyPI](https://pypi.org/project/faster-drama3/) · [Model](https://huggingface.co/dat218/faster-drama3-GGUF) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -29,7 +29,7 @@ We recommend Python 3.12 in a virtual environment. Use an NVIDIA driver compatib
 
 For the HTTP server, use `pip install "faster-drama3[server]"` instead. Pip installs the NVIDIA runtime dependencies. Run `fd3 doctor --json` to check the installation.
 
-For the [**Windows 0.1.1 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.1/faster-drama3-0.1.1-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
+For the [**Windows 0.1.2 ZIP**](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.2/faster-drama3-0.1.2-win-x64.zip) instead, extract it and run `Setup.cmd` at the root. In PowerShell run `$env:Path = "$PWD\bin;$env:Path"` from that same directory to use the CLI examples below. The SDK requires the wheel.
 
 Choose **one** way to register the model as `drama-3`:
 
@@ -126,7 +126,7 @@ For a recording without a transcript, run `python -m pip install -U "faster-dram
 
 The preview runs [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) from the FunAudioLLM team on CPU. With `--asr`, only the first transcription loads the recognizer. It downloads the [sherpa-onnx INT8 model and tokens](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) under `FD3_HOME`. For offline use, point `--asr DIR` at those two files (`model.int8.onnx`, `tokens.txt`). Audio stays on your machine.
 
-For the separate [Windows WebUI bundle](packaging/windows/portable/README.md), extract the entire ZIP and double-click **启动配音.cmd**. The offline edition includes Q4_K and local transcription. The download edition retrieves Q4_K on first use or reuses the same file from `models/`.
+[Download the Windows WebUI bundle](https://github.com/Creeper5261/faster-drama3/releases/download/v0.1.2/FD3-WebUI-Windows-Download.zip), extract it and double-click **启动配音.cmd**. Select a local GGUF or download the model in the workspace.
 
 ### Serving several callers
 
@@ -339,7 +339,7 @@ Use an x86-64 CPU with AVX2, FMA and F16C.
 
 A 4 GiB plan covers engine allocations. Leave room for the desktop, driver and other apps. Plan for 32 GB of system RAM for Q4_K. Q8_0 was tested with 48 GB on the laptop. A 16 GB system can page heavily. The first request includes model warm-up and a new reference adds encoding and prefill work.
 
-For a quick check with the Windows 0.1.1 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
+For a quick check with the Windows 0.1.2 ZIP, drag the GGUF onto `bin\fd3-bench.cmd`. Use [Benchmark your GPU](#benchmark-your-gpu) for a three-phase community report. The reference, text and generated audio share the context limit. Split long scripts at sentence boundaries.
 
 ## Build from source
 
