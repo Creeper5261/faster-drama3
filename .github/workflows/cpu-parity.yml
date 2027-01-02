@@ -34,7 +34,9 @@ jobs:
         run: |
           python -m pip install ninja
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DFD3_CUDA=OFF -DFD3_BUILD_CONVERTER=ON
-          cmake --build build --parallel 3 --target quant_test fd3_quant_tests sampling_test fd3-vectors
+          cmake --build build --parallel 3 --target quant_test fd3_quant_tests sampling_test expert_team_test fd3-vectors
+      - name: Check schedule calibration decisions
+        run: python tests/hybrid_schedule.py
       - name: Check both hosts against the same byte-level reference
         shell: bash
-        run: ctest --test-dir build --no-tests=error --timeout 90 --output-on-failure -R '^(quant|quantization|sampling|cpu_parity)$'
+        run: ctest --test-dir build --no-tests=error --timeout 90 --output-on-failure -R '^(quant|quantization|sampling|expert_team|cpu_parity)$'
