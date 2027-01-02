@@ -2,6 +2,7 @@
 #include "cuda_backbone.hpp"
 #include <utility>
 #include "cuda_common.cuh"
+#include "cuda_shared.cuh"
 #include "ready_batch.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -13,9 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
-#ifdef FD3_SSD_LAB
-#include <cstdlib>
-#endif
 #include <numeric>
 #include <ostream>
 #include <initializer_list>
@@ -25,7 +23,7 @@ namespace fd3 {
 namespace {
 using namespace gpu;
 constexpr int width = 2048;
-constexpr int chunk = 32;
+constexpr int chunk = Experts::prompt_limit;
 constexpr char root[] = "model_weights/model.language_model.";
 __device__ float sum(float x) {
     for (int i = 16; i; i /= 2) x += __shfl_xor_sync(0xffffffff, x, i);
@@ -113,10 +111,31 @@ struct RouterBlock {
     signed char values[32];
 };
 static_assert(sizeof(RouterBlock)==34);
-template<class T>
-__global__ void route(const T* weights,const float* x,float* scores,float* publish,float* device) {
+template<class T,bool decode=false>
+__global__ void route(const T* weights,const float* x,float* scores,float* publish,float* device,
+                      const float* shared,float* gate,
+                      const unsigned char* gate_up=nullptr,float* activation=nullptr) {
     int row=blockIdx.x*4+threadIdx.x/32;
     x+=blockIdx.y*width;
+    if constexpr (decode) {
+        if (blockIdx.x>=65) {
+            int col=row-65*4;
+            float v=gpu::shared_row<2048,1024,true>(gate_up,x,col);
+            if (threadIdx.x%32==0) activation[col]=v;
+            return;
+        }
+    }
+    // The optional last block produces one shared gate per row. Keep it
+    // outside the 256 routed scores and use the original warp reduction.
+    if (blockIdx.x==64) {
+        if (threadIdx.x<32) {
+            float v=0;
+            for (int j=threadIdx.x;j<width;j+=32) v+=x[j]*shared[j];
+            float score=sum(v);
+            if (!threadIdx.x) gate[blockIdx.y]=sig(score);
+        }
+        return;
+    }
     scores+=blockIdx.y*256;
     int j=blockIdx.x*128+threadIdx.x;
     if (publish && j<width) publish[j]=x[j];
@@ -153,17 +172,25 @@ __global__ void norm(float* x,const float* add,const float* scale,float* out,
     if(source) source+=offset;
     if(add) add+=offset;
     if(source && !lane && !blockIdx.x) *pos=*time;
-    float v=0;
-    for(int i=lane;i<width;i+=256) {
-        if(source) x[i]=source[i];
-        if(add) x[i]+=add[i];
-        v+=x[i]*x[i];
+    // One block owns the entire row. Fetch the gain with the residual
+    // and keep all eight lane values live through the RMS reduction.
+    float v=0, values[width/256], gain[width/256];
+    #pragma unroll
+    for (int j=0;j<width/256;++j) {
+        int i=lane+j*256;
+        float a=source ? source[i] : x[i];
+        if (add) a+=add[i];
+        if (source || add) x[i]=a;
+        values[j]=a;
+        gain[j]=1+scale[i];
+        v+=a*a;
     }
     v=sum(v);
     if(lane%32==0) s[lane/32]=v;
     __syncthreads();
     v=rsqrtf(sum(lane%32<8?s[lane%32]:0.f)/width+1.e-6f);
-    for(int i=lane;i<width;i+=256) out[i]=x[i]*v*(1+scale[i]);
+    #pragma unroll
+    for (int j=0;j<width/256;++j) out[lane+j*256]=values[j]*v*gain[j];
 }
 constexpr int history_rows=4;
 // Recurrence stays serial in time. One CTA owns a whole normalized
@@ -291,6 +318,7 @@ struct Participant {
 };
 struct Exchange {
     float residual[chunk*width], input[chunk*width], logits[chunk*256];
+    float gate[chunk];
     LayerHeader header;
     Participant group[max_group];
 };
@@ -346,9 +374,9 @@ struct Layer {
     }
     // Fold transfers into the first and last kernels. Exchange is pinned
     // and CPU access is fenced by stream completion at each router.
-    void forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
+    Experts::SharedOutput forward(float* state,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,int cap,int count,
                  cudaEvent_t ready=nullptr,bool resident=false,
-                 const DecodeRow* batch=nullptr,size_t offset=0) const {
+                 const DecodeRow* batch=nullptr,size_t offset=0,bool decode=false) const {
         float *x=d->residual,*u=d->input,*y=scratch+12352*count,*tmp=y+4096*count;
         norm<<<count,256,0,s>>>(x,nullptr,norm1.get(),u,host==d ? nullptr : host->residual,
                                   &d->header,&host->header);
@@ -369,17 +397,26 @@ struct Layer {
         output.run(y,scratch,s,count);
         norm<<<count,256,0,s>>>(x,scratch,norm2.get(),u);
         auto dispatch=[&](auto weights) {
-            route<<<dim3(64,count),128,0,s>>>(weights,u,resident ? d->logits : host->logits,
-                                              ready?host->input:nullptr,ready?d->logits:nullptr);
+            if (decode) {
+                using T=std::remove_cv_t<std::remove_pointer_t<decltype(weights)>>;
+                route<T,true><<<65+128,128,0,s>>>(weights,u,d->logits,nullptr,nullptr,
+                                                   share.get(),d->gate,gate_up.bytes,scratch);
+                return;
+            }
+            route<<<dim3(resident ? 65 : 64,count),128,0,s>>>(
+                weights,u,resident ? d->logits : host->logits,ready?host->input:nullptr,
+                ready?d->logits:nullptr,share.get(),d->gate);
         };
         if(q8_router) dispatch(reinterpret_cast<const RouterBlock*>(router.get()));
         else dispatch(reinterpret_cast<const half*>(router.get()));
+        if (decode) return {d->gate,y};
         if(ready) check(cudaEventRecordWithFlags(ready,s,cudaEventRecordExternal));
         gate_up.run(u,scratch,s,count);
         activate<<<dim3(4,count),128,0,s>>>(scratch,tmp);
         down.run(tmp,y,s,count);
-        shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),resident ? x : host->residual,
-                                                (resident || ready) ? nullptr : host->input);
+        if (resident) return {d->gate,y};
+        shared_add<<<dim3(16,count),128,0,s>>>(x,y,u,share.get(),host->residual,ready ? nullptr : host->input);
+        return {};
     }
     void capture(History& h,cudaStream_t s,Exchange* host,Exchange* d,float* scratch,
                  int cap,cudaEvent_t ready,Experts& experts,int layer,const Matrix* next,int limit) const {
@@ -491,9 +528,9 @@ struct GroupGraph {
                 size_t offset=0;
                 for (int i=0;i<40;++i) {
                     auto& layer=bank.layers[i];
-                    layer.forward(nullptr,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
+                    auto shared=layer.forward(nullptr,stream,d,d,scratch.get(),cap,n,nullptr,true,rows.get(),offset);
                     Experts::capture_group(weights,table.get()+i*256,n,d->logits,d->input,
-                                           d->residual,work,stream,paired,stats.get());
+                                           d->residual,work,stream,paired,stats.get(),shared);
                     offset+=layer.state_count;
                 }
                 scatter_rows<<<n,256,0,stream>>>(d->residual,io.mapped->group);
@@ -532,14 +569,17 @@ struct CudaBackbone::Impl {
     Device<float> scratch;
     std::shared_ptr<LayerBank> bank;
     Device<float> history_storage;
+    size_t history_size=0;
     Experts experts;
     std::shared_ptr<std::atomic<unsigned>> active=std::make_shared<std::atomic<unsigned>>(0);
     unsigned participants=0;
-    void rebalance() {
+    bool wide=false;
+    void rebalance(bool prefill=false) {
         unsigned now=active->load(std::memory_order_relaxed);
-        if (now==participants) return;
-        experts.resize_team(now);
+        if (now==participants && wide==prefill) return;
+        experts.resize_team(now,prefill);
         participants=now;
+        wide=prefill;
     }
     History history[40];
     struct Segment { Graph graph; int end=0; };
@@ -556,10 +596,11 @@ struct CudaBackbone::Impl {
             auto* d=buffer.get();
             segments[i].graph.capture(io.stream,[&] {
                 for (int j=i;j<end;++j) {
-                    bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
-                                            d,scratch.get(),cap,1,nullptr,true);
+                    auto shared=bank->layers[j].forward(history[j].state,io.stream,j==i ? io.mapped : d,
+                                            d,scratch.get(),cap,1,nullptr,true,nullptr,0,true);
                     experts.capture_resident(j,d->logits,d->input,d->residual,
-                                             j+1==end ? io.mapped->residual : d->residual,io.stream);
+                                             j+1==end ? io.mapped->residual : d->residual,io.stream,shared,
+                                             bank->layers[j].down.bytes,scratch.get());
                 }
             });
             segments[i].end=end;
@@ -600,6 +641,7 @@ struct CudaBackbone::Impl {
     void capture() {
         size_t floats=0;
         for (const auto& layer : bank->layers) floats+=layer.state_count;
+        history_size=floats;
         history_storage=Device<float>(floats);
         auto* cursor=history_storage.get();
         for(int i=0;i<40;++i) {
@@ -630,6 +672,28 @@ struct CudaBackbone::Impl {
         if (!io.host[tile.index].header.position) clear_history(i);
         bank->layers[i].forward(history[i].state,io.stream,io.mapped+tile.index,buffer.get()+tile.index,
                                 scratch.get(),cap,tile.rows);
+    }
+    // Only the expert projections are independent across prompt rows. Keep
+    // each tile's causal GDN/KV updates on the original dense stream.
+    void resident_tiles(int first,int second) try {
+        for (int i=0;i<40;++i) {
+            if (!position) clear_history(i);
+            for (int slot=0;slot<(second ? 2 : 1);++slot) {
+                int count=slot ? second : first;
+                auto* d=buffer.get()+slot;
+                auto shared=bank->layers[i].forward(history[i].state,io.stream,i ? d : io.mapped+slot,
+                                        d,scratch.get(),cap,count,nullptr,true);
+                experts.resident_prompt(i,count,d->logits,d->input,d->residual,io.stream,shared);
+            }
+        }
+        for (int slot=0;slot<(second ? 2 : 1);++slot)
+            check(cudaMemcpyAsync(io.host[slot].residual,buffer.get()[slot].residual,
+                                  (slot ? second : first)*width*sizeof(float),
+                                  cudaMemcpyDeviceToHost,io.stream));
+        check(cudaStreamSynchronize(io.stream));
+    } catch (...) {
+        cudaStreamSynchronize(io.stream);
+        throw;
     }
     // For paired prompt tiles the first submission starts the pipeline.
     // All later dense work is queued by its predecessor on the same stream.
@@ -752,6 +816,15 @@ void CudaBackbone::dac_active(bool active) { impl_->experts.dac_active(active); 
 CudaBackbone::CudaBackbone(CudaBackbone& source, ShareWeights tag)
     : impl_(std::make_unique<Impl>(*source.impl_,tag)) {}
 CudaBackbone::~CudaBackbone()=default;
+std::span<float> CudaBackbone::idle_history() {
+    // Called under the handle's exclusive operation guard, between requests.
+    // begin() restarts at row zero. Each layer either restores its prefix,
+    // clears recurrent state or overwrites attention rows before reading.
+    auto& b=*impl_;
+    check(cudaStreamSynchronize(b.io.stream));
+    return {b.history_storage.get(),b.history_size};
+}
+bool CudaBackbone::uses_ssd() const { return impl_->experts.uses_ssd(); }
 void CudaBackbone::rank_experts(std::span<const uint32_t> counts) {
     impl_->experts.rank_experts(counts);
 }
@@ -833,20 +906,16 @@ void CudaBackbone::save_prefix(std::span<float> dest) { impl_->transfer(impl_->p
 void CudaBackbone::restore_prefix(size_t n, std::span<const float> src) { impl_->transfer(n,src); }
 std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot) {
     auto& b=*impl_;
-    b.rebalance();
-#ifdef FD3_SSD_LAB
-    // Reuse the frozen bank when rebuilding a reference envelope. Initial
-    // calibration keeps the original tile boundaries and CPU routing.
-    if (!use_hot && b.experts.frozen()) {
-        const char* value=std::getenv("FD3_SSD_PREFIX");
-        use_hot=value && value[0]=='1' && !value[1];
-    }
-#endif
-    // The envelope keeps its original tile boundaries. Only move the
-    // expert dot products when the entire frozen model is resident.
-    bool resident_envelope=!use_hot;
-    for (int i=0;resident_envelope && i<40;++i)
-        resident_envelope=b.experts.resident(i);
+    // Avoid changing the worker count again for the short target that
+    // immediately follows a fresh reference. Decode calls rebalance().
+    b.rebalance((inputs.size()>=32 || b.wide) && b.experts.wide_prefill());
+    const int panel=b.wide ? chunk : 32;
+    // The envelope has no target frames to calibrate on. Once frozen,
+    // run it through the same rank-ordered CPU/GPU tiles as text prefill.
+    use_hot=use_hot || b.experts.mixed_prefix();
+    // Calibration and traced runs still need per-row host routing data.
+    bool resident=true;
+    for (int i=0;resident && i<40;++i) resident=b.experts.resident(i);
     if(inputs.size()>size_t(b.cap-b.position)) throw std::invalid_argument("prompt exceeds context");
     for(const auto& x:inputs)
         if(x.size()!=width) throw std::invalid_argument("invalid CUDA input");
@@ -855,8 +924,10 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
     while(!inputs.empty()) {
         // Keep a full eight-position projection tile per half. Preserve
         // one dense stream and strict A0 B0 A1 B1 order for GDN and KV.
-        bool split=use_hot && b.io.ready && inputs.size()>=16;
-        int n=int(std::min<size_t>(split ? 2*chunk : chunk,inputs.size()));
+        // A resident bank has no host dispatch to overlap. Fill one tile
+        // before starting another so more prompt rows can share experts.
+        bool split=!resident && use_hot && b.io.ready && inputs.size()>=16;
+        int n=int(std::min<size_t>(split ? 2*panel : panel,inputs.size()));
         int second=split ? n/2 : 0;
         int first=n-second;
         auto fill=[&](int slot,int offset,int rows) {
@@ -868,8 +939,9 @@ std::vector<Vec> CudaBackbone::prefill(std::span<const Vec> inputs,bool use_hot)
         };
         fill(0,0,first);
         if (second) fill(1,first,second);
-        for (int i=0;i<40;++i) {
-            b.layer(i,first,use_hot || resident_envelope,0,second);
+        if (resident && !b.trace) b.resident_tiles(first,second);
+        else for (int i=0;i<40;++i) {
+            b.layer(i,first,use_hot || resident,0,second);
             if (second) b.layer(i,second,use_hot,1,first);
         }
         for (int k=0;k<n;++k) {

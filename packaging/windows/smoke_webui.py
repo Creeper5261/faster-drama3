@@ -1,6 +1,7 @@
 """Check an extracted Windows WebUI with real CUDA inference and local ASR."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.client import HTTPConnection
 import io
@@ -44,15 +45,26 @@ def speak(port, text, **extra):
 
 
 def exercise(port):
-    for url in ("/", "/preview.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
+    for url in ("/", "/desk.css", "/desk.js", "/books.js", "/book-parser.js", "/production.js", "/cue-tags.js", "/speech-engine.js", "/voice-warmup.js", "/history.js", "/timing.js", "/upload.js",
+                 "/preview.js", "/studio.js", "/recordings.js", "/workbench.js", "/preview.css", "/pcm.js", "/player.js", "/wav.js", "/waveform.js"):
         assert request(port, url)
     initial = request(port, "/health")
     assert initial["ready"] and initial["placement"]["device"] == "cuda"
+    assert initial["placement"]["sessions"] == 1
+    assert initial["warmup"]["mode"] in ("prefix", "prefault")
     assert not initial["asr"]["loaded"]
     speak(port, "你好，欢迎来试听。", max_frames=8)
     wav = speak(port, "周末一起去看电影吧！")
     assert not request(port, "/health")["asr"]["loaded"]
     ref = dict(audio=base64.b64encode(wav).decode())
+    path = "/preview/references"
+    clip = dict(ref, transcript="周末一起去看电影吧！")
+    saved = request(port, path, dict(action="save", name="smoke-" + os.urandom(8).hex(), **clip))
+    try:
+        assert request(port, path, dict(action="read", id=saved["id"])) == clip
+        assert not request(port, "/health")["asr"]["loaded"]
+    finally:
+        request(port, path, dict(action="remove", id=saved["id"]))
     ref["transcript"] = request(port, "/preview/transcribe", ref)["text"]
     print("ASR", ref["transcript"], flush=True)
     assert "电影" in ref["transcript"] and request(port, "/health")["asr"]["loaded"]
@@ -62,11 +74,32 @@ def exercise(port):
         assert audio.readframes(audio.getnframes()) == speak(port, text, references=[ref], response_format="pcm")
     assert wav == speak(port, "周末一起去看电影吧！")
 
+    # Exercise the same HTTP path and seed order as the three-take selector.
+    refs = [ref, dict(audio=base64.b64encode(result).decode(), transcript=text)]
+    before = request(port, "/health")["voices"]
+    assert initial["workspace"]["elastic"]
+    plan = request(port, "/preview/engine", {"batch": 2})["placement"]
+    assert plan["slots"] == initial["placement"]["slots"]
+    lanes = plan["sessions"]
+
+    def take(seed):
+        return speak(port, "我们一起出发。", references=refs, seed=seed)
+
+    with ThreadPoolExecutor(lanes) as pool:
+        group = list(pool.map(take, range(17, 20)))
+    trimmed = request(port, "/preview/engine", {"batch": 1})
+    assert trimmed["placement"] == initial["placement"]
+    after = trimmed["voices"]
+    assert after["encodes"] - before["encodes"] == 1
+    assert after["hits"] - before["hits"] == 5
+    assert group == [take(seed) for seed in range(17, 20)]
+    print(f"Verified three two-reference takes across {lanes} session(s)", flush=True)
+
 
 def instrument(root, dest):
     # Exercise both embedded interpreters. Never edit the extracted runtime.
     shutil.copytree(root, dest, copy_function=os.link,
-                    ignore=shutil.ignore_patterns("python314._pth", "data", "sitecustomize.py"))
+                    ignore=shutil.ignore_patterns("python314._pth", "data", "voices", "sitecustomize.py"))
     runtime = dest / "app/bin/runtime"
     paths = (root / "app/bin/runtime/python314._pth").read_bytes()
     (runtime / "python314._pth").write_bytes(paths + b"\nimport site\n")

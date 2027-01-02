@@ -36,6 +36,7 @@ public:
     const char* architecture() const;
     // Counts of Q4_K and Q8_0 projections across the 40 routed expert layers.
     std::array<size_t, 2> expert_counts() const;
+    void prefault_icl() const;
     void inspect(std::ostream&) const;
     std::span<const unsigned char> tokenizer() const { return tokenizer_; }
 private:

@@ -54,9 +54,14 @@ inline auto prompt_dot(const Byte* p, const std::array<const Block<use_int8>*,ro
 }
 
 // Adjacent entries in an expert group always come from distinct tokens.
-template<class Input, class Apply>
-inline void prompt_pairs(const int* begin,const int* end,Input input,Apply apply) {
+template<bool triples,class Input, class Apply>
+inline void prompt_rows(const int* begin,const int* end,Input input,Apply apply) {
     const int* it=begin;
+    // Keep one independent accumulator per row. Repeated Q4_K ranks
+    // can share the same nibble and scale unpack across three inputs.
+    if constexpr (triples)
+        for (;end-it>=3;it+=3)
+            apply(it,std::array{input(it[0]),input(it[1]),input(it[2])});
     for(;end-it>=2;it+=2)
         apply(it,std::array{input(it[0]),input(it[1])});
     if(it!=end) apply(it,std::array{input(it[0])});
@@ -171,12 +176,16 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
     auto packed=x+pairs;
     auto compute=[&]<bool v,bool q8=false>() {
         team.run(pairs,[&](int i) noexcept { pack<q8>(x[i],input+i*256); });
-        team.run(groups*8,[&](int k) noexcept {
-            int a=boundaries[k/8], b=boundaries[k/8+1], start=k%8*64;
+        // Smaller output stripes keep high fan-out experts from holding
+        // the workers at the gate/up and down barriers.
+        constexpr int stripe=q8 ? 64 : 32;
+        constexpr int gates=512/stripe, downs=2048/stripe;
+        team.run(groups*gates,[&](int k) noexcept {
+            int a=boundaries[k/gates], b=boundaries[k/gates+1], start=k%gates*stripe;
             int id=ids[order[a]];
-            for (int j=start;j<start+64;++j) {
+            for (int j=start;j<start+stripe;++j) {
                 size_t p=j*8*expert_block<q8>;
-                prompt_pairs(order.data()+a,order.data()+b,
+                prompt_rows<!q8>(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return x+(r/8)*8; },
                     [&](const int* rows,const auto& in) {
                         auto gate=prompt_dot<v,8,q8>(w.get(id,0)+p,in);
@@ -192,11 +201,11 @@ const float* Experts::HostBatch::run(ExpertTeam& team,HostWeights w,int n,const 
             int r=order[i];
             for(int j=0;j<2;++j) pack<q8>(packed[2*r+j],mid+r*512+j*256);
         });
-        team.run(groups*32,[&](int k) noexcept {
-            int a=boundaries[k/32], b=boundaries[k/32+1], start=k%32*64;
+        team.run(groups*downs,[&](int k) noexcept {
+            int a=boundaries[k/downs], b=boundaries[k/downs+1], start=k%downs*stripe;
             auto down=w.get(ids[order[a]],2);
-            for (int j=start;j<start+64;++j)
-                prompt_pairs(order.data()+a,order.data()+b,
+            for (int j=start;j<start+stripe;++j)
+                prompt_rows<!q8>(order.data()+a,order.data()+b,
                     [&](int r) -> const auto* { return packed+r*2; },
                     [&](const int* rows,const auto& in) {
                         auto y=prompt_dot<v,2,q8>(down+j*2*expert_block<q8>,in);

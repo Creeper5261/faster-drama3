@@ -8,7 +8,7 @@ namespace fd3::gpu {
 // host receives. Equal scores prefer the larger ID on both processors.
 // The capture keeps the table address fixed across calibration.
 template<bool feedback=false,bool resident=false>
-static __global__ void resident_slots(const float* logits,const int* table,int* slots,
+static __device__ void select_slots(const float* logits,const int* table,int* slots,
                                       const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr,
                                       float* probs=nullptr) {
     static_assert(!resident || !feedback);
@@ -44,11 +44,21 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
                 id=j*32+lane;
             }
         }
+#if __CUDA_ARCH__ >= 800
+        // Warp integer reductions replace five rounds of score/ID shuffles.
+        // Collapse both signs of zero before resolving ties by larger ID.
+        unsigned bits=peak==0.f ? 0u : __float_as_uint(peak);
+        unsigned key=(bits>>31) ? ~bits : bits^0x80000000u;
+        unsigned winner=__reduce_max_sync(full,key);
+        id=__reduce_max_sync(full,key==winner ? id : -1);
+        if constexpr (resident) peak=__shfl_sync(full,peak,id&31);
+#else
         for (int j=16;j;j/=2) {
             float other=__shfl_xor_sync(full,peak,j);
             int peer=__shfl_xor_sync(full,id,j);
             if (other>peak || (other==peak && peer>id)) { peak=other; id=peer; }
         }
+#endif
         if constexpr (resident) {
             if (lane==rank) selected=peak;
         }
@@ -84,4 +94,10 @@ static __global__ void resident_slots(const float* logits,const int* table,int* 
     }
 }
 
+template<bool feedback=false,bool resident=false>
+static __global__ void resident_slots(const float* logits,const int* table,int* slots,
+                                      const Dispatch* plan=nullptr,DispatchWire* wire=nullptr,int* read=nullptr,
+                                      float* probs=nullptr) {
+    select_slots<feedback,resident>(logits,table,slots,plan,wire,read,probs);
+}
 } // namespace fd3::gpu

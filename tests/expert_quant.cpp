@@ -48,9 +48,19 @@ void verify(const Byte* original, const Byte* packed, const float* input) {
         std::array expected{avx2<n,narrow>(p,x),avx2<n,narrow>(p,reversed)};
         if (avx2_rows<n,narrow>(p,pair)!=expected)
             throw std::runtime_error("paired expert changed activation order");
+        Block<narrow> shifted[n];
+        std::array<float,n*256> permuted;
+        std::rotate_copy(input,input+1,input+n*256,permuted.begin());
+        for (int i=0;i<n;++i) pack(shifted[i],permuted.data()+i*256);
+        std::array<const Block<narrow>*,3> group{x,reversed,shifted};
+        std::array reference{expected[0],expected[1],avx2<n,narrow>(p,shifted)};
+        if (avx2_rows<n,narrow>(p,group)!=reference)
+            throw std::runtime_error("three-row expert differs from individual projections");
 #if defined(__GNUC__) && __GNUC__ >= 12
         if (__builtin_cpu_supports("avxvnni") && vnni_rows<n,narrow>(p,pair)!=expected)
             throw std::runtime_error("paired VNNI expert differs from AVX2");
+        if (__builtin_cpu_supports("avxvnni") && vnni_rows<n,narrow>(p,group)!=reference)
+            throw std::runtime_error("three-row VNNI expert differs from AVX2");
 #endif
     }
 #if defined(__GNUC__) && __GNUC__ >= 12

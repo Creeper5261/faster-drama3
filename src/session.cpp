@@ -10,12 +10,23 @@
 #include "speech.hpp"
 #ifdef FD3_CUDA
 #include "hybrid.hpp"
+#include "tokenizer.hpp"
 #include "cuda_backbone.hpp"
 #include "cuda_speech.hpp"
 #include "cuda_dac.hpp"
+#include "cuda_reference.hpp"
+#include <cstdlib>
+#include <cstdio>
+#include <string_view>
 #include "experts.hpp"
 #include "placement.hpp"
 #include <cuda_runtime_api.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #ifdef __linux__
 #include <sys/utsname.h>
 #include <string_view>
@@ -30,6 +41,26 @@
 
 namespace fd3 {
 namespace {
+#ifdef FD3_CUDA
+// Look up only an explicitly prepared checkpoint. A miss leaves the
+// original, larger expert batch intact and makes no new reservation.
+size_t restore_instruction(PrefixCache& cache, PrefixFormat format, const Request& r,
+                           CudaBackbone& backbone, CudaSpeech& speech) {
+    if (r.audio.empty() || !format.batched) return 0;
+    const auto ids=std::span<const int>(r.prompt).first(r.prefix_rows);
+    const auto n=Tokenizer::header_rows(ids);
+    // The Tower also consumes the next row's acoustic label.
+    if (!n || std::any_of(r.audio.begin(),r.audio.begin()+n+1,
+                          [](const Codes& c) { return c[0]>=0; })) return 0;
+    format.instruction=true;
+    return cache.restore({format,ids.first(n),{}},[&](std::span<const float> host) {
+        size_t split=backbone.prefix_floats(n);
+        backbone.restore_prefix(n,host.first(split));
+        speech.restore_prefix(n,host.subspan(split));
+    },false,false) ? n : 0;
+}
+#endif
+
 void validate(const Request& r) {
     // Reject malformed requests before mutating a shared decoder.
     r.sampling.resolved();
@@ -130,7 +161,11 @@ Finish stream(const Model& model, const Request& request, const Sink& sink, std:
                         backbone.restore_prefix(envelope,host.first(split));
                         speech.restore_prefix(envelope,host.subspan(split));
                     },
-                    [&] { consume(envelope); },
+                    [&] {
+                        begin=restore_instruction(*cache,format,request,backbone,speech);
+                        if (trace && begin) *trace<<"icl_header reused="<<begin<<'\n';
+                        consume(envelope);
+                    },
                     [&](std::span<float> host) {
                         backbone.save_prefix(host.first(split));
                         speech.save_prefix(host.subspan(split));
@@ -334,7 +369,13 @@ size_t fixed_bytes(const Model& model,size_t n,bool compact) {
 size_t session_bytes(size_t n) {
     // 30 recurrent matrices, DAC history and workspace, graph headroom,
     // 10 Backbone and 13 Tower attention caches with 1024 floats per row.
-    return 160*unit+n*23*1024*sizeof(float);
+    // Each extra prompt row needs the dense projection and attention
+    // scratch, two device exchanges, and workspace for eight ranks. The
+    // original lane allowance covers 32 rows. Round the excess up.
+    constexpr size_t extra=Experts::prompt_limit-32;
+    constexpr size_t words=16448+2*(2048*2+256+1)+8*Experts::group_words;
+    size_t prompt=extra*(words+std::max<size_t>(512,n*16))*sizeof(float);
+    return 160*unit+n*23*1024*sizeof(float)+((prompt+unit-1)/unit)*unit;
 }
 size_t headroom(size_t& available) {
     size_t total;
@@ -360,6 +401,29 @@ struct Hybrid::State {
         : group(src.group), reservation(src.reservation), capacity(src.capacity),
           backbone(src.backbone,tag), speech(src.speech,tag), dac(src.dac,tag) {}
 };
+// Bound to a CUDA plan, not to the host model that survives pool suspension.
+struct Hybrid::ReferenceEncoder {
+    std::mutex mutex;
+    std::unique_ptr<CudaReference> instance;
+};
+std::vector<Codes> Hybrid::encode_reference(const Model& model,std::span<const float> samples) {
+    const bool fits=samples.size()<=CudaReference::max_frames*2048u;
+    const char* path="cpu";
+    std::vector<Codes> codes;
+    if (fits && encoder) {
+        std::lock_guard lock(encoder->mutex);
+        if (!encoder->instance) encoder->instance=std::make_unique<CudaReference>(model);
+        codes=encoder->instance->encode(samples);
+        path="resident";
+    } else if (fits && stream_reference && !invalid) {
+        auto memory=state ? state->backbone.idle_history() : std::span<float>{};
+        codes=CudaReference::encode_streamed(model,samples,memory);
+        path=state ? "history" : "temporary";
+    } else codes=Dac::encode(model,samples);
+    if (std::getenv("FD3_TRACE_REFERENCE"))
+        std::fprintf(stderr,"reference backend=%s frames=%zu\n",path,codes.size());
+    return codes;
+}
 Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) : cpu(prefix),slots(capacity),mib(budget),compact(q8),flags(schedule) {
     if ((schedule & FD3_PACED_PACKETS) && !(schedule & FD3_SHORT_PACKETS))
         throw std::invalid_argument("paced delivery requires short packets");
@@ -373,7 +437,14 @@ Hybrid::Hybrid(int prefix,int capacity,size_t budget,bool q8,uint32_t schedule) 
         (prefix<40 && capacity<8) || (prefix==40 && capacity>256))
         throw std::invalid_argument("expected 0..39 CPU layers and 8..256 slots or 40 CPU layers and 0..256 slots");
 }
+uint32_t Hybrid::sibling_mib(uint32_t positions) {
+    return uint32_t((session_bytes(rounded(positions))+unit-1)/unit);
+}
 std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan,uint32_t feedback) {
+    const bool elastic=feedback & FD3_ELASTIC;
+    if (elastic && (plan.sessions!=1 || feedback!=FD3_ELASTIC))
+        throw std::invalid_argument("elastic placement requires a single standard session");
+    feedback &= ~uint32_t(FD3_ELASTIC);
     size_t free;
     auto limit=headroom(free);
     if (plan.vram_mib) limit=std::min(limit,size_t(plan.vram_mib)*unit);
@@ -383,6 +454,14 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     auto first=Experts::budget(model,40,1);
     const PoolCost cost{fixed,session_bytes(n),first,Experts::budget(model,40,2)-first};
     auto pool=cost.fit(limit,plan.sessions);
+    // Desktop auto leaves room for the compositor. Do not downsize a fully
+    // resident bank, a manually capped plan or a card near the minimum.
+    // Leave another 256 MiB for reference encoding and display activity.
+    constexpr size_t desktop_reserve=1280*unit;
+    if (elastic && !plan.vram_mib && pool && pool->slots<256 && free>desktop_reserve) {
+        auto desktop=cost.fit(free-desktop_reserve,1);
+        if (desktop && desktop->slots) pool=desktop;
+    }
     if (!pool) {
         const auto minimum=fixed+(plan.sessions-1)*session_bytes(n);
         throw std::runtime_error(std::string(compact?"Compact":"FP16")+" Tower, "+
@@ -404,9 +483,32 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
     if (pool->slots) flags|=FD3_ADAPTIVE_SLOTS;
     auto engine=std::make_unique<Hybrid>(40,pool->slots,plan.vram_mib,compact,flags);
     engine->cost=cost;
+    // Keep full expert residency ahead of the experimental WAV encoder.
+    // Count its reservation once across forks, even before the first WAV.
+#ifdef _WIN32
+    // The server and the DLL can use different CRT environment snapshots.
+    char ref[16]{};
+    const auto length=GetEnvironmentVariableA("FD3_CUDA_REFERENCE",ref,sizeof(ref));
+    const std::string_view mode(ref,length<sizeof(ref) ? length : 0);
+#else
+    const char* ref=std::getenv("FD3_CUDA_REFERENCE");
+    const std::string_view mode=ref ? ref : "";
+#endif
+    if (mode=="1" && pool->slots==256 &&
+        CudaReference::reservation<=limit-pool->total) {
+        engine->encoder=std::make_shared<ReferenceEncoder>();
+        engine->reference_bytes=CudaReference::reservation;
+        engine->cost.fixed+=engine->reference_bytes;
+        pool->total+=engine->reference_bytes;
+    } else if ((mode=="1" || mode=="stream") && !feedback && pool->slots<256 && n>=384) {
+        // Each fork owns its history. The exclusive operation guard on
+        // that handle keeps its 30 recurrent and 10 attention states idle
+        // during encoding, even while another lane decodes. No KV leases.
+        engine->stream_reference=true;
+    }
     engine->cost.requires_bank=requires_bank;
     engine->fixed_context=n;
-    engine->session_limit=plan.sessions;
+    engine->session_limit=elastic ? 8 : plan.sessions;
     plan.positions=uint32_t(n);
     plan.slots=pool->slots;
     plan.scheduling=flags;
@@ -417,7 +519,9 @@ std::unique_ptr<Hybrid> Hybrid::automatic(const Model& model,fd3_cuda_plan& plan
 
 Hybrid::Hybrid(Hybrid& source, ShareWeights tag, fd3_cuda_pressure* pressure)
     : prefixes(source.prefixes), cpu(source.cpu), slots(source.slots), mib(source.mib), fixed_context(source.fixed_context),
-      session_limit(source.session_limit), compact(source.compact), flags(source.flags), cost(source.cost) {
+      session_limit(source.session_limit), encoder(source.encoder), stream_reference(source.stream_reference),
+      reference_bytes(source.reference_bytes),
+      compact(source.compact), flags(source.flags), cost(source.cost) {
     if (cpu!=40) throw std::invalid_argument("mutable LRU caches cannot be shared");
     if (!source.state) throw std::logic_error("warm up CUDA before creating sessions");
     auto& src=*source.state;
@@ -467,6 +571,48 @@ void Hybrid::rank_experts(std::span<const uint32_t> counts) {
     cost.requires_bank=true;
 }
 Hybrid::~Hybrid()=default;
+
+void Hybrid::warmup_icl(const Model& model,std::span<const int> header,bool prefault) {
+    if (invalid || !state) throw std::logic_error("run a CUDA warmup before preparing ICL");
+    if (!(flags & FD3_CACHE_PREFIX) || !(flags & FD3_BATCH_PREFILL))
+        throw std::logic_error("ICL warmup requires prefix caching and batch prefill");
+    auto& s=*state;
+    const auto n=header.size();
+    if (!n || n>=s.capacity) throw std::length_error("reference header exceeds context");
+    int device{};
+    if (cudaGetDevice(&device)!=cudaSuccess) throw std::runtime_error("CUDA device unavailable");
+    if (prefault) {
+        if (s.backbone.uses_ssd()) throw std::logic_error("ICL prefault is incompatible with SSD mode");
+        model.prefault_icl();
+    }
+    PrefixFormat format{device,cpu,compact,true};
+    format.instruction=true;
+    PrefixKey key{format,header,{}};
+    if (prefixes->restore(key,[](auto){},false,false)) return;
+    const auto split=s.backbone.prefix_floats(n);
+    const auto total=split+s.speech.prefix_floats(n);
+    try {
+        if (prefixes->save(key,total,[&](std::span<float> dest) {
+            auto activity=s.backbone.begin(nullptr);
+            s.speech.reset(0,{},header);
+            const auto& tokens=model["model.language_model.embed_tokens.weight"];
+            std::vector<Vec> rows;
+            rows.reserve(n);
+            for (int id : header) rows.push_back(tokens.row(id));
+            auto hidden=s.backbone.prefill(rows,false);
+            s.speech.prefill_batch(hidden,{});
+            s.backbone.save_prefix(dest.first(split));
+            s.speech.save_prefix(dest.subspan(split));
+        })) return;
+    } catch(...) {
+        invalid=state->group.use_count()>1;
+        state.reset();
+        throw;
+    }
+    if (!prefixes->restore(key,[](auto){},true,false))
+        throw std::runtime_error("insufficient prefix cache for ICL warmup");
+}
+
 Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ostream* trace) {
     validate(r);
     if (invalid) throw std::runtime_error("recreate the failed shared CUDA session");
@@ -488,7 +634,7 @@ Finish Hybrid::run(const Model& model,const Request& r,const Sink& sink,std::ost
             throw std::runtime_error("CUDA plan needs "+std::to_string((fixed+bank+unit-1)/unit)+
                 " MiB, available after reserve "+std::to_string(limit/unit)+" MiB");
         if(trace) *trace<<"plan positions="<<n<<" fixed="<<fixed<<" bank="<<bank<<" available="<<available<<'\n';
-        state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank);
+        state=std::make_unique<State>(model,n,cpu,slots,compact,flags,fixed+bank+reference_bytes);
         state->backbone.rank_experts(expert_profile);
         if (trace) {
             size_t after;

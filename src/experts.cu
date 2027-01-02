@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "experts.hpp"
 #ifdef FD3_SSD_LAB
 #include "ssd_cache.hpp"
@@ -7,6 +8,7 @@
 #include "hot_layout.hpp"
 #include "resident_slots.cuh"
 #include "cuda_common.cuh"
+#include "cuda_shared.cuh"
 #include "expert_quant.cuh"
 #include "expert_math.hpp"
 #include <algorithm>
@@ -55,10 +57,10 @@ struct Paged {
     }
 };
 
-template<bool q8,class Routes>
+template<bool q8,int lanes=32,class Routes>
 __global__ void gated(const Byte* bank, Routes selection, const Activation* input, float* mid) {
     constexpr size_t projection=4096*expert_block<q8>, stride=3*projection;
-    int j = (blockIdx.x*blockDim.x+threadIdx.x)/32;
+    int j = (blockIdx.x*blockDim.x+threadIdx.x)/lanes;
     int slot=0;
     if constexpr (std::is_same_v<Routes,Paged>) {
         bank=selection.resolve(bank);
@@ -72,9 +74,9 @@ __global__ void gated(const Byte* bank, Routes selection, const Activation* inpu
         input+=(selection[blockIdx.y].rank/8)*8;
     }
     auto gate = bank + size_t(slot)*stride + j*8*expert_block<q8>;
-    float g = row_dot<8,false,q8>(gate,input);
-    float u = row_dot<8,false,q8>(gate+projection,input);
-    if (threadIdx.x%32==0) mid[blockIdx.y*512+j] = expert_activation(g,u);
+    float g = row_dot<8,false,q8,lanes>(gate,input);
+    float u = row_dot<8,false,q8,lanes>(gate+projection,input);
+    if (threadIdx.x%lanes==0) mid[blockIdx.y*512+j] = expert_activation(g,u);
 }
 
 template<bool q8,class Routes>
@@ -102,8 +104,9 @@ void project(bool q8,const Byte* bank, Routes routes, const float* x, float* mid
              float* scratch, int tokens, int ranks, const int* slots, cudaStream_t stream) {
     auto input=reinterpret_cast<Activation*>(scratch);
     auto hidden=input+8*tokens;
-    gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
+    if (x) gpu::pack_activation<<<8*tokens,64,0,stream>>>(x,input,nullptr);
     if (q8) gated<true><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
+    else if (!x) gated<false,16><<<dim3(128,ranks),64,0,stream>>>(bank,routes,input,mid);
     else gated<false><<<dim3(128,ranks),128,0,stream>>>(bank,routes,input,mid);
     gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,slots);
     if (q8) down<true><<<dim3(512,ranks),128,0,stream>>>(bank,routes,hidden,y);
@@ -112,13 +115,14 @@ void project(bool q8,const Byte* bank, Routes routes, const float* x, float* mid
 
 // A fully resident layer is independent of the host dispatch queue.
 // The ordered FMA chain mirrors expert_quant::accumulate_ranks.
-__global__ void fold_resident(const float* rows,const float* probs,const float* x,float* y) {
+__global__ void fold_resident(const float* rows,const float* probs,const float* x,float* y,
+                              Experts::SharedOutput shared) {
     int j=blockIdx.x*128+threadIdx.x;
     x+=blockIdx.y*2048;
     y+=blockIdx.y*2048;
     rows+=blockIdx.y*8*2048;
     probs+=blockIdx.y*8;
-    float v=x[j];
+    float v=__fmaf_rn(shared.gate[blockIdx.y],shared.values[blockIdx.y*2048+j],x[j]);
     #pragma unroll
     for (int k=0;k<8;++k) v=__fmaf_rn(probs[k],rows[k*2048+j],v);
     y[j]=v;
@@ -178,7 +182,8 @@ constexpr size_t max_pairs=Experts::max_prompt_pairs;
 constexpr size_t prompt_rows=max_pairs*(512+2048+sizeof(Pair)/sizeof(float));
 constexpr size_t packed_words=sizeof(Activation)/sizeof(float);
 static_assert(sizeof(Activation)%sizeof(float)==0);
-constexpr size_t prompt_work=prompt_rows+3*max_pairs*packed_words;
+// Resident prompts also store one slot and one probability per rank.
+constexpr size_t prompt_work=prompt_rows+max_pairs*(3*packed_words+2);
 constexpr size_t workspace=2048+512*8+2048*8+24*packed_words;
 } // namespace
 
@@ -305,7 +310,8 @@ struct Experts::Impl {
     }
 
     // Stage one layer per calibration step after 32 observations. The new
-    // placement only takes effect on the next request, never mid-sentence.
+    // partial placement only takes effect on the next request. A fully
+    // resident static bank can be activated at the next frame boundary.
     // Set quotas from a common window, then rank each bank at upload time
     // exactly as in uniform mode.
     void stage_until(int end) {
@@ -541,7 +547,32 @@ void Experts::rank_experts(std::span<const uint32_t> counts) {
     impl_->profile.assign(counts.begin(),counts.end());
 }
 
+bool Experts::uses_ssd() const {
+#ifdef FD3_SSD_LAB
+    return bool(impl_->disk);
+#else
+    return false;
+#endif
+}
+
 bool Experts::frozen() const { return impl_->frozen; }
+bool Experts::mixed_prefix() const {
+    const auto& h=*impl_;
+    if (!h.frozen || h.feedback || h.capacity==256) return false;
+#ifdef FD3_SSD_LAB
+    if (h.disk) {
+        const char* value=std::getenv("FD3_SSD_PREFIX");
+        return value && value[0]=='1' && !value[1];
+    }
+#endif
+    return true;
+}
+
+bool Experts::wide_prefill() const {
+    const auto& h=*impl_;
+    return h.frozen && h.hot && h.capacity<256 && !h.q8 && !h.feedback &&
+           h.cache.use_count()==1 && !uses_ssd();
+}
 
 bool Experts::resident(int layer) const {
     auto& h=*impl_;
@@ -559,7 +590,7 @@ namespace {
 // rank so that both quantization and the eight ordered FMAs stay unchanged.
 __global__ void pair_rows(const int* slots,Pair* pairs,unsigned* stats) {
     int i=threadIdx.x;
-    __shared__ int ids[64];
+    __shared__ int ids[Experts::max_prompt_pairs];
     ids[i]=slots[i];
     __syncthreads();
     int before=0, next=-1;
@@ -573,7 +604,7 @@ __global__ void pair_rows(const int* slots,Pair* pairs,unsigned* stats) {
     if (stats && before%2) atomicAdd(stats,1u);
 }
 
-template<bool up,bool q8>
+template<bool up,bool q8,int lanes>
 __global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activation* input,
                                    float* output) {
     int i=blockIdx.y;
@@ -581,26 +612,38 @@ __global__ void paired_projection(const Byte* bank,const Pair* pairs,const Activ
     if (slot<0) return;
     constexpr int blocks=up ? 8 : 2;
     constexpr int rows=up ? 512 : 2048;
-    int j=blockIdx.x*4+threadIdx.x/32;
+    int j=((blockIdx.z*gridDim.x+blockIdx.x)*blockDim.x+threadIdx.x)/lanes;
     constexpr size_t projection=4096*expert_block<q8>, stride=3*projection;
     auto w=bank+size_t(slot)*stride+(up ? 0 : 2*projection)+j*blocks*expert_block<q8>;
     auto x=input+(up ? i/8 : i)*blocks;
     float a,b;
     if (other<0) {
-        a=row_dot<blocks,false,q8>(w,x);
-        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8>(w+projection,x));
+        a=row_dot<blocks,false,q8,lanes,!q8>(w,x);
+        if constexpr (up) a=expert_activation(a,row_dot<blocks,false,q8,lanes,!q8>(w+projection,x));
     } else {
         auto y=input+(up ? other/8 : other)*blocks;
-        a=row_dot<blocks,true,q8>(w,x,y,&b);
+        a=row_dot<blocks,true,q8,lanes,!q8>(w,x,y,&b);
         if constexpr (up) {
             float v;
-            float u=row_dot<blocks,true,q8>(w+projection,x,y,&v);
+            float u=row_dot<blocks,true,q8,lanes,!q8>(w+projection,x,y,&v);
             a=expert_activation(a,u);
             b=expert_activation(b,v);
         }
-        if (threadIdx.x%32==0) output[other*rows+j]=b;
+        if (threadIdx.x%lanes==0) output[other*rows+j]=b;
     }
-    if (threadIdx.x%32==0) output[i*rows+j]=a;
+    if (threadIdx.x%lanes==0) output[i*rows+j]=a;
+}
+
+// Visit a slice of each expert before moving to its next slice. Repeated
+// pairs can reuse those rows in L2 without permuting the output ranks.
+template<bool up,bool q8>
+void project_pairs(const Byte* bank,const Pair* pairs,const Activation* x,float* out,
+                   int ranks,cudaStream_t stream) {
+    constexpr int rows=up ? 512 : 2048;
+    constexpr int lanes=q8 ? 32 : 16;
+    const int slices=!q8 && ranks>=128 ? 4 : 1;
+    dim3 grid(rows*lanes/128/slices,ranks,slices);
+    paired_projection<up,q8,lanes><<<grid,128,0,stream>>>(bank,pairs,x,out);
 }
 
 __global__ void index_rows(const int* slots,Pair* pairs) {
@@ -610,7 +653,8 @@ __global__ void index_rows(const int* slots,Pair* pairs) {
 }
 
 void Experts::capture_group(ResidentBank bank,const int* table,int count,const float* logits,
-                            const float* input,float* residual,float* work,cudaStream_t stream,bool paired,unsigned* stats) {
+                            const float* input,float* residual,float* work,cudaStream_t stream,bool paired,
+                            unsigned* stats,SharedOutput shared) {
     static_assert(4+512+2048+3*packed_words<=group_words);
     const int ranks=count*8;
     auto slots=reinterpret_cast<int*>(work);
@@ -625,21 +669,51 @@ void Experts::capture_group(ResidentBank bank,const int* table,int count,const f
         pair_rows<<<1,ranks,0,stream>>>(slots,pairs,stats);
         auto x=reinterpret_cast<Activation*>(scratch);
         auto hidden=x+8*count;
-        gpu::pack_activation<<<8*count,64,0,stream>>>(input,x,nullptr);
-        if (bank.q8) paired_projection<true,true><<<dim3(128,ranks),128,0,stream>>>(bank.data,pairs,x,mid);
-        else paired_projection<true,false><<<dim3(128,ranks),128,0,stream>>>(bank.data,pairs,x,mid);
-        gpu::pack_activation<<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
-        if (bank.q8) paired_projection<false,true><<<dim3(512,ranks),128,0,stream>>>(bank.data,pairs,hidden,out);
-        else paired_projection<false,false><<<dim3(512,ranks),128,0,stream>>>(bank.data,pairs,hidden,out);
+        auto run=[&]<bool q8>() {
+            gpu::pack_activation<!q8><<<8*count,64,0,stream>>>(input,x,nullptr);
+            project_pairs<true,q8>(bank.data,pairs,x,mid,ranks,stream);
+            gpu::pack_activation<!q8><<<2*ranks,64,0,stream>>>(mid,hidden,nullptr);
+            project_pairs<false,q8>(bank.data,pairs,hidden,out,ranks,stream);
+        };
+        if (bank.q8) run.operator()<true>();
+        else run.operator()<false>();
     } else {
         index_rows<<<1,ranks,0,stream>>>(slots,pairs);
         project(bank.q8,bank.data,pairs,input,mid,out,scratch,count,ranks,nullptr,stream);
     }
-    fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual);
+    fold_resident<<<dim3(16,count),128,0,stream>>>(out,probs,residual,residual,shared);
+}
+
+void Experts::resident_prompt(int layer,int count,const float* logits,const float* input,
+                              float* residual,cudaStream_t stream,SharedOutput shared) {
+    static_assert(prompt_work>=max_pairs*(4+512+2048+3*packed_words));
+    auto& h=*impl_;
+    // Consecutive prompt positions can hit the same expert. Share its
+    // packed weights but keep separate dot products and original ranks.
+    capture_group({h.cache->get(),h.q8},h.routes.get()+layer*256,count,logits,input,
+                  residual,h.work.get(),stream,!h.q8 && count>=16,nullptr,shared);
+}
+
+// The shared expert has no routing dependency. Run its down projection
+// in the same grid as the Top-8 and the eight independent input blocks.
+static __global__ void prepare_decode(const float* logits,const int* table,int* slots,float* probs,
+                                      const float* x,Activation* packed,const Byte* down,
+                                      const float* hidden,float* output) {
+    if (!blockIdx.x) {
+        if (threadIdx.x<32)
+            gpu::select_slots<false,true>(logits,table,slots,nullptr,nullptr,nullptr,probs);
+    } else if (blockIdx.x<=8) {
+        gpu::pack_block(x,packed,blockIdx.x-1);
+    } else {
+        int row=(blockIdx.x-9)*2+threadIdx.x/32;
+        float v=gpu::shared_row<512,2048,false>(down,hidden,row);
+        if (threadIdx.x%32==0) output[row]=v;
+    }
 }
 
 void Experts::capture_resident(int layer,const float* logits,const float* input,
-                               float* residual,float* destination,cudaStream_t stream) {
+                               float* residual,float* destination,cudaStream_t stream,SharedOutput shared,
+                               const Byte* down,const float* activation) {
     if (!resident(layer)) throw std::logic_error("incomplete expert bank");
     auto& h=*impl_;
     int* slots=h.routes.get()+40*256;
@@ -647,10 +721,11 @@ void Experts::capture_resident(int layer,const float* logits,const float* input,
     float* out=mid+8*512;
     float* probs=out+8*2048;
     static_assert(prompt_rows>=8*(512+2048)+8);
-    gpu::resident_slots<false,true><<<1,32,0,stream>>>(logits,h.routes.get()+layer*256,slots,
-                                                       nullptr,nullptr,nullptr,probs);
-    project(h.q8,h.cache->get(),slots,input,mid,out,h.work.get()+prompt_rows,1,8,slots,stream);
-    fold_resident<<<16,128,0,stream>>>(out,probs,residual,destination);
+    float* scratch=h.work.get()+prompt_rows;
+    prepare_decode<<<9+1024,64,0,stream>>>(logits,h.routes.get()+layer*256,slots,probs,input,
+        reinterpret_cast<Activation*>(scratch),down,activation,shared.values);
+    project(h.q8,h.cache->get(),slots,nullptr,mid,out,scratch,1,8,slots,stream);
+    fold_resident<<<16,128,0,stream>>>(out,probs,residual,destination,shared);
 }
 
 void Experts::capture(int layer,const float* logits,const float* input,const Dispatch* decision,cudaStream_t stream,
@@ -697,9 +772,11 @@ void Experts::plan(int position, std::ostream* trace, Dispatch& input) {
 }
 
 
-void Experts::resize_team(unsigned active) {
-    // Only the owner resizes its idle team, at prefill or a frame boundary.
-    static const unsigned total=std::min(12u,std::thread::hardware_concurrency());
+void Experts::resize_team(unsigned active, bool prefill) {
+    // Large prompt groups share unpacked weights across rows. Only the
+    // unshared lane can use the wider team. The first Backbone decode
+    // step restores the decode cap, when work is bandwidth bound again.
+    const unsigned total=std::min(prefill ? 18u : 12u,std::thread::hardware_concurrency());
     impl_->team.resize(impl_->cpu ? total / std::max(1u,active) : 1);
 }
 
@@ -801,8 +878,18 @@ void Experts::add(int layer, const float* input, const int* ids, const float* pr
         }
         if (layer>=impl_->uploaded)
             for (int j=0; j<8; ++j) ++b.age[ids[j]];
-        if (layer==39 && b.calls>=32 && impl_->uploaded<40)
+        if (layer==39 && b.calls>=32 && impl_->uploaded<40) {
             impl_->stage_until(impl_->uploaded+1);
+            // stage_until synchronized the final transfer. Finish this host
+            // row unchanged and let prepare_segments capture on the next
+            // step. Partial banks and adaptive dispatch keep their old gate.
+            if (impl_->uploaded==40 && impl_->capacity==256 && !impl_->feedback &&
+                !FD3_HOST_Q3_PERCENT
+#ifdef FD3_SSD_LAB
+                && !impl_->disk
+#endif
+            ) impl_->freeze();
+        }
     }
     if (layer<impl_->cpu) {
         auto t=timing ? Clock::now() : Clock::time_point{};

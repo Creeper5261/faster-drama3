@@ -84,6 +84,130 @@ def wait_count(pool, n):
 
 
 class FileOutput(unittest.TestCase):
+    def test_preview_silent_prefix_is_bounded_before_publishing(self):
+        from faster_drama3._audio import SilentStart
+        noise = b"\x2a\x00" + bytes(4094)
+        voice = b"\xff\x30" * 2048
+        calls, parts = [], []
+
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                for i in range(60):
+                    calls.append(i)
+                    if sink(noise if i < self.delay else voice) is False:
+                        return Finish.CANCELLED
+                    if i == self.delay:
+                        self_test.assertEqual(b"".join(parts), noise*i+voice)
+                        return Finish.EOS
+                return Finish.LIMIT
+
+        self_test = self
+        reader = Reader()
+        pool = Pool([reader], 0)
+        self.addCleanup(pool.close)
+        reader.delay = 50
+        with self.assertRaises(SilentStart):
+            pool.speak("你好。", parts.append, progressive=True, _guard=True)
+        self.assertEqual(len(calls), 32)
+        self.assertFalse(parts)
+        pool.speak("[pause]你好。", parts.append, progressive=True, _guard=True)
+        for reader.delay in (0, 10):
+            parts.clear()
+            pool.speak("你好。", parts.append, progressive=True, _guard=True)
+            self.assertEqual(b"".join(parts), noise*reader.delay+voice)
+
+    def test_progressive_commits_segments_and_matches_file(self):
+        line = "清晨六点，车站外面下起了小雨。" * 5
+        seen, parts, file = [], [], []
+
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                sink(bytes(4096))
+                seen.append(len(parts))
+                return Finish.EOS
+
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        self.assertEqual(pool.speak(line, parts.append, progressive=True), Finish.EOS)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(seen, list(range(1, len(parts) + 1)))
+        self.assertEqual(pool.speak(line, file.append, complete=True), Finish.EOS)
+        self.assertEqual(file, [b"".join(parts)])
+
+    def test_progressive_retries_only_before_publication(self):
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                if text == "One longer sentence. Another sentence.":
+                    return Finish.LIMIT
+                sink(text.encode())
+                return Finish.EOS
+
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        parts = []
+        self.assertEqual(pool.speak("One longer sentence. Another sentence.", parts.append, progressive=True), Finish.EOS)
+        self.assertEqual(parts, [b"One longer sentence.", b"Another sentence."])
+
+    def test_live_continuation_can_retry_while_first_sentence_plays(self):
+        calls, packets = [], []
+        class Reader(Source):
+            def speak(self, text, sink, **opts):
+                calls.append(text)
+                if len(calls) == 1:
+                    sink(bytes(4096 * 24))
+                    self_test.assertEqual(len(packets), 1)
+                elif len(calls) == 2:
+                    sink(b"bad")
+                    return Finish.LIMIT
+                else:
+                    sink(b"ok")
+                return Finish.EOS
+
+        self_test = self
+        pool = Pool([Reader()], 0)
+        self.addCleanup(pool.close)
+        text = "<|speaker:0|>" + "A" * 62 + ".<|speaker:1|>One. Two."
+        self.assertEqual(pool.speak(text, packets.append, progressive=True), Finish.EOS)
+        self.assertEqual(packets, [bytes(4096 * 24), b"ok", b"ok"])
+
+    def test_observed_pace_avoids_replaying_slow_continuations(self):
+        sentences = ["<|speaker:0|>" + "A" * 19 + "!", "<|speaker:1|>" + "B" * 19 + "!",
+                     "<|speaker:1|>" + "C" * 19 + "!"]
+        calls = []
+
+        class Slow(Source):
+            def prompt_rows(self, text):
+                return 50  # 78 free frames, enough for one sentence at this pace.
+
+            def speak(self, text, sink, **opts):
+                calls.append(text)
+                sink(bytes(4096 * 48))
+                return Finish.EOS
+
+        pool = Pool([Slow()], 0)
+        self.addCleanup(pool.close)
+        for live in (True, False):
+            calls.clear()
+            self.assertEqual(pool.speak(sentences[0] + sentences[1] + sentences[2][-20:], len,
+                                        complete=True, progressive=live), Finish.EOS)
+            self.assertEqual(calls, sentences)
+
+    def test_checked_short_pcm_limit_aborts_transport(self):
+        from http.client import IncompleteRead
+
+        class Short(Source):
+            def speak(self, text, sink, **opts):
+                sink(b"1234")
+                return Finish.LIMIT
+
+        pool = Pool([Short()], 0)
+        self.addCleanup(pool.close)
+        with serving(pool) as port:
+            with self.assertRaises(IncompleteRead) as exc:
+                call(port, {"input": "Hi", "model":"drama-3", "voice":"default", "response_format": "pcm", "sample_rate": 44100},
+                     **{"X-FD3-Complete": "1", "X-FD3-Progressive": "1"})
+            self.assertEqual(exc.exception.partial, b"1234")
+
     def test_plan_uses_the_space_left_after_the_prompt(self):
         line = "“明天见！”“路上小心。”" * 4
         calls = []

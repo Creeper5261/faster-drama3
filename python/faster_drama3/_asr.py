@@ -1,9 +1,10 @@
 """Optional local transcription for the preview. The speech API always takes a transcript."""
 
-import io
 from pathlib import Path
+import sys
 
 from . import models
+from ._audio import reference_samples
 
 _CARD = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 _REV = "2365baeacb507f821a0c8120fcee3d484dba7a07"
@@ -35,23 +36,7 @@ class Transcriber:
         self.recognizer = None
 
     def __call__(self, wav):
-        if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
-            raise ValueError("Expected WAV")
-        import numpy as np
-        import soundfile as sf
-
-        try:
-            with sf.SoundFile(io.BytesIO(wav)) as audio:
-                rate = audio.samplerate
-                if (not 8000 <= rate <= 192000 or not 1 <= audio.channels <= 8
-                        or not 0 < audio.frames <= 30 * rate
-                        or audio.subtype not in {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT"}):
-                    raise ValueError("Unsupported reference WAV")
-                samples = audio.read(dtype="float32", always_2d=True).mean(axis=1)
-        except sf.SoundFileError as exc:
-            raise ValueError("Invalid WAV") from exc
-        if not samples.size or not np.isfinite(samples).all():
-            raise ValueError("Invalid samples")
+        samples, rate = reference_samples(wav)
         # Silence sometimes decodes as a word. A constant signal contains no speech.
         if samples.min() == samples.max():
             return ""
@@ -61,12 +46,20 @@ class Transcriber:
                 root = _weights(self.directory)
                 self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=str(root / "model.int8.onnx"), tokens=str(root / "tokens.txt"),
-                    provider="cpu", num_threads=2, use_itn=True,
+                    # On Windows keep CPU inference on the caller so the import
+                    # worker's lower priority also applies during recognition.
+                    provider="cpu", num_threads=1 if sys.platform == "win32" else 2, use_itn=True,
                 )
             except (OSError, ValueError, RuntimeError) as exc:
                 raise RuntimeError("Could not load SenseVoiceSmall") from exc
         stream = self.recognizer.create_stream()
-        stream.accept_waveform(rate, samples)
+        # SenseVoice consumes 16 kHz. Bound the number of samples crossing
+        # the Python binding and avoid iterating NumPy scalars under the GIL.
+        # OfflineStream requires exactly one submission per recording.
+        if rate != 16000:
+            import soxr
+            samples = soxr.resample(samples, rate, 16000)
+        stream.accept_waveform(16000, samples.tolist())
         self.recognizer.decode_stream(stream)
         text = stream.result.text.strip()
         return text if any(char.isalnum() for char in text) else ""

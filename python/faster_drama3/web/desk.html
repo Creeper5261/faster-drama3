@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="zh-CN"
+  ><head
+    ><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title
+      >Drama 3 · 配音工作台</title
+    ><link rel="stylesheet" href="/desk.css"
+  /></head>
+  <body class="waves"
+    ><header
+      ><div id="identity"
+        ><a
+          id="fish"
+          href="https://fish.audio/"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Built with Fish Audio"
+          title="Built with Fish Audio"
+          ><svg xmlns="http://www.w3.org/2000/svg" version="1.2" viewBox="0 0 512 512" class="w-16">
+            <rect fill="#7a7a7a" x="297.1" y="299.3" width="16" height="21.4" rx="8"></rect>
+            <rect fill="#7a7a7a" x="456.7" y="249.9" width="16" height="27.1" rx="8"></rect>
+            <rect fill="#7a7a7a" x="424.7" y="256.6" width="16" height="47.4" rx="8"></rect>
+            <rect fill="#7a7a7a" x="392.9" y="264.3" width="16" height="52.1" rx="8"></rect>
+            <rect fill="#7a7a7a" x="360.9" y="270.7" width="16" height="51.6" rx="8"></rect>
+            <rect fill="#7a7a7a" x="328.9" y="276.4" width="16" height="46" rx="8"></rect>
+            <rect fill="#000" x="38.1" y="200" width="16" height="19.4" rx="8"></rect>
+            <rect fill="#000" x="71" y="202.7" width="16" height="30.7" rx="8"></rect>
+            <rect fill="#000" x="103.9" y="198.4" width="16" height="77.4" rx="8"></rect>
+            <rect fill="#000" x="136.9" y="192" width="16" height="20" rx="8"></rect>
+            <rect fill="#000" x="136.9" y="245.4" width="16" height="58.3" rx="8"></rect>
+            <rect fill="#000" x="168.6" y="235.1" width="16" height="100.8" rx="8"></rect>
+            <rect fill="#000" x="200.6" y="222.4" width="16" height="102.2" rx="8"></rect>
+            <rect fill="#000" x="232.6" y="204.1" width="16" height="115.8" rx="8"></rect>
+            <rect fill="#000" x="264.5" y="190.2" width="16" height="120.1" rx="8"></rect>
+            <rect fill="#000" x="297.1" y="181.9" width="16" height="107.1" rx="8"></rect>
+            <rect fill="#000" x="328.9" y="177" width="16" height="87.8" rx="8"></rect>
+            <rect fill="#000" x="392.9" y="178.1" width="16" height="75.4" rx="8"></rect>
+            <rect fill="#000" x="360.9" y="175" width="16" height="86.6" rx="8"></rect>
+            <rect fill="#000" x="424.7" y="185.2" width="16" height="60.2" rx="8"></rect>
+            <rect fill="#000" x="456.7" y="204.1" width="16" height="38" rx="8"></rect></svg></a
+        ><div><h1>Drama 3</h1><small>Powered by <a href="https://github.com/Creeper5261/faster-drama3" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看 faster-drama3 源码和使用说明">faster-drama3</a></small></div></div
+      ><span id="mode" role="status">连接中</span
+      ><nav class="switch" id="nav"
+        ><button id="studio" class="active">配音</button><button id="booksTab" disabled>批量配音</button><button id="savedTab">收藏的配音</button></nav
+      ><small id="stats"></small><div class="grow"></div
+      ><a
+        id="credit"
+        href="https://fish.audio/"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Built with Fish Audio"
+        title="Built with Fish Audio"
+        ><span>Built with Fish Audio</span></a
+      ><div id="diagnostics" class="row"
+        ><button id="record" title="记录页面操作类型和耗时">性能记录</button
+        ><button id="saveTrace" hidden>导出记录</button></div
+      ><small id="saveState"></small
+      ><div id="headerTools" role="group" aria-label="工作台设置与外观">
+        <button id="engineSettings" data-icon="gear" aria-label="设置" title="设置" hidden></button>
+        <button id="theme" aria-label="明暗切换"></button></div
+    ></header>
+    <input type="file" hidden id="bFile" accept=".txt,.md,.csv,.cvs,.tsv,.json,.jsonl,.srt,.vtt,.ass">
+    <dialog closedby="any" class="prefs" id="bImport">
+      <div class="head"><h2>导入台词</h2><button data-dismiss>取消</button></div>
+      <div class="row"><input id="bName" placeholder="项目名称" class="grow" maxlength="150"><button id="bChoose">选择文件</button></div>
+      <textarea id="bPaste" rows="4" placeholder="拖入文件，或粘贴台词&#10;小雨：今天去哪儿？&#10;林晓：[开心]去海边。"></textarea>
+      <div class="row"><select id="bFmt" aria-label="文件格式"><option value="auto">自动识别</option></select>
+      <select id="bSplit" aria-label="分段方式"><option value="line">保留换行</option><option value="paragraph">按自然段</option><option value="sentence">按句末标点</option><option value="smart">智能分段</option><option value="whole">不拆分</option></select>
+      <label><input type="checkbox" id="bSingle">单人旁白</label></div>
+      <details id="bFields"><summary>字段映射</summary>
+      <label>数组路径<input id="bPath" placeholder="data.dialogues"></label>
+      <label>台词<input id="bFieldText" placeholder="自动识别，例如 content.text"></label>
+      <label>角色<input id="bFieldRole" placeholder="character.name"></label>
+      <label>情绪<input id="bFieldMood" placeholder="emotion"></label>
+      <label>文件名<input id="bFieldName" placeholder="voice_id"></label></details>
+      <div class="row"><button id="bParse">更新预览</button><small id="bSummary" role="status"></small></div>
+      <div id="bPreview"></div>
+      <div class="row"><div class="grow"></div><button id="bCreate" class="primary" disabled>导入并分配声音</button></div>
+    </dialog>
+    <dialog closedby="any" class="prefs" id="bPicker">
+      <div class="head"><h2>选择声音</h2><button data-dismiss>关闭</button></div>
+      <input id="bFind" type="search" placeholder="搜目录、原话或文件名">
+      <div id="bOptions"></div>
+    </dialog>
+    <dialog closedby="any" class="prefs" id="bAssign"><div class="head"><h2>分配声音</h2><button data-dismiss>关闭</button></div>
+      <small>同名预设优先匹配。可在「配音」中上传参考或保存组合。</small>
+      <div id="bCast"></div>
+      <label class="castPolicy"><input type="checkbox" id="bOverwrite" title="勾选后将全稿按角色统一换声，取消勾选可保留手动设置的句子" checked> 覆盖逐句手动设置<span id="bOverrides"></span></label>
+      <small id="bPolicy"></small><div class="row"><small id="bCastMsg" class="grow"></small><button class="primary" id="bSaveCast">保存分配</button></div></dialog>
+    <dialog closedby="any" class="prefs" id="bOutput"><div class="head"><h2>导出作品</h2><button data-dismiss>取消</button></div>
+      <div id="bRange"></div><label>句间停顿（毫秒）<input id="bGap" type="number" min="0" max="10000" value="300"></label>
+      <label><input type="checkbox" id="bFolders">按角色分目录</label>
+      <small>按原稿顺序打包已选单句、合并 WAV、对应 SRT 和原始时间信息。连续对话在本句版本中单独下载。</small>
+      <div class="row"><small class="grow" id="bExportMsg"></small><button id="bDownload" class="primary">下载 ZIP</button></div></dialog>
+    <main
+      ><aside class="stack" id="side">
+        <section class="panel" id="guide">
+          <div class="head"><h2>表达控制</h2><small title="在台词中单击标签可整体删除，成对标签会保留中间的台词。双击可逐字编辑。">单击选标签，双击编辑</small></div>
+          <div class="group" id="moods"></div><div class="cueExamples"><table id="eg"></table></div>
+        </section>
+        <section class="panel" id="refpanel">
+          <div class="head"
+            ><h2>参考音频 <small id="total"></small></h2
+            ><button id="stars-only" aria-pressed="false">只看收藏</button></div
+          >
+          <div class="row uploads"
+            ><button id="pick-folder"><i data-icon="folder"></i>上传文件夹</button
+            ><button id="fileBtn"><i data-icon="audio"></i>上传音频</button
+            ><button id="pick-notes" title="先选 JSONL 标注再上传文件夹">导入标注</button></div
+          >
+          <input type="file" id="folder" multiple webkitdirectory hidden /><input
+            type="file"
+            id="files"
+            multiple
+            accept="audio/*,video/*,.wav,.flac,.mp3,.txt,.lab"
+            hidden
+          /><input type="file" id="notes" accept=".jsonl" hidden />
+          <small id="folder-tip" hidden></small>
+          <small id="notes-status"></small>
+          <div class="row" id="uploadState">
+            <small id="import-progress" class="trunc" role="status"></small>
+            <button type="button" id="retry-files" hidden>重试失败项</button>
+            <button id="stop-folder" hidden>停止导入</button>
+          </div>
+          <div class="row" id="asrState">
+            <small id="queue-info" role="status"></small>
+            <button id="pause-asr" hidden>暂停转写</button>
+          </div>
+          <details hidden id="skipped"><summary>跳过的录音</summary><ul></ul></details>
+          <label class="search row"><i data-icon="search"></i><input type="search" id="find-clip" /></label>
+          <div id="clipFilters" class="row"><select id="directory" aria-label="按目录筛选"><option value="">全部目录</option></select><button id="renameFolder" title="为目录设置显示名称">目录备注</button><button id="presetsBtn" disabled popovertarget="voiceMenu" title="使用或管理已保存的声音组合">声音预设</button></div>
+          <div id="clip-list" class="list"></div><small id="clip-status" role="status"></small>
+        </section>
+      </aside>
+
+      <form id="presetEdit" hidden>
+        <div class="head"><h2 id="presetTitle"></h2><button type="button" id="cancelPreset">取消</button></div>
+        <small>点左侧录音追加参考，点减号移除。Ctrl + Z 撤销上次选择。</small>
+        <div id="presetRefs"></div>
+        <label><input type="checkbox" id="presetParams"> 保存采样参数</label>
+        <div id="presetFields" class="row"></div>
+        <div class="row"><button type="submit" class="primary" id="updatePreset">保存修改</button><small id="presetStatus" role="status"></small></div>
+      </form>
+      <div class="stack">
+        <section class="panel" id="editor">
+          <div class="head"
+            ><h2 id="heading"></h2><small class="grow trunc" id="version"></small
+            ><button id="warmup" disabled>预热</button><button id="saveMix" hidden>保存组合</button
+            ><button id="addLine">清空台词</button></div
+          >
+          <div class="row"
+            ><button id="voiceChoice" popovertarget="chosenMenu" aria-label="查看已选参考">默认音色 ▾</button
+            ><button id="clearVoice" hidden>清空参考</button
+            ><button id="savePreset" hidden>存为预设</button
+            ><div class="grow"></div><small id="length"></small
+          ></div>
+          <div id="completion" hidden></div><div id="meanings" hidden></div
+          ><textarea
+            id="text"
+            spellcheck="false"
+            placeholder="输入台词，点击「生成」试听。左侧可选择标签和参考音频，可以多选参考音频。"
+          ></textarea>
+          <button id="detectRoles" hidden></button>
+          <div class="act"
+            ><small>一次生成</small><div class="switch" id="counts"></div><input hidden id="customCount" type="number" min="1" max="20" value="2" aria-label="自定义生成条数" required /><small id="countUnit" hidden>条</small><div class="grow"></div><small id="seedlabel">种子</small
+            ><input type="number" id="seed" required min="0" max="4294967295" aria-label="种子" /><button
+              class="ghost"
+              id="random"
+              title="随机种子"
+              ><i data-icon="refresh"></i></button
+            ><button class="primary" id="generate" disabled>生成</button></div
+          >
+        </section>
+        <section class="panel" id="timeline">
+          <div class="head"
+            ><div class="row queueHead"
+              ><h2 id="recordsTitle">生成记录</h2><small id="takeCount"></small
+              ><button id="resume" hidden>继续未完成</button><small id="jobs" role="status"></small><button id="jump" hidden>查看新任务</button
+              ><button id="undo" class="ghost" hidden>撤销删除</button></div
+            ><div class="row recordActions"
+              ><div class="row"><button class="ghost" id="cleanup">清理未收藏</button
+                ><button id="manage">批量管理</button></div
+              ><div class="switch" id="scope"
+                ><button class="active">只看本句</button><button>按台词分组</button><button id="scriptOrder" hidden>按剧本顺序</button></div
+              ></div
+            ></div
+          >
+          <div class="row" id="tools"
+            ><label class="row grow search" id="query"
+              ><i data-icon="search"></i
+              ><input id="search" type="search" placeholder="搜台词、角色、标签、种子" /></label
+            ><select id="cast" aria-label="角色筛选"
+              ><option value="">全部角色</option></select
+            ><select id="round" aria-label="轮次"></select
+          ></div>
+          <div class="row" id="bulk" hidden
+            ><label class="row"><input type="checkbox" id="checkAll" />全选匹配项</label
+            ><small id="pickedCount"></small><div class="grow"></div><button id="mergeAudio">合并 WAV</button><button id="pack">导出 ZIP</button
+            ><button id="remove" class="danger">删除</button></div
+          >
+          <div id="results" class="list"></div>
+        </section></div
+      >
+    <div id="books" hidden>
+      <aside>
+        <div class="row"><select id="bProject" class="grow" aria-label="切换配音项目"></select><button id="bNew">＋ 导入台词</button></div>
+        <input id="bSearch" type="search" placeholder="搜索台词、角色、章节或行号">
+        <div class="row"><select id="bRole" class="grow" aria-label="筛选角色"></select><label><input type="checkbox" id="bMissing"> 仅未生成</label></div>
+        <div id="bList"><div></div></div>
+        <small id="bCount"></small>
+      </aside>
+      <section id="bWork">
+        <div class="head"><h2 id="bTitle">批量配音</h2><div class="row bookActions"><button id="bVoices">分配声音</button><button id="bListen">连续试听</button><button id="bExport">导出作品</button></div></div>
+        <small id="bStatus" role="status"></small>
+        <div id="bEmpty"><strong>从一份文稿开始</strong><br>拖入文件，或点「导入台词」粘贴对话。<br>TXT、MD、CSV、TSV、JSON、JSONL、SRT、VTT、ASS</div>
+        <div id="bControls" hidden>
+          <div class="row"><button id="bPrev">上一句</button><button id="bNext">下一句</button><span class="grow trunc" id="bPosition"></span></div>
+          <div class="row"><strong id="bActor"></strong><button id="bVoice" popovertarget="chosenMenu" class="trunc" aria-label="本句声音"></button><small id="bManual" hidden>本句单独设置</small><button id="bClear">清空参考</button><small class="grow" id="bTime"></small></div>
+          <div id="bSuggest" hidden></div><textarea id="bText" aria-label="当前台词" rows="3"></textarea>
+          <div class="row"><button id="bEdit">保存修改</button><div class="grow"></div>
+            每句生成 <select id="bCopies" aria-label="每句生成条数"><option value="1">1 条</option><option value="2">2 条</option><option value="3">3 条</option><option value="4">4 条</option><option value="5">5 条</option><option value="6">6 条</option><option value="7">7 条</option><option value="8">8 条</option><option value="9">9 条</option><option value="10">10 条</option><option value="11">11 条</option><option value="12">12 条</option><option value="13">13 条</option><option value="14">14 条</option><option value="15">15 条</option><option value="16">16 条</option><option value="17">17 条</option><option value="18">18 条</option><option value="19">19 条</option><option value="20">20 条</option></select>
+            <button id="bOne">生成本句</button></div>
+          <div class="row" id="bBatch"><select id="bScope" aria-label="生成范围"><option value="missing">未生成的台词</option><option value="all">全部台词</option><option value="filtered">筛选结果</option><option value="role">当前角色</option><option value="continuous">多角色连续生成</option></select>
+            <label id="bToLabel" hidden>从本句到第 <input type="number" id="bTo" min="1"> 句</label><label><input type="checkbox" id="bAuto">自动连听</label><button id="bRun" class="primary">批量生成</button><button id="bPause" hidden>暂停</button><button id="bCancel" hidden>结束任务</button><small id="bProgress"></small></div>
+          <small id="bHint"></small>
+          <div class="head"><h2>本句版本</h2><small>★ 用于连续试听和合并导出</small></div>
+          <audio id="bPlayer" controls preload="none"></audio>
+          <div id="bTakes"></div>
+        </div>
+      </section>
+    </div>
+    </main>
+    <dialog closedby="any" id="traceReport"
+      ><h2>性能记录</h2><p id="traceStats"></p
+      ><textarea id="rawTrace" hidden readonly></textarea
+      ><div class="row wrapRow"
+        ><button id="writeTrace">另存为</button><button id="downloadTrace">下载</button
+        ><button id="copyTrace">复制记录</button><form method="dialog"><button>关闭</button></form></div
+      ></dialog
+    ><div id="options" hidden role="menu" aria-label="更多操作"
+      ><small id="which"></small><button role="menuitem" id="fill"></button
+      ><button role="menuitem" id="again">沿用原参数再试</button><button role="menuitem" id="trash" class="danger"></button></div
+    ><dialog closedby="any" id="unstar"
+      ><h2>取消整句收藏？</h2><p id="unstarText"></p
+      ><form method="dialog" class="row"
+        ><span class="grow"></span><button autofocus>返回</button
+        ><button type="button" id="unstarAll" class="danger">取消全部收藏</button></form
+      ></dialog
+    ><dialog closedby="any" id="confirmDelete"
+      ><h2 id="question"></h2><p id="details"></p
+      ><div class="row"
+        ><span class="grow"></span><button id="cancelDelete" autofocus>取消</button
+        ><button id="commitDelete" class="danger">确认删除</button></div
+      ></dialog
+    >
+    <dialog closedby="any" class="prefs" id="settings">
+      <div class="head"><h2>设置</h2><button data-dismiss>关闭</button></div>
+      <nav id="prefTabs" class="row">
+        <button data-page="general">生成与播放</button><button data-page="compute">推理引擎</button>
+        <button data-page="imports">参考与导出</button>
+      </nav>
+      <section id="general">
+        <label>配音播放方式<select id="playMode">
+          <option value="after">生成后自动播放</option>
+          <option value="live">边生成边播放</option>
+          <option value="off">仅生成</option>
+        </select></label>
+        <small>一次生成多条时，自动试听第一条。</small>
+        <label>批量配音自动连听<input type="checkbox" id="batchListen" /></label>
+        <small>按台词顺序播放本次生成的录音，每句听第一条。</small>
+        <label>默认生成数量<select id="defaultCopies"><option value="1">1 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
+        <label>提交后更新种子<select id="seedPolicy"><option value="increment">依次递增</option><option value="random">每次随机</option><option value="fixed">固定种子</option></select></label>
+        <label>静音时自动换种重试<input type="checkbox" id="retrySilent" aria-describedby="retrySilentHint" /></label>
+        <small id="retrySilentHint"></small>
+        <label hidden id="gpuLabel">界面 GPU 加速<input type="checkbox" id="uiGpu" aria-describedby="gpuHelp" /></label>
+        <small hidden id="gpuHelp">使用显卡渲染工作台界面。<br>开启后可能降低 CPU 占用，部分设备可能出现卡顿。<br><br>更改将在下次启动工作台时生效。</small>
+        <strong>当前台词的采样参数</strong>
+        <label>采样预设<select id="style"><option>较小</option><option>默认</option><option>较大</option><option>自定义</option></select></label>
+        <label>温度<input id="temperature" type="number" min="0" max="2" step="any" required /></label>
+        <label>Top P<input id="top_p" type="number" min="0.000001" max="1" step="any" required /></label>
+        <label>Top K<input id="top_k" type="number" min="1" max="4096" required /></label>
+        <small>较大的值会增加采样随机性，情绪仍由参考录音和台词标签引导。</small>
+
+      </section>
+      <section id="compute" hidden>
+        <small id="engineState" role="status" hidden></small>
+        <label>参考预热<select id="warmMode"><option value="smart">优先当前，也预热最近用过的参考</option><option value="current">只预热当前选中的参考</option><option value="off">关闭</option></select></label>
+        <small id="warmHint"></small>
+        <label>启动时预热参考缓存<input id="startup" type="checkbox" /></label>
+        <label id="idleLabel">显存管理<select id="residency" aria-label="显存管理" disabled
+        ><option value="resident">显存常驻</option
+        ><option value="idle">空闲 60 秒释放</option></select></label>
+        <form id="engineForm"><fieldset id="engineControls" disabled>
+        <label>模型<select id="modelFile"></select></label>
+        <div class="row"><button type="button" id="folderModels">打开模型目录</button><button type="button" id="scanModels">刷新模型列表</button></div>
+        <small id="modelHint"></small>
+        <label>运行设备<select id="device"><option value="cuda">NVIDIA 显卡</option><option value="cpu">仅 CPU</option></select></label>
+        <label>显存预算<select id="budget"><option value="0">自动</option><option value="4096">4 GiB</option><option value="6144">6 GiB</option><option value="-1">自定义</option></select></label>
+        <label hidden id="manualBudget">上限（MiB）<input id="cap" type="number" min="1" max="131072" required /></label>
+        <label>并行生成<select id="lanes"><option value="0">自动 · 按需开启</option><option value="1">仅单路</option><option value="2">固定 2 路</option><option value="4">固定 4 路</option><option value="8">固定 8 路</option></select></label>
+        <small id="planHint"></small>
+        <label>上下文长度（位置数）<input id="positions" type="number" min="1" max="12288" required /></label>
+        <small>每段要扣除提示前缀、参考音频、原话、标签和台词。剩下每 100 个位置最多生成约 4.64 秒声音，不能直接换算成字数。</small>
+        <small id="contextUse">生成一次后，这里会显示首段实际剩余的位置数。</small>
+        <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">重新加载引擎</button></div></fieldset>
+      </form>
+      </section>
+      <section id="imports" hidden>
+        <label>参考时长上限（秒）<input type="number" id="refSeconds" min="1" max="8.9" step="0.1" required /></label>
+        <small id="refSecondsHint"></small>
+        <small>默认 8 秒，最多 8.9 秒。多条参考均分一半上下文，剩余位置留给文字和生成。超长参考优先在停顿处截取，自动转写截取段，保留库内原录音。导入超过 30 秒的 16 位 PCM WAV 时仅保存开头片段。</small>
+        <label>后台自动转写<input id="autoAsr" type="checkbox" /></label>
+        <small>关闭后可手动转写单条录音。目录导入优先使用同名文本或 JSONL 标注。</small>
+        <small>没有 JSONL 标注时，下面三项保持默认即可。例如 {"audio":"小雨/01.wav","text":"早上好"} 中的 audio 和 text 就是字段名。</small>
+        <label>音频字段<input id="audioKey" maxlength="120" /></label>
+        <label>台词字段<input id="textKey" maxlength="120" /></label>
+        <label>标注匹配<select id="match"><option value="path">相对路径</option><option value="stem">文件名（忽略目录）</option></select></label>
+        <small>同名录音分布在多个目录时用相对路径。标注只有文件名且没有重名时，可忽略目录。</small>
+        <label>单条下载文件名<input id="naming" maxlength="120" /></label>
+        <small>{speaker} 角色　{text} 台词　{seed} 种子　{line} 序号　{take} 轮次-条号</small>
+        <small id="exampleName"></small>
+      </section>
+      <div class="row"><small id="prefStatus" class="grow" role="status"></small><button id="savePrefs" class="primary">保存偏好</button></div>
+    </dialog>
+    <dialog closedby="any" class="prefs" id="folderDialog">
+      <form id="aliasForm">
+        <div class="head"><h2>目录备注</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>原目录<select id="aliasFolder"></select></label>
+        <label>显示名称<input id="aliasName" maxlength="48" placeholder="例如：小雨"></label>
+        <small>仅改变显示和搜索，不移动文件。留空保存可恢复原名。</small>
+        <div class="row"><small class="grow" id="aliasStatus"></small><button class="primary">保存</button></div>
+      </form>
+    </dialog>
+    <div id="chosenMenu" popover></div>
+    <div id="voiceMenu" popover>
+      <div class="row"><input id="voiceSearch" type="search" class="grow" aria-label="搜索预设" placeholder="搜索声音预设" autofocus /></div>
+      <div id="voiceList"></div>
+    </div>
+    <dialog closedby="any" class="prefs" id="nameDialog">
+      <form id="nameForm">
+        <div class="head"><h2>保存声音预设</h2><button type="button" data-dismiss>关闭</button></div>
+        <label>名称<input required maxlength="64" id="presetName" placeholder="例如：小雨 · 日常" /></label>
+        <label><input id="keepSampling" type="checkbox" />同时保存当前采样设置</label>
+        <small id="presetError" role="status"></small>
+        <button class="primary">保存</button>
+      </form>
+    </dialog>
+    <div id="toast" hidden></div>
+    <dialog closedby="any" id="inspect"
+      ><button id="deleteRef" class="danger">删除参考</button><button id="close-ref">关闭</button>
+      <strong id="clip-name"></strong>
+      <audio controls id="quick-play"></audio>
+      <small id="cue-tip"></small>
+      <button id="singleAsr" type="button" hidden>转写这条录音</button>
+      <textarea id="words" rows="2" dir="auto"></textarea>
+      <div class="line">
+        <label for="mood">录音语气</label>
+        <input id="mood" maxlength="80" />
+      </div>
+      <div class="line">
+        <label for="clip-tags">筛选标签</label><input id="clip-tags" maxlength="160" />
+        <input id="clip-note" maxlength="512" />
+        <button type="button" id="update-clip" data-label="updateClip">保存修改</button>
+      </div>
+      <div class="line">
+        <button type="button" id="use-clip">使用这条录音</button>
+        <button type="button" id="append-clip" data-label="appendClip">追加参考</button>
+
+      </div> </dialog
+    ><dialog closedby="any" id="upload">
+      <div class="head"><h2>上传参考音频</h2><button id="cancelUpload">关闭</button></div>
+      <div id="trim" hidden
+        ><canvas id="trim-graph" width="1200" height="90"></canvas>
+        <div class="row"
+          ><label>开始（秒）<input id="from" type="number" min="0" step="0.01" required /></label
+          ><label>结束（秒）<input id="to" type="number" min="0" step="0.01" required /></label
+          ><small id="trim-time"></small></div
+      ></div>
+      <audio controls id="audition"></audio>
+      <input id="clipTitle" aria-label="录音名称" maxlength="64" placeholder="录音名称" />
+      <textarea id="transcript" rows="3" placeholder="录音原话，留空时自动转写"></textarea>
+      <div class="head"><button id="transcribe">本地转写</button><button id="saveClip">保存并使用</button></div>
+      <small id="uploadError" role="status"></small></dialog
+    ><script type="module" src="/desk.js"></script></body
+></html>

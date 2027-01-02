@@ -45,7 +45,7 @@ option(FD3_NUMERIC_TRACE "Capture raw CUDA layer and codebook values in diagnost
 if(FD3_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
-    add_library(fd3_gpu OBJECT src/cuda_backbone.cu src/cuda_speech.cu src/cuda_dac.cu
+    add_library(fd3_gpu OBJECT src/cuda_backbone.cu src/cuda_speech.cu src/cuda_dac.cu src/cuda_reference.cu
                                src/experts.cpp src/expert_team.cpp src/experts.cu)
     option(FD3_SSD_LAB "Experimental single-session packed CPU expert cache" OFF)
     if(FD3_SSD_LAB)
@@ -162,6 +162,8 @@ if(BUILD_TESTING)
     if(FD3_CUDA)
         fd3_test(expert_quant expert_quant.cpp fd3_model)
         fd3_test(resident_slots resident_slots.cu CUDA::cudart)
+        fd3_test(resident_prompt resident_prompt.cpp fd3_core)
+        set_tests_properties(resident_prompt PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK fd3_device)
         fd3_test(expert_parity expert_parity.cpp fd3_model)
         target_sources(expert_parity_test PRIVATE tests/expert_parity.cu)
         target_link_libraries(expert_parity_test PRIVATE CUDA::cudart)

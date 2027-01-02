@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
@@ -102,6 +103,37 @@ class Portable(unittest.TestCase):
         (self.folder / "SenseVoiceSmall/tokens.txt").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "tokens"):
             launch.prepare(self.folder, source)
+
+    def test_edge_rendering_preference(self):
+        edge = self.root / "Microsoft/Edge/Application/msedge.exe"
+        edge.parent.mkdir(parents=True)
+        edge.touch()
+        with patch.dict(launch.os.environ, {"ProgramFiles(x86)": str(self.root)}), \
+                patch.object(launch.server, "interface_root", return_value=self.root), \
+                patch.object(launch.subprocess, "Popen") as spawn:
+            launch.show(50201, True)
+            default = spawn.call_args.args[0]
+            self.assertIn("--disable-gpu", default)
+            self.assertIn(f"--user-data-dir={self.root / 'Edge-Compatibility'}", default)
+            launch.server.interface_gpu(self.root, True)
+            launch.show(50201, True)
+            self.assertEqual(spawn.call_args.args[0], [a for a in default if a != "--disable-gpu"])
+            launch.server.interface_gpu(self.root, False)
+            launch.show(50201, True)
+            self.assertEqual(spawn.call_args.args[0], default)
+
+    def test_reuse_browser_origin_only_if_free(self):
+        path = self.root / "last-port"
+        self.assertEqual(launch.preferred_port(self.root), "0")
+        path.write_text("invalid", encoding="ascii")
+        self.assertEqual(launch.preferred_port(self.root), "0")
+        with launch.socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = str(busy.getsockname()[1])
+            path.write_text(port, encoding="ascii")
+            self.assertEqual(launch.preferred_port(self.root), "0")
+        self.assertEqual(launch.preferred_port(self.root), port)
 
     def test_separate_transport_same_pinned_digest(self):
         self.build(modelscope="org/repo", revision="v1")
@@ -202,6 +234,49 @@ class Portable(unittest.TestCase):
                 launch.prepare(self.folder, source)
             self.network.assert_called_once()
             self.assertFalse((self.folder / self.q4.file).exists())
+
+    def test_session_count_is_opt_in(self):
+        for args, sessions in (([], 1), (["--sessions", "2"], 2)):
+            with patch.object(sys, "argv", ["launch.py", *args]), patch.object(launch, "launch") as run:
+                launch.main()
+                self.assertEqual(run.call_args.args[0].sessions, sessions)
+
+    def test_editor_opens_once_and_publishes_only_after_warmup(self):
+        address = self.root / "port"
+        options = SimpleNamespace(exit_on_stdin_eof=False, browser=True)
+        for early in (False, True):
+            child = Mock()
+            messages = [b'{"port":50201,"ready":true}']
+            if early:
+                messages.insert(0, b'{"port":50201,"ready":false}')
+            child.stdout.readline.side_effect = messages
+            with patch.object(launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0, create=True), \
+                    patch.object(launch.subprocess, "Popen", return_value=child) as popen, \
+                    patch.object(launch, "Event") as event, patch.object(launch, "show") as show:
+                def open_window(*args):
+                    self.assertEqual(address.exists(), not early)
+                show.side_effect = open_window
+                event.return_value.is_set.return_value = False
+                event.return_value.wait.side_effect = lambda _: address.read_text() == "50201"
+                launch.serve([], address, options)
+                self.assertIn("--preview-startup", popen.call_args.args[0])
+                show.assert_called_once_with(50201, True)
+                self.assertFalse(address.exists())
+
+    def test_closing_owner_during_warmup_does_not_publish(self):
+        address = self.root / "port"
+        child = Mock()
+        stopping = Event()
+        child.stdout.readline.side_effect = [b'{"port":50201,"ready":false}', b'{"port":50201,"ready":true}']
+        options = SimpleNamespace(exit_on_stdin_eof=False, browser=True)
+        with patch.object(launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0, create=True), \
+                patch.object(launch.subprocess, "Popen", return_value=child), \
+                patch.object(launch, "Event", return_value=stopping), \
+                patch.object(launch, "show", side_effect=lambda *_: stopping.set()):
+            launch.serve([], address, options)
+        child.stdin.close.assert_called_once()
+        self.assertFalse(address.with_suffix(".tmp").exists())
+        self.assertFalse(address.exists())
 
     def test_shutdown_grace_and_bounded_recovery(self):
         child = Mock()

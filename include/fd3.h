@@ -108,6 +108,12 @@ typedef struct fd3_cache_stats {
     uint64_t budget_bytes, bytes, peak_bytes;
     uint64_t hits, misses, stores, evictions, skipped;
 } fd3_cache_stats;
+/* After ordinary CUDA warmup, prepare the text before the first reference
+   speaker in the shared prefix LRU. No reference or target is required.
+   Pass 0 for just the checkpoint. FD3_ICL_PREFAULT also reads host expert
+   and reference encoder pages. Use on ample-RAM hosts without SSD mode. */
+enum { FD3_ICL_PREFAULT=1 };
+FD3_API int fd3_warmup_icl(fd3_model*, uint32_t flags);
 FD3_API int fd3_prefix_cache_reset(fd3_model*, uint32_t budget_mib);
 FD3_API int fd3_prefix_cache_stats(const fd3_model*, fd3_cache_stats*);
 
@@ -163,7 +169,12 @@ FD3_API int fd3_cuda_auto(fd3_model*, fd3_cuda_plan*);
 enum { FD3_PLAYBACK=256, FD3_OBSERVE=512, FD3_BALANCE=1024, FD3_GUARD_L2=2048, FD3_KV_LEASE=4096,
        /* Retain unreferenced text prompts in the bounded host cache.
           Sampling and decoding always run again. */
-       FD3_CACHE_TEXT=8192 };
+       FD3_CACHE_TEXT=8192,
+       /* Opt-in desktop plan. Start with one lane, permit up to eight via
+          fd3_fork subject to the budget and current device headroom. */
+       FD3_ELASTIC=16384 };
+/* Additional per-lane allowance for an existing automatic plan. */
+FD3_API uint32_t fd3_sibling_mib(uint32_t positions);
 /* KV leases are restricted to a single session. They borrow unused
    attention rows for expert weights until the live history reaches them. */
 FD3_API int fd3_cuda_auto_ex(fd3_model*, fd3_cuda_plan*, uint32_t feedback);

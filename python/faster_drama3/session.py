@@ -160,6 +160,16 @@ class Session:
         finally:
             self._lock.release()
 
+    def warmup_icl(self, *, prefault=False):
+        """Cache the reference instruction. Optionally touch host weights on high-RAM systems."""
+        if type(prefault) is not bool:
+            raise ValueError("prefault must be boolean")
+        if not hasattr(self._lib, "fd3_warmup_icl"):
+            raise native.Error("Library does not support ICL warmup")
+        with self._operation() as handle:
+            if self._lib.fd3_warmup_icl(handle, int(prefault)):
+                raise native.error(self._lib)
+
     def reset_cache(self, budget_mib=512):
         """Discard all shared prefix snapshots. Set zero to disable storage."""
         if not hasattr(self._lib, "fd3_prefix_cache_reset"):

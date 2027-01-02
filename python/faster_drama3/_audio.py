@@ -3,6 +3,7 @@
 import io
 import re
 import wave
+from time import monotonic
 
 from . import Error, Finish, SAMPLE_RATE
 
@@ -23,13 +24,79 @@ class CodecUnavailable(RuntimeError):
     """The optional server audio dependencies are missing or incomplete."""
 
 
+class SilentStart(RuntimeError):
+    """A short preview started with sustained decoder noise only."""
+
+
 class EmptyAudio(RuntimeError):
     """The decoder finished a piece without emitting any samples."""
 
 
-def available_frames(lane, text):
+def reference_samples(wav):
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise ValueError("Expected WAV")
+    import numpy as np
+    import soundfile as sf
+
     try:
-        return min(_MAX_FRAMES, lane.placement.positions - lane.prompt_rows(text))
+        with sf.SoundFile(io.BytesIO(wav)) as audio:
+            rate = audio.samplerate
+            if (not 8000 <= rate <= 192000 or not 1 <= audio.channels <= 8
+                    or not 0 < audio.frames <= 30 * rate
+                    or audio.subtype not in {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT"}):
+                raise ValueError("Unsupported reference WAV")
+            samples = audio.read(dtype="float32", always_2d=True).mean(axis=1)
+    except sf.SoundFileError as exc:
+        raise ValueError("Invalid WAV") from exc
+    if not samples.size or not np.isfinite(samples).all():
+        raise ValueError("Invalid samples")
+    return samples, rate
+
+
+def reference_frames(seconds, positions, count):
+    """Keep room for transcript, instructions and output across a reference set."""
+    if (type(seconds) not in (float, int) or not 1 <= seconds <= 8.9
+            or type(count) is not int or not 1 <= count <= 16):
+        raise ValueError("Invalid reference bounds")
+    frames = min(192, int(seconds * SAMPLE_RATE / _FRAME_SAMPLES), positions // (2 * count))
+    if not frames:
+        raise ValueError("Insufficient context for references")
+    return frames
+
+
+def clip_reference(wav, frames):
+    """Keep short files byte-identical. A cut needs a new transcript."""
+    # Imports are validated on save. Avoid decoding short PCM on a cache miss.
+    try:
+        with wave.open(io.BytesIO(wav)) as source:
+            if source.getnframes() * SAMPLE_RATE <= frames * _FRAME_SAMPLES * source.getframerate():
+                return wav
+    except (wave.Error, EOFError):
+        pass  # Float WAV and other formats handled by libsndfile below.
+    import numpy as np
+
+    samples, rate = reference_samples(wav)
+    limit = frames * _FRAME_SAMPLES * rate // SAMPLE_RATE
+    if len(samples) <= limit:
+        return wav
+    end, best = limit, float("inf")
+    for i in range(limit, limit * 3 // 4, -max(1, rate // 100)):
+        window = samples[max(0, i - 3 * rate // 100):i]
+        energy = float(np.mean(window * window))
+        if energy < best:
+            end, best = i, energy
+        if energy < 0.003 / 1323:
+            break
+    pcm = np.clip(samples[:end] * 32768, -32768, 32767).astype("<i2")
+    return _wav(pcm.tobytes(), rate)
+
+
+def available_frames(lane, text, context=None):
+    try:
+        used = lane.prompt_rows(text)
+        if context is not None:
+            context(lane.placement.positions, used)
+        return min(_MAX_FRAMES, lane.placement.positions - used)
     except Error as exc:
         # The native tokenizer reports its own capacity limit before returning a count.
         if str(exc) == "prompt exceeds 8192 rows":
@@ -102,28 +169,77 @@ def _split_body(text, visible, target):
     return [text[:mid.start()], text[mid.end():]]
 
 
-def render_file(lane, text, sink, settings, *, use_first, cancelled):
-    """Keep tentative PCM private until the entire file is ready."""
+def render_file(lane, text, sink, settings, *, use_first, cancelled, context=None, progressive=False, guard=False):
+    """Buffer files atomically. Stream the first segment and retry unpublished continuations."""
+    published = 0
+    capture = False
+    playback_start = None
+    # Per-request pace, in native frames per UTF-8 byte. Start with the
+    # existing 15 bytes/s estimate, then learn from completed speech.
+    default_pace = SAMPLE_RATE / (15 * _FRAME_SAMPLES)
+    pace = default_pace
+    spoken_bytes = 0
+    buffering = False
     pcm = bytearray()
     pending = [text]
     wasted = 0
     positions = lane.placement.positions
     chunk = positions // 3
 
+    # Only gate near-zero PCM before the first audible packet of a short
+    # preview. Preserve intentional pauses, long narration and raw API output.
+    checking = guard and len(text) <= 32 and not re.search(r'pause|停顿|沉默|静默|等待|无声|silence|…|\.\.\.', text, re.I)
+    prefix = bytearray()
+    silent_limit = 32 * _FRAME_SAMPLES * 2
+
     def collect(data):
+        nonlocal published, playback_start, buffering, checking
         if cancelled and cancelled():
             return False
-        pcm.extend(data)
+        if checking:
+            # Reject isolated noise spikes. A clearly audible sample exits
+            # immediately, otherwise check each frame against -66 dBFS RMS.
+            samples = memoryview(data).cast("h")
+            if not any(abs(x) > 128 for x in samples) and not any(
+                    sum(x*x for x in frame) > len(frame)*16**2
+                    for frame in (samples[i:i+_FRAME_SAMPLES]
+                                  for i in range(0, len(samples), _FRAME_SAMPLES))):
+                prefix.extend(data)
+                return len(prefix) < silent_limit
+            checking = False
+            if prefix:
+                data = bytes(prefix) + data
+                prefix.clear()
+        if not progressive:
+            pcm.extend(data)
+            return
+        if buffering:
+            # Only hold a tentative continuation while there is audio ahead.
+            # Release it before playback catches up, including on slower GPUs.
+            ahead = published / (2 * SAMPLE_RATE) - (monotonic() - playback_start)
+            if ahead > 0.5:
+                pcm.extend(data)
+                return
+            buffering = False
+            data = bytes(pcm) + data
+            pcm.clear()
+        if capture:
+            pcm.extend(data)
+        if playback_start is None:
+            playback_start = monotonic()
+        if sink(data) is False:
+            return False
+        published += len(data)
 
     while pending:
         part = pending.pop()
-        start = len(pcm)
+        start = published if progressive else len(pcm)
         remaining = _MAX_FRAMES - start // (_FRAME_SAMPLES * 2)
         if remaining <= 0:
             return Finish.LIMIT
-        frames = min(remaining, available_frames(lane, part))
+        frames = min(remaining, available_frames(lane, part, context if not start else None))
         # Aim for a short voice reference, but let an indivisible word finish.
-        first = use_first and not pcm
+        first = use_first and not start
         estimate = min(frames, chunk) if first and pending else frames
         # Estimate ~15 UTF-8 bytes/s for plain speech. Actual pace varies, so
         # keep the native frame limit and retry only the piece that hits it.
@@ -131,7 +247,7 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled):
         target = min((size + 1) // 2, chunk)
         if cancelled and cancelled():
             return Finish.CANCELLED
-        if size * SAMPLE_RATE > 15 * estimate * _FRAME_SAMPLES:
+        if size * pace > estimate:
             parts = _split(part, target)
             if parts:
                 pending.extend(reversed(parts))
@@ -142,23 +258,49 @@ def render_file(lane, text, sink, settings, *, use_first, cancelled):
         if first and pending and frames > positions // 2 and _split(part, target):
             frames = positions // 2
         anchor = getattr(lane, "_speak_as_reference", None) if first and pending else None
+        buffering = progressive and start > 0
+        capture = first and bool(pending) and not anchor
         finish = (anchor or lane.speak)(part, collect, max_frames=frames, **settings)
+        if checking and prefix and (len(prefix) >= silent_limit or finish == Finish.EOS):
+            if not (cancelled and cancelled()):
+                raise SilentStart()
         if finish == Finish.CANCELLED or (cancelled and cancelled()):
             return Finish.CANCELLED
         if finish == Finish.LIMIT:
+            # A listener may already have heard this segment. Do not splice a
+            # replay onto it. The checked transport rejects the partial take.
+            if published > start:
+                return Finish.LIMIT
+            prefix.clear()
             wasted += frames
-            del pcm[start:]
+            if progressive:
+                pcm.clear()
+            else:
+                del pcm[start:]
             # Stop retrying once we have discarded a full file's worth of frames.
             parts = _split(part, target) if wasted <= _MAX_FRAMES else []
             if not parts:
                 return Finish.LIMIT
             pending.extend(reversed(parts))
             continue
-        if start == len(pcm):
+        if buffering and pcm:
+            if sink(bytes(pcm)) is False:
+                return Finish.CANCELLED
+            published += len(pcm)
+            pcm.clear()
+        emitted = (published if progressive else len(pcm)) - start
+        if not emitted:
             raise EmptyAudio("No audio produced for a sentence")
-        if first and pending and not anchor:  # Older runtimes only return PCM.
+        if pending and size:
+            spoken_bytes += size
+            pace = max(default_pace, (start + emitted) / (2 * _FRAME_SAMPLES * spoken_bytes))
+        if capture:  # Older runtimes only return PCM.
             lane.set_references([(part, lane.encode_wav_bytes(_wav(pcm, SAMPLE_RATE)))])
-    return Finish.CANCELLED if sink(bytes(pcm)) is False else Finish.EOS
+            if progressive:
+                pcm.clear()
+    if not progressive and sink(bytes(pcm)) is False:
+        return Finish.CANCELLED
+    return Finish.EOS
 
 
 def _resampler(rate):

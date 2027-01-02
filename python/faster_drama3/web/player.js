@@ -4,9 +4,6 @@
 
 import { wavFile } from './wav.js';
 
-/** How far ahead of now a chunk that arrives after the one before it has ended is scheduled, in seconds. */
-const LEAD = 0.08;
-
 export class Player {
   #context = null;
   #sources = new Set();
@@ -16,6 +13,17 @@ export class Player {
   /** The context's time at which the position 0 of the speech plays, or null while it does not play. */
   #origin = null;
   #end = 0;
+  #resumeFloor = 0;
+  #minimum = Infinity;
+  #underruns = 0;
+  #gap = 0;
+  get metrics() {
+    return {
+      underruns: this.#underruns,
+      gapMs: Math.round(this.#gap * 1000),
+      minAheadMs: isFinite(this.#minimum) ? Math.round(this.#minimum * 1000) : null,
+    };
+  }
   #paused = 0;
   #whole = null;
   /** Whether chunks are played as they come, until the speech is paused. */
@@ -36,22 +44,38 @@ export class Player {
     this.#paused = 0;
     this.#origin = null;
     this.#end = 0;
+    this.#resumeFloor = 0;
+    this.#minimum = Infinity;
+    this.#underruns = this.#gap = 0;
     this.#live = true;
   }
 
-  push(samples) {
+  push(samples, retain = true) {
     const before = this.duration;
-    this.#chunks.push(samples);
+    if (retain) this.#chunks.push(samples);
     this.#samples += samples.length;
     this.#whole = null;
     if (!this.#live) return;
     const buffer = this.#buffer([samples]);
-    const at = Math.max(this.#end, this.#context.currentTime + LEAD);
-    // After the chunks ran out, the speech resumes where it ended.
-    if (this.#origin === null) {
-      this.#origin = at - before;
-      this.onchange();
+    const now = this.#context.currentTime;
+    // Two Web Audio render quanta for the audio thread to pick up start().
+    const margin = 256 / (this.#context.sampleRate || this.#rate);
+    let at = this.#end;
+    if (!before) {
+      at = now + margin;
+    } else {
+      const ahead = this.#end - now;
+      this.#minimum = Math.min(this.#minimum, ahead);
+      if (ahead < 0) {
+        this.#resumeFloor = before;
+        this.#underruns++;
+        this.#gap += margin - ahead;
+        at = now + margin;
+      }
     }
+    const resumed = this.#origin === null;
+    this.#origin = at - before;
+    if (resumed) this.onchange();
     this.#start(buffer, at, 0);
     this.#end = at + buffer.duration;
   }
@@ -93,7 +117,7 @@ export class Player {
   /** The position that plays now, in seconds. */
   get position() {
     if (this.#origin === null) return this.#paused;
-    return Math.max(0, Math.min(this.duration, this.#context.currentTime - this.#origin));
+    return Math.max(this.#live ? this.#resumeFloor : 0, Math.min(this.duration, this.#context.currentTime - this.#origin));
   }
 
   /** The samples received, in order. */
@@ -132,7 +156,7 @@ export class Player {
     source.start(at, offset);
     this.#sources.add(source);
     source.onended = () => {
-      this.#sources.delete(source);
+      if (!this.#sources.delete(source)) return;
       if (this.#sources.size === 0 && this.#origin !== null) {
         this.#paused = this.duration;
         this.#origin = null;

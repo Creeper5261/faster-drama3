@@ -29,6 +29,54 @@
     </div>
   </header>
   <main>
+    <aside id="sources" class="panel">
+      <div class="line"><h2 data-label="library">Reference audio</h2><span class="meta" id="total"></span></div>
+      <div class="line uploads">
+        <button type="button" id="import" data-label="import">Upload audio</button>
+        <button id="pick-folder" class="primary" type="button" data-label="folder" hidden>Import folder</button>
+      </div>
+        <div id="library" hidden>
+          <div class="line">
+            <button type="button" id="pick-notes" data-label="notes">Load transcripts (.jsonl)</button>
+            <input type="file" accept=".jsonl" hidden id="notes">
+            <span id="notes-status" class="meta"></span>
+            <input type="file" webkitdirectory multiple hidden id="folder">
+            <button type="button" id="retry-files" hidden>重试失败项</button>
+            <button type="button" id="stop-folder" hidden data-label="stopFolder">Stop after this file</button>
+            <span id="import-progress" role="status"></span>
+          </div>
+          <small id="folder-tip"></small>
+          <div class="meta"><span id="queue-info" role="status"></span> <button type="button" id="pause-asr" hidden></button></div>
+          <details hidden id="skipped"><summary data-label="skipped">Skipped files</summary><ul></ul></details>
+          <div class="line">
+            <input id="find-clip" type="search" autocomplete="off">
+            <button type="button" id="stars-only" aria-pressed="false">Favorites</button>
+          </div>
+          <div id="clip-list"></div>
+          <div id="inspect" hidden>
+            <strong id="clip-name"></strong>
+            <audio controls id="quick-play"></audio>
+            <small id="cue-tip"></small>
+            <textarea id="words" rows="2" dir="auto"></textarea>
+            <div class="line">
+              <label for="role" data-label="role">Speaker</label><select id="role"></select>
+              <input id="mood" maxlength="80">
+            </div>
+            <div class="line">
+              <input id="clip-tags" maxlength="160">
+              <input id="clip-note" maxlength="512">
+              <button type="button" id="update-clip" data-label="updateClip">Save changes</button>
+            </div>
+            <div class="line">
+              <button type="button" id="use-clip" data-label="useClip">Use as main</button>
+              <button type="button" id="append-clip" data-label="appendClip">Add to selection</button>
+              <button type="button" id="insert-cue"></button>
+            </div>
+          </div>
+          <div id="clip-status" role="status"></div>
+        </div>
+    </aside>
+    <div class="center">
     <section class="panel">
       <form id="speak-form" autocomplete="off">
         <div class="field">
@@ -36,7 +84,10 @@
             <label for="speak-text" data-label="text">Text to speak</label>
             <button class="quiet" type="button" id="example" data-label="example">Next example</button>
           </div>
-          <textarea id="speak-text" rows="4" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+          <textarea id="speak-text" rows="6" required dir="auto" aria-describedby="speak-text-hint"></textarea>
+          <div id="meanings" class="meta" hidden></div>
+          <div class="directions" id="completions" hidden></div>
+          <div class="directions" id="directions"></div>
         </div>
         <div class="fields">
           <div class="field">
@@ -44,6 +95,8 @@
             <select id="voice">
               <option value="default" data-label="default">Default voice</option>
               <option value="" data-label="custom">Use a reference WAV…</option>
+              <optgroup id="favorites" label="Saved voices" hidden></optgroup>
+              <optgroup id="registered" label="Server voices" hidden></optgroup>
             </select>
           </div>
           <div class="field">
@@ -54,10 +107,36 @@
             </div>
           </div>
         </div>
+        <div class="actions">
+          <select id="count" aria-label="Takes">
+            <option value="1" data-label="one">Single</option>
+            <option value="3" data-label="three">3 takes</option>
+            <option value="5" data-label="five">5 takes</option>
+          </select>
+          <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
+          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
+          <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
+          <p class="status" role="status" id="speak-status"></p>
+          <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
+        </div>
+        <p class="error" id="speak-error" role="alert" hidden></p>
         <fieldset id="reference" disabled hidden>
-          <div class="field">
-            <label for="wav" data-label="wav">Reference WAV · Try 3–5 s of speech (max 16 MiB)</label>
-            <input id="wav" type="file" accept=".wav,audio/wav" required>
+          <div class="field" id="upload">
+            <label for="wav" data-label="wav">Drop audio or video · Choose 3–5 s of speech</label>
+            <input id="wav" type="file" accept="audio/*,video/*,.flac,.m4a,.mp3,.wav" required>
+            <div id="trim" hidden>
+              <canvas id="trim-graph" width="1200" height="90"></canvas>
+              <div class="line">
+                <label><span data-label="from">From (s)</span><input id="from" type="number" min="0" step="0.01" required></label>
+                <label><span data-label="to">To (s)</span><input id="to" type="number" min="0" step="0.01" required></label>
+                <span id="trim-time" class="meta"></span>
+              </div>
+            </div>
+          </div>
+          <div class="line" id="audition" hidden>
+            <span data-label="source">Original</span>
+            <audio id="original" controls preload="metadata"></audio>
+            <button type="button" class="quiet" data-label="remove" id="remove-voice" hidden>Remove voice</button>
           </div>
           <div class="field">
             <div class="line">
@@ -66,16 +145,25 @@
             </div>
             <textarea id="transcript" rows="2" dir="auto" required></textarea>
           </div>
+          <div class="line" id="favorite" hidden>
+            <input id="voice-name" maxlength="64" autocomplete="off" aria-label="Voice name" placeholder="Voice name, e.g. Alex · Calm">
+            <button type="button" id="save-voice" data-label="remember">Save voice</button>
+          </div>
+          <div id="mix" hidden>
+            <div class="line">
+              <label for="extra" data-label="moreRefs">Additional references</label>
+              <select id="extra"></select>
+              <button type="button" id="combine" data-label="combine">Save selection</button>
+            </div>
+            <div id="chosen"></div>
+          </div>
         </fieldset>
-        <div class="actions">
-          <button type="submit" class="primary" id="speak-start" data-label="generate" disabled>Generate &amp; play</button>
-          <button type="button" id="warmup" data-label="warmup" disabled>Warm up</button>
-          <button type="button" class="stop" id="speak-stop" hidden data-label="stop">Stop</button>
-          <p class="status" role="status" id="speak-status"></p>
-          <p class="hint" id="speak-text-hint">Ctrl / ⌘ + Enter</p>
-        </div>
-        <p class="error" id="speak-error" role="alert" hidden></p>
       </form>
+      <section id="batch" hidden>
+        <div class="line"><strong id="batch-label"></strong><span class="meta" id="batch-progress"></span></div>
+        <div id="variants"></div>
+        <button type="button" id="next-batch" data-label="nextBatch" hidden>New seeds</button>
+      </section>
       <div class="result speech-result" id="speech-result" hidden>
         <div class="player">
           <button type="button" class="icon-button" id="speech-play" aria-label="Play">
@@ -90,10 +178,33 @@
         </div>
         <div class="result-actions">
           <p class="meta" id="speech-meta"></p>
+          <button type="button" class="quiet" id="reroll" data-label="again" hidden>Try another seed</button>
           <button type="button" id="speech-save" data-label="save">Download WAV</button>
         </div>
       </div>
     </section>
+    <section id="pinned" hidden>
+      <div class="line">
+        <strong data-label="pinned">Kept on this page</strong>
+        <span class="hint" data-label="keepHint">Download before refreshing</span>
+      </div>
+      <div id="kept"></div>
+    </section>
+    <section id="recent" hidden>
+      <div class="line">
+        <h2 data-label="recent">Previous takes</h2>
+        <button type="button" id="clear-takes" class="quiet" data-label="clear">Clear</button>
+      </div>
+      <div id="takes"></div>
+    </section>
+    </div>
+    <aside id="examples" class="panel">
+      <h2 data-label="guide">Tag examples</h2>
+      <div class="more-directions" id="more-directions"></div>
+      <div class="tag-guide">
+        <table><tbody id="tag-table"></tbody></table>
+      </div>
+    </aside>
   </main>
 </body>
 </html>

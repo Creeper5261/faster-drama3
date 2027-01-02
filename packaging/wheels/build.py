@@ -31,8 +31,9 @@ def build(pure, platform, native, notices, output):
             if path.endswith(("/RECORD", "/RECORD.jws", "/RECORD.p7s")):
                 continue
             if not re.fullmatch(
-                r"faster_drama3/(?:\w+\.py|web/(?:index\.html|preview\.css|LICENSE-speech\.txt|"
-                r"(?:preview|pcm|wav|player|waveform)\.js))|"
+                r"faster_drama3/(?:\w+\.py|web/(?:index\.html|desk\.html|desk\.css|preview\.css|LICENSE-speech\.txt|"
+                r"(?:desk|books|book-parser|production|cue-tags|speech-engine|history|timing|upload|preview|voice-warmup|"
+                r"studio|recordings|workbench|pcm|wav|player|waveform)\.js))|"
                 r"faster_drama3-[\w.]+\.dist-info/(?:METADATA|WHEEL|entry_points.txt|top_level.txt|licenses/LICENSE)",
                 path,
             ):
