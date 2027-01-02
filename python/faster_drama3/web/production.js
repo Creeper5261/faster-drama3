@@ -240,7 +240,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       if (result.selected) {
         state().workspace.models = result.models;
         models(result.models, result.selected);
-        $('pickStatus').textContent = '点击下方应用以切换模型';
+        updateSave();
+        $('pickStatus').textContent = '点击保存并重新加载引擎以切换模型';
       } else {
         await reset();
       }
