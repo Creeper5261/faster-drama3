@@ -225,6 +225,12 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('modelHint').textContent = '';
   }
   const picker = $('pickModel');
+  const setupRow = picker.parentElement;
+  const modelActions = $('folderModels').parentElement;
+  const pickStatus = $('pickStatus');
+  const syncPickStatus = () => { pickStatus.hidden = !pickStatus.textContent; };
+  new MutationObserver(syncPickStatus).observe(pickStatus, { childList:true });
+  syncPickStatus();
   picker.onclick = async () => {
     picker.disabled = true;
     $('pickStatus').textContent = '';
@@ -297,6 +303,14 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     if (!policyReady && !policy.disabled) {
       policy.value = s.residency?.idle_s == null ? 'resident' : 'idle';
       policyReady = true;
+    }
+    // Initial setup hides the engine form, so its file picker must remain reachable.
+    const setup = !!s?.setup;
+    setupRow.hidden = !setup;
+    if (setup && picker.parentElement !== setupRow) setupRow.append(picker, pickStatus);
+    if (!setup && picker.parentElement !== modelActions) {
+      modelActions.prepend(picker);
+      modelActions.after(pickStatus);
     }
     picker.hidden = !w && !s?.setup;
     $('engineForm').hidden = !!s?.setup;
