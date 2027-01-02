@@ -31,6 +31,9 @@ class Portable(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        job = patch.object(launch, "bind_lifetime")
+        job.start()
+        self.addCleanup(job.stop)
         self.root = Path(folder.name)
         self.data = b"GGUF" + bytes(range(128))
         self.model = self.root / "base.gguf"
@@ -258,6 +261,25 @@ class Portable(unittest.TestCase):
             self.assertIn(str(renamed), args)
             self.assertNotIn("--preview-download", args)
         self.assertEqual(partial.read_bytes(), self.data[:9])
+        self.network.assert_not_called()
+
+    def test_picker_uses_exact_external_file_and_remembers_it(self):
+        self.build()
+        # No standard filename or pinned size. The native loader decides compatibility.
+        external = self.root / "外部模型 文件.gguf"
+        external.write_bytes(b"GGUF-custom")
+        (self.folder / self.q4.file).write_bytes(self.data)
+        setup = _portable.Setup(self.folder, self.app / "download.json")
+        with patch.object(_portable, "choose_file", side_effect=[None, external]):
+            self.assertTrue(setup.submit({"action": "pick_model"})["cancelled"])
+            self.assertTrue(setup.actions.empty())
+            setup.submit({"action": "pick_model"})
+            self.assertEqual(setup.wait(Mock()), external)
+        with patch.dict(launch.os.environ, {"FD3_HOME":str(self.root)}):
+            _portable.remember(external)
+            self.assertEqual(_portable.selected(self.root), external)
+            external.rename(self.root / "moved.gguf")
+            self.assertIsNone(_portable.selected(self.root))
         self.network.assert_not_called()
 
     def test_editor_setup_does_not_open_an_engine(self):

@@ -985,31 +985,31 @@ function selectVoiceWarmup() {
   if (refs.some(([, text]) => !text)) autoVoice.select(null);
   else autoVoice.select(refs.length ? JSON.stringify(refs) : 'default');
 }
-let setupShown = false, folderOpened = false;
+let setupShown = false;
 const setupDialog = $('modelSetup');
 $('skipModel').onclick = () => setupDialog.close();
 async function modelAction(action) {
   try {
     await configure({action});
-    if (action === 'open_models') folderOpened = true;
     await status();
   } catch (e) { $('setupStatus').textContent = e.message; }
 }
 $('getModel').onclick = () => modelAction('download');
-$('localModel').onclick = () => modelAction(folderOpened ? 'scan' : 'open_models');
+$('localModel').onclick = () => modelAction('pick_model');
 function paintSetup(setup) {
   if (!setup) {
-    if (serviceState && setupDialog.open) setupDialog.close();
+    if (serviceState) {
+      setupShown = false;
+      if (setupDialog.open) setupDialog.close();
+    }
     return;
   }
   const {received, total, downloading, message} = setup;
   const percent = (received / total * 100).toFixed(1) + '%';
   $('setupStatus').textContent = downloading
     ? received >= total ? '正在校验模型…' : '正在下载 ' + percent
-    : message || (folderOpened ? '把 Drama 3 GGUF 放进打开的文件夹，再点「重新检测」。'
-      : received ? '已下载 ' + percent : '下载 Drama 3 Q4_K 或使用已有 GGUF。');
+    : message || (received ? '已下载 ' + percent : '下载 Drama 3 Q4_K 或从电脑中选择 GGUF 文件。');
   $('getModel').textContent = downloading ? '下载中' : received ? '继续下载' : '下载模型';
-  $('localModel').textContent = folderOpened ? '重新检测' : '使用已有模型';
   $('localModel').disabled = $('getModel').disabled = downloading;
   if (!setupShown && !document.querySelector('dialog[open]')) {
     setupShown = true;

@@ -984,8 +984,8 @@ def _run(args):
                     transcriber=transcriber, idle_control=idle_control, preview_library=preview_library,
                     startup_slots=slots) as server:
             if config:
-                from ._portable import Setup
-                server.setup = Setup(Path(args["model"]).parent, config)
+                from . import _portable
+                server.setup = _portable.Setup(Path(args["model"]).parent, config)
                 server.warmup = dict(phase="missing_model", mode="off")
             server.workspace = workspace
             server.auto_asr = preferences.get("asr", True)
@@ -998,24 +998,36 @@ def _run(args):
                     if config:
                         event["setup"] = True
                     print(json.dumps(event), flush=True)
-                    if config:
-                        path = server.setup.wait(listener)
-                        if path is None:
-                            return
-                        server.warmup = dict(phase="warming", mode="calibration")
-                        server.setup = None
-                        args["model"] = workspace.args["model"] = str(path)
-                        workspace.initial = path
-                        workspace.selection["model"] = path.name
-                        workspace.scan()
-                    try:
-                        pool = stack.enter_context(_open_pool(args))
-                    except Error as exc:
-                        if not workspace or not workspace.args.get("elastic"):
-                            raise
-                        print(f"CUDA setup failed ({exc}). Starting CPU workspace.", file=sys.stderr, flush=True)
-                        pool = stack.enter_context(_open_pool(workspace.cpu_fallback()))
-                        server.idle_control = False
+                    setup = server.setup
+                    while True:
+                        if setup:
+                            path = setup.wait(listener)
+                            if path is None:
+                                return
+                            server.warmup = dict(phase="warming", mode="calibration")
+                            server.setup = None
+                            args["model"] = str(path)
+                        try:
+                            pool = stack.enter_context(_open_pool(args.copy()))
+                        except (OSError, ValueError, RuntimeError, MemoryError) as exc:
+                            if setup:
+                                print(f"Model load failed: {exc}", file=sys.stderr, flush=True)
+                                setup.message = f"无法加载 {path.name}，请检查模型是否兼容 Drama 3 或显存是否充足。"
+                                server.setup = setup
+                                server.warmup = dict(phase="missing_model", mode="off")
+                                continue
+                            if not isinstance(exc, Error) or not workspace or not workspace.args.get("elastic"):
+                                raise
+                            print(f"CUDA setup failed ({exc}). Starting CPU workspace.", file=sys.stderr, flush=True)
+                            pool = stack.enter_context(_open_pool(workspace.cpu_fallback()))
+                            server.idle_control = False
+                        if setup:
+                            workspace.args["model"] = str(path)
+                            workspace.initial = path
+                            workspace.selection["model"] = path.name
+                            workspace.scan()
+                            _portable.remember(path)
+                        break
                     server.pool = pool
                 if release_warmup:
                     pool.suspend()

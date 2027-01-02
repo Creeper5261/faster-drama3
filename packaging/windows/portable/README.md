@@ -1,9 +1,7 @@
 # Windows WebUI 整合包
 
-1. 解压 ZIP。已有 Drama 3 GGUF 可放进 `models` 文件夹。
-2. 双击 **启动配音.cmd**。
-
-没有模型也能打开工作台。点击 **选择模型** 可下载、续传或使用已有模型。
+1. 解压 ZIP，双击 **启动配音.cmd**。
+2. 点击 **下载模型**，或直接选择电脑上的 GGUF 文件。
 
 ## Building local candidates
 

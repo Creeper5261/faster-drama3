@@ -20,6 +20,7 @@ class Workspace:
         self.changing = False
         initial = Path(resolve_model(args["model"])).resolve()
         self.initial = initial
+        self.picked = {}
         self.scan()
         self.selection = dict(model=initial.name, device=args["device"], vram=args["vram_mib"],
                               parallel=0 if args.get("elastic") else args["sessions"],
@@ -27,7 +28,7 @@ class Workspace:
 
     def scan(self):
         initial = self.initial
-        models = {initial.name: str(initial)}
+        models = {initial.name: str(initial), **self.picked}
         for artifact in ARTIFACTS.values():
             try:
                 registered = Path(resolve_model(artifact.name))
@@ -68,6 +69,17 @@ class Workspace:
 
     def apply(self, server, body):
         pool = server.pool
+        if body == {"action": "pick_model"}:
+            from ._portable import choose_file
+            path = choose_file()
+            if path is None:
+                return {"cancelled": True}
+            with self.lock:
+                key = path.name
+                if self.models.get(key, str(path)) != str(path):
+                    key = str(path)
+                self.picked[key] = self.models[key] = str(path)
+                return dict(models=list(self.models), selected=key)
         if body == {"action": "open_models"}:
             import os
             if os.name != "nt":
@@ -120,6 +132,8 @@ class Workspace:
                 raise Busy("请检查引擎状态或已注册的 API 音色")
             if body != self.selection:
                 self._switch(server, body)
+                from ._portable import remember
+                remember(self.models[body["model"]])
             return self.info(server.pool)
 
     def _switch(self, server, body):
@@ -160,7 +174,7 @@ class Workspace:
                 # A GPU claimed by another application must not strand the UI.
                 install(self.cpu_fallback())
                 raise Problem("显卡不可用，已切换到 CPU") from exc
-            raise Problem("切换失败，已恢复原配置。请检查模型或降低并行数和上下文长度") from exc
+            raise Problem("加载失败，已恢复原配置。请检查模型是否兼容 Drama 3，或降低并行数和上下文长度") from exc
         finally:
             phase = "failed" if server.pool.state()["closed"] else "skipped" if mode == "off" else "ready"
             server.warmup = dict(phase=phase, mode=mode)

@@ -7,7 +7,7 @@ from pathlib import Path
 from queue import Empty, Full, Queue
 import re
 import sys
-from threading import Thread
+from threading import Lock, Thread
 from time import monotonic
 
 from . import _asr, models
@@ -117,6 +117,64 @@ def local_models(folder):
     return [item[-1] for item in sorted(found)]
 
 
+_dialog = Lock()
+
+
+def choose_file():
+    """Only a selection in the native dialog can grant a path to the browser."""
+    import ctypes as c
+    from ctypes.wintypes import DWORD, WORD, LPCWSTR, LPWSTR
+    if os.name != "nt":
+        raise Problem("此文件选择器需要 Windows")
+    ptr = c.c_void_p
+
+    class OpenFile(c.Structure):
+        _fields_ = [
+            ("size", DWORD), ("owner", ptr), ("instance", ptr), ("filter", LPCWSTR),
+            ("custom", ptr), ("max_custom", DWORD), ("index", DWORD), ("file", LPWSTR),
+            ("capacity", DWORD), ("filename", ptr), ("max_title", DWORD), ("directory", LPCWSTR),
+            ("title", LPCWSTR), ("flags", DWORD), ("offset", WORD), ("extension", WORD),
+            ("default_ext", LPCWSTR), ("data", ptr), ("hook", ptr), ("template", ptr),
+            ("reserved", ptr), ("reserved_size", DWORD), ("flags_ex", DWORD)]
+
+    if not _dialog.acquire(blocking=False):
+        raise Problem("已有文件选择窗口")
+    try:
+        name = c.create_unicode_buffer(32768)
+        dll = c.WinDLL("comdlg32")
+        dll.GetOpenFileNameW.argtypes = [c.POINTER(OpenFile)]
+        # Explorer, file must exist, path must exist, don't change process cwd.
+        dialog = OpenFile(size=c.sizeof(OpenFile), title="选择 Drama 3 模型",
+                          filter="GGUF 模型\0*.gguf\0所有文件\0*.*\0\0", index=1,
+                          file=c.cast(name, LPWSTR), capacity=len(name), flags=0x81808)
+        if dll.GetOpenFileNameW(c.byref(dialog)):
+            return Path(name.value)
+        if dll.CommDlgExtendedError():
+            raise Problem("无法打开文件选择窗口")
+    finally:
+        _dialog.release()
+
+
+def remember(path):
+    if home := os.getenv("FD3_HOME"):
+        try:
+            dest = Path(home) / "selected-model.txt"
+            temp = dest.with_suffix(".tmp")
+            temp.write_text(str(path), encoding="utf-8")
+            temp.replace(dest)
+        except OSError as exc:
+            print(f"无法记住模型路径：{exc}", file=sys.stderr)
+
+
+def selected(data):
+    try:
+        path = Path((data / "selected-model.txt").read_text("utf-8"))
+        if path.is_absolute() and path.is_file():
+            return path
+    except (OSError, ValueError):
+        pass
+
+
 class Setup:
     """Only accept user actions from the existing same-origin workspace endpoint."""
     def __init__(self, folder, config):
@@ -135,16 +193,20 @@ class Setup:
         return dict(received=received, total=Q4.size, downloading=self.running, message=self.message)
 
     def submit(self, body):
-        if body == {"action": "open_models"}:
-            os.startfile(str(self.folder))
+        if body == {"action": "pick_model"}:
+            action = choose_file()
+            if action is None:
+                return {"cancelled": True}
         elif body in ({"action": "scan"}, {"action": "download"}):
-            if not self.running:
-                try:
-                    self.actions.put_nowait(body["action"])
-                except Full:
-                    pass
+            action = body["action"]
         else:
             raise Problem("请先选择模型")
+        if self.running:
+            raise Problem("正在下载模型")
+        try:
+            self.actions.put_nowait(action)
+        except Full:
+            raise Problem("正在处理上一次选择") from None
         return {"ok": True}
 
     def wait(self, listener):
@@ -154,6 +216,8 @@ class Setup:
             except Empty:
                 continue
             self.message = ""
+            if isinstance(action, Path):
+                return action
             try:
                 paths = local_models(self.folder)
                 if paths:

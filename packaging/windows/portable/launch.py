@@ -38,6 +38,45 @@ def show(port, browser):
             print("未能打开浏览器，请复制上面的地址手动打开。")
 
 
+def bind_lifetime(child):
+    """Keep only our server in a kill-on-close job, never the user's browser."""
+    import ctypes as c
+    from ctypes.wintypes import DWORD, HANDLE
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION on Win64. LimitFlags follows two LARGE_INTEGERs.
+    limits = (DWORD * 36)()
+    limits[4] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    try:
+        if not kernel.SetInformationJobObject(HANDLE(job), 9, c.byref(limits), c.sizeof(limits)):
+            raise c.WinError(c.get_last_error())
+        if not kernel.AssignProcessToJobObject(HANDLE(job), HANDLE(int(child._handle))):
+            raise c.WinError(c.get_last_error())
+    except BaseException:
+        kernel.CloseHandle(HANDLE(job))
+        raise
+    return lambda: kernel.CloseHandle(HANDLE(job))
+
+
+def watch_owner():
+    # Terminating cmd.exe alone does not deliver CTRL_CLOSE_EVENT to its children.
+    import ctypes as c
+    from ctypes.wintypes import HANDLE
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = HANDLE
+    parent = kernel.OpenProcess(0x100000, False, os.getppid())  # SYNCHRONIZE
+    if not parent:
+        raise c.WinError(c.get_last_error())
+
+    def wait():
+        if kernel.WaitForSingleObject(HANDLE(parent), -1) == 0:
+            os._exit(0)  # Closing this process also closes its server job.
+    Thread(target=wait, daemon=True).start()
+
+
 def stop(child):
     child.stdin.close()
     try:
@@ -99,7 +138,10 @@ def serve(args, address, options):
         finally:
             messages.put(None)
 
+    release = None
     try:
+        if os.name == "nt":
+            release = bind_lifetime(child)
         Thread(target=read_startup, daemon=True).start()
         shown = False
         while True:
@@ -140,6 +182,8 @@ def serve(args, address, options):
         try:
             stop(child)
         finally:
+            if release:
+                release()
             child.stdout.close()
             address.unlink(missing_ok=True)
 
@@ -170,10 +214,13 @@ def launch(options, root=None, updater=None):
         config = APP / "download.json"
         setup = []
         if options.download:
-            local = _portable.local_models(folder)
-            model = local[0] if local else folder / _portable.Q4.file
+            model = _portable.selected(data)
+            if model is None:
+                local = _portable.local_models(folder)
+                model = local[0] if local else None
             asr = folder / "SenseVoiceSmall"
-            if not local:
+            if model is None:
+                model = folder / _portable.Q4.file
                 setup = ["--preview-download", str(config)]
         else:
             model, asr = _portable.prepare(folder, None)
@@ -188,6 +235,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", dest="browser", action="store_false")
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--watch-owner", action="store_true")
     parser.add_argument("--no-update", action="store_true")
     parser.add_argument("--workspace-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--cpu", action="store_true")
@@ -197,6 +245,8 @@ def main():
     root = options.workspace_root or APP.parent
     print("faster-drama3  ·  Built with Fish Audio", flush=True)
     try:
+        if options.watch_owner:
+            watch_owner()
         if not options.download:
             return launch(options)
         updater = runpy.run_path(str(root / "app/update.py"))
