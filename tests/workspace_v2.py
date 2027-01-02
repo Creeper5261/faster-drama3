@@ -106,8 +106,29 @@ def check_stream(port, engine):
         q("[data-page=general]").click()
         expect(q("#retrySilent")).to_be_checked()
         q("#retrySilent").uncheck()
+        page.evaluate("""() => {
+          const original = window.fetch;
+          window.fetch = async (...args) => {
+            if (args[0] === '/preview/engine')
+              await new Promise(resolve => window.finishLoad = resolve);
+            return original(...args);
+          };
+        }""")
         q("#savePrefs").click()
         expect(q("#settings")).not_to_be_visible()
+        page.wait_for_function("!!window.finishLoad", timeout=3000)
+        expect(q("#generate")).to_be_disabled()
+        q("#text").fill("后台加载期间继续写台词")
+        q("#engineSettings").click()
+        q("[data-page=compute]").click()
+        expect(q("#modelFile")).to_be_disabled()
+        page.evaluate("window.finishLoad()")
+        expect(q("#modelFile")).to_be_enabled()
+        expect(q("#settings")).to_be_visible()
+        expect(q("#modelFile")).to_have_value("default")
+        page.keyboard.press("Escape")
+        expect(q("#text")).to_have_value("后台加载期间继续写台词")
+        q("#text").fill("")
         page.reload()
         q("#engineSettings").click()
         expect(q("#retrySilent")).not_to_be_checked()

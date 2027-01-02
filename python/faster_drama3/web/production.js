@@ -126,9 +126,33 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('savePrefs').textContent = changed() ? '保存并重新加载引擎' : '保存偏好';
     $('savePrefs').title = changed() ? '保存所有设置，并重新加载所选模型' : '保存所有偏好';
   }
-  $('settings').addEventListener('cancel', e => {
-    if ($('savePrefs').disabled) e.preventDefault();
-  });
+  let loadingModel = '';
+  const indicator = document.createElement('small');
+  indicator.setAttribute('role','status');
+  indicator.hidden = true;
+  $('engineSettings').before(indicator);
+  async function reloadEngine(request) {
+    loadingModel = request.model;
+    indicator.textContent = '模型加载中…';
+    indicator.title = request.model;
+    indicator.hidden = false;
+    pause();
+    try {
+      const applied = await configure(request);
+      if (applied.model !== request.model) throw Error('引擎未确认切换到所选模型，请检查当前配置');
+      notify('已加载 ' + request.model);
+    } catch (err) {
+      const detail = '切换模型未完成 · ' + err.message;
+      notify(detail);
+      if ($('settings').open) $('prefStatus').textContent = detail;
+    } finally {
+      await reset();
+      loadingModel = '';
+      indicator.hidden = true;
+      configured = policyReady = false;
+      syncEngine();
+    }
+  }
   $('engineForm').addEventListener('input', updateSave);
   $('engineForm').addEventListener('change', updateSave);
   $('savePrefs').onclick = () => apply(false);
@@ -172,34 +196,28 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     const sampling = Object.fromEntries(keys.map(k => [k, +$(k).value]));
     values.copies = +values.copies;
     $('savePrefs').disabled = true;
-    $('settings').inert = true;
-    status.textContent = reload ? '正在加载 ' + request.model + '…' : '正在保存…';
-    if (reload) pause();
+    const ticket = opening;
+    const gpu = $('uiGpu');
+    const gpuChange = !$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked;
+    const enabled = gpu.checked;
+    const target = draft();
+    status.textContent = '正在保存…';
     try {
       await save(values);
-      const gpu = $('uiGpu');
-      if (!$('gpuLabel').hidden && gpu.checked !== gpu.defaultChecked)
-        gpu.defaultChecked = await gpuSetting(gpu.checked);
-      draft().sampling = sampling;
-      if (reload) {
-        const applied = await configure(request);
-        if (applied.model !== request.model) throw Error('引擎未确认切换到所选模型，请检查当前配置');
-        baseline = JSON.stringify(request);
-        updateSave();
-      }
+      if (gpuChange) await gpuSetting(enabled);
+      target.sampling = sampling;
     } catch (err) {
-      status.textContent = err.message;
+      if ($('settings').open && ticket === opening) status.textContent = err.message;
+      else notify(err.message);
       return;
     } finally {
-      try {
-        if (reload) await reset();
-      } finally {
-        $('settings').inert = false;
-        $('savePrefs').disabled = false;
-      }
+      $('savePrefs').disabled = false;
     }
-    $('settings').close();
-    notify(reload ? '已保存并加载 ' + request.model : '偏好已保存');
+    if (ticket === opening) $('settings').close();
+    if (reload) {
+      notify('正在后台加载 ' + request.model);
+      void reloadEngine(request);
+    } else notify('偏好已保存');
   }
   function models(names, current) {
     $('modelFile').replaceChildren(...names.map((m) => new Option(m, m)));
@@ -273,7 +291,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
   function syncEngine() {
     if (!$('settings').open) return;
     const s = state(), w = s?.workspace;
-    const ready = !!s?.ready;
+    const ready = !loadingModel && !!s?.ready;
     const policy = $('residency');
     policy.disabled = !ready || !s.idle_control;
     if (!policyReady && !policy.disabled) {
@@ -284,7 +302,8 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
     $('engineForm').hidden = !!s?.setup;
     $('engineControls').disabled = !ready || !w;
     const hint = $('engineState');
-    hint.textContent = !s ? '正在连接本地引擎，连接后可更改配置。'
+    hint.textContent = loadingModel ? '后台正在加载 ' + loadingModel + '，可以关闭设置继续编辑。'
+      : !s ? '正在连接本地引擎，连接后可更改配置。'
       : s.setup ? s.setup.message || (s.setup.downloading ? '正在下载模型' : '请选择模型文件')
       : !ready ? '引擎正在准备，完成后可更改配置。'
       : !w ? '当前服务由命令行管理。用工作台启动器打开可更改引擎配置。'
@@ -303,7 +322,7 @@ export function production({ selectedRefs, importDialogue, preferences, save, pa
       return;
     }
     configured = ready;
-    models(w.models, w.model);
+    models(w.models, loadingModel || w.model);
     device.value = w.device;
     budget.value = [0, 4096, 6144].includes(w.vram) ? w.vram : -1;
     cap.value = w.vram || 4096;
