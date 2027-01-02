@@ -36,6 +36,24 @@ let themeChanged = false;
 const initialTheme = cached('theme');
 document.body.classList.toggle('dark', initialTheme ? initialTheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
 const $ = (id) => document.getElementById(id);
+for (const id of ['autoTune','resetTune']) {
+  $(id).onclick = async () => {
+    const reset = id === 'resetTune';
+    $('autoTune').disabled = $('resetTune').disabled = true;
+    const status = $('tuneStatus');
+    status.textContent = reset ? '正在恢复默认配置…' : '正在测试推理速度和音频完整性…';
+    try {
+      const result = await configure({action:reset ? 'reset_tuning' : 'autotune'});
+      status.textContent = reset ? '已恢复默认配置' :
+        `已完成优化 · ${Math.round(result.seconds)} 秒 · ${result.default ? '保留默认配置' : '已应用新配置'}`;
+      $('autoTune').textContent = reset ? '开始优化' : '重新优化';
+    } catch (e) {
+      status.textContent = e.message;
+    } finally {
+      $('autoTune').disabled = $('resetTune').disabled = false;
+    }
+  };
+}
 const icons = {
   pen: 'M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11',
   more: 'M5 12h.1M12 12h.1M19 12h.1',

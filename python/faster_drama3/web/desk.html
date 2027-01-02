@@ -301,6 +301,11 @@
         <label>上下文长度（位置数）<input id="positions" type="number" min="1" max="12288" required /></label>
         <small>每段要扣除提示前缀、参考音频、原话、标签和台词。剩下每 100 个位置最多生成约 4.64 秒声音，不能直接换算成字数。</small>
         <small id="contextUse">生成一次后，这里会显示首段实际剩余的位置数。</small>
+        <div class="row"><strong class="grow">自动优化推理性能</strong>
+          <button type="button" id="autoTune" title="用固定台词测试当前引擎，保存通过复测的配置">开始优化</button>
+          <button type="button" id="resetTune" title="恢复当前硬件和并行数的默认调度">恢复默认</button>
+        </div>
+        <small id="tuneStatus" role="status">按当前电脑和引擎配置校准。优化期间将独占引擎，完成后自动沿用。</small>
         <div class="row"><small class="grow" id="engineNote" role="status"></small><button class="primary">重新加载引擎</button></div></fieldset>
       </form>
       </section>

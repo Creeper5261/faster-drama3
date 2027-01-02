@@ -203,6 +203,8 @@ if(BUILD_TESTING)
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/python_api.py $<TARGET_FILE:fd3_api> $<$<BOOL:${FD3_CUDA}>:--cuda>)
         add_test(NAME local_service COMMAND Python3::Interpreter
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/service.py $<TARGET_FILE:fd3_api> $<$<BOOL:${FD3_CUDA}>:--cuda>)
+        add_test(NAME autotune COMMAND Python3::Interpreter
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/autotune.py)
         add_test(NAME residency COMMAND Python3::Interpreter
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/residency.py)
         add_test(NAME voices COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/voices.py)

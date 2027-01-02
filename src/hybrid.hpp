@@ -10,6 +10,7 @@ struct Hybrid {
     struct State;
     std::unique_ptr<State> state;
     void warmup_icl(const Model&,std::span<const int> header,bool prefault);
+    double tune(unsigned op, const uint32_t* config);
     void rank_experts(std::span<const uint32_t> counts);
     std::shared_ptr<PrefixCache> prefixes = std::make_shared<PrefixCache>();
     int cpu, slots;

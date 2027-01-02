@@ -214,6 +214,14 @@ struct Experts::Impl {
     int cpu, capacity;
     bool hot, adaptive, frozen=false;
     ExpertTeam team{1};
+    struct Sample {
+        int layer, ids[8];
+        unsigned mask;
+        alignas(64) float input[2048];
+    };
+    bool recording=false;
+    double capture_host=0, capture_join=0;
+    std::vector<Sample> samples;
     HostBatch host_batch;
 #ifdef FD3_SSD_LAB
     std::unique_ptr<SsdCache> disk;
@@ -448,9 +456,20 @@ struct Experts::Impl {
 #ifdef FD3_SSD_LAB
         if (disk && layer<39) disk->hint(layer+1,input,banks[layer+1].slot);
 #endif
+        auto sampled=recording ? Clock::now() : Clock::time_point{};
+        if (recording && count<8) {
+            auto& row=samples.emplace_back();
+            row.layer=layer;
+            row.mask=mask;
+            std::copy_n(ids,8,row.ids);
+            std::copy_n(input,2048,row.input);
+            if (samples.size()==320) recording=false;
+        }
         if (count<8) Experts::host_split(team,weights,input,ids,mask,outputs);
+        if (sampled!=Clock::time_point{}) capture_host+=lap(sampled);
         if (timing) timing->host_ms+=lap(t);
         check(cudaStreamSynchronize(queue));
+        if (sampled!=Clock::time_point{}) capture_join+=lap(sampled);
         if (timing) timing->join_ms+=lap(t);
         if (feedback) {
             if (mask!=control->mask) throw std::logic_error("CPU and GPU rank masks disagree");
@@ -541,6 +560,32 @@ Experts::Experts(Experts& source, ShareWeights tag) {
     impl_=std::make_unique<Impl>(src,tag);
 }
 Experts::~Experts() = default;
+double Experts::tune(unsigned op,const uint32_t* c) {
+    auto& h=*impl_;
+    if (op==4) return h.capture_host;
+    if (op==5) return h.capture_join;
+    if (op==1 || op==3) {
+        h.capture_host=h.capture_join=0;
+        h.recording=op==1;
+        std::vector<Impl::Sample>().swap(h.samples);
+        if (h.recording) h.samples.reserve(320);
+        return 0;
+    }
+    h.recording=false;
+    ExpertSchedule cfg{c[0],c[1],c[2],bool(c[3]),bool(c[4]),bool(c[5]),bool(c[6])};
+    h.team.configure(cfg);
+    resize_team(c[7],false);
+    if (op==0) return 0;
+    if (h.samples.empty()) throw std::logic_error("no split routes captured");
+    alignas(64) float out[8*2048];
+    auto start=Clock::now();
+    for (auto& row:h.samples) {
+        auto weights=h.view(row.layer,row.ids,8,nullptr,row.mask,true);
+        host_split(h.team,weights,row.input,row.ids,row.mask,out);
+    }
+    return lap(start);
+}
+
 void Experts::rank_experts(std::span<const uint32_t> counts) {
     if (counts.empty()) return;
     if (counts.size()!=40*256 || impl_->uploaded) throw std::invalid_argument("invalid expert ranking");
@@ -558,7 +603,7 @@ bool Experts::uses_ssd() const {
 bool Experts::frozen() const { return impl_->frozen; }
 bool Experts::mixed_prefix() const {
     const auto& h=*impl_;
-    if (!h.frozen || h.feedback || h.capacity==256) return false;
+    if (!h.frozen || (h.feedback & ~uint32_t(FD3_BALANCE)) || h.capacity==256) return false;
 #ifdef FD3_SSD_LAB
     if (h.disk) {
         const char* value=std::getenv("FD3_SSD_PREFIX");
@@ -570,7 +615,7 @@ bool Experts::mixed_prefix() const {
 
 bool Experts::wide_prefill() const {
     const auto& h=*impl_;
-    return h.frozen && h.hot && h.capacity<256 && !h.q8 && !h.feedback &&
+    return h.frozen && h.hot && h.capacity<256 && !h.q8 && !(h.feedback & ~uint32_t(FD3_BALANCE)) &&
            h.cache.use_count()==1 && !uses_ssd();
 }
 

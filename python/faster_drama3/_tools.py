@@ -146,6 +146,11 @@ def configure(commands):
                         help="Sample the physical board with nvidia-smi every 200 ms (does not select a device)")
     parser.add_argument("--report", type=Path, help="New JSON file with per-packet timings and PCM hashes")
     parser.add_argument("--brief", action="store_true", help="Show a short reading instead of JSON on stdout")
+    parser.add_argument("--tune-reference", help="Local reference WAV for uncached prefill trials")
+    parser.add_argument("--tune-transcript", help="Transcript of the calibration WAV")
+    parser.add_argument("--autotune", action="store_true", help="Calibrate local CUDA CPU expert workers")
+    parser.add_argument("--full", action="store_true", help="Include longer calibration trials")
+    parser.add_argument("--reset", action="store_true", help="Reset the matching tuning profile")
     parser.set_defaults(handler=benchmark)
 
 
@@ -161,6 +166,12 @@ def check(args):
 
 
 def benchmark(args):
+    if getattr(args, "autotune", False):
+        check(args)
+        from ._autotune import command
+        return command(args)
+    if any(getattr(args, k, None) for k in ("full", "reset", "tune_reference", "tune_transcript")):
+        raise ValueError("--full and --reset require --autotune")
     args.phases = args.phases or args.community is not None
     check(args)
     if not 1 <= args.repeat <= 100:

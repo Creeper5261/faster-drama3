@@ -28,7 +28,7 @@ class ExpertTeam {
     void (*invoke)(void*, int) noexcept{};
     std::vector<std::thread> workers;
 
-    const ExpertSchedule schedule;
+    ExpertSchedule schedule;
     bool assist() noexcept;
     void worker() noexcept;
     void stop() noexcept;
@@ -38,6 +38,10 @@ class ExpertTeam {
 public:
     explicit ExpertTeam(unsigned participants, ExpertSchedule config=ExpertSchedule::environment());
     const ExpertSchedule& settings() const noexcept { return schedule; }
+    void configure(ExpertSchedule config) {
+        resize(1);
+        schedule=config;
+    }
     ~ExpertTeam();
     // Owner only, between jobs. One participant is the caller.
     void resize(unsigned participants);

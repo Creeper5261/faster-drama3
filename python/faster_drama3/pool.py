@@ -124,6 +124,7 @@ class Pool:
             if not self._elastic or not self._can_suspend() or self._retired:
                 return self.capacity
             self._last_use = monotonic()
+            previous = self.capacity
             if target == 1:
                 self._trim()
             elif self.capacity == 1:
@@ -145,6 +146,14 @@ class Pool:
                                              estimated_mib=self.placement.estimated_mib + extra)
                     for lane in self._idle:
                         lane.placement = self.placement
+            if self.capacity != previous:
+                # Keep hardware probes and profile I/O off the live resize path.
+                schedules = next((s._schedules for s in self._idle if getattr(s, "_schedules", None)), {})
+                if schedules:
+                    from ._autotune import configure, DEFAULT
+                    for lane in self._idle:
+                        lane._schedules = schedules
+                        configure(lane, schedules.get(self.capacity, DEFAULT))
             self._condition.notify_all()
             return self.capacity
 
@@ -530,10 +539,11 @@ class Pool:
                 self.suspend()
 
 
-def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
+def _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False, policy=0):
     rows = first.prompt_rows(warmup)
+    flags = 16384 if elastic else policy
     plan = first.cuda(positions=positions, sessions=sessions, vram_mib=vram_mib,
-                      compact_tower=compact_tower, **({"feedback": 16384} if elastic else {}))
+                      compact_tower=compact_tower, **({"feedback": flags} if flags else {}))
     if expert_profile is not None:
         first.rank_experts(expert_profile)
     frames = min(64, plan.positions-rows)
@@ -573,13 +583,14 @@ def _pool_retry(plan, number, pressure, profile, attempts):
     return PoolRetry(number, plan.vram_mib, plan.slots, plan.estimated_mib, free, required, cap)
 
 
-def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False):
+def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic=False, policy=None):
     retries = []
+    loaded_policy = policy or 0
     while True:
         # All unpublished lanes must close before the next calibration.
         with ExitStack() as stack:
             first = stack.enter_context(host.fork())
-            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
+            plan = _warm_cuda(first, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic, loaded_policy)
             lanes = [first]
             for number in range(2, sessions + 1):
                 peer, pressure = first._fork_pool()
@@ -594,6 +605,18 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
                     placement = replace(plan, fallbacks=tuple(retries))
                     for lane in lanes:
                         lane.placement = placement
+                if policy is None and hasattr(first._lib, "fd3_cuda_tune"):
+                    from ._autotune import startup, configure, DEFAULT
+                    config, mode = startup(first, elastic)
+                    if not elastic and expert_profile is None and mode != loaded_policy:
+                        if loaded_policy:
+                            policy = loaded_policy = 0
+                        else:
+                            loaded_policy = mode
+                        continue
+                    if config != DEFAULT:
+                        for lane in lanes:
+                            configure(lane, config)
                 stack.pop_all()
                 return lanes
 
@@ -601,7 +624,7 @@ def _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expe
 @contextmanager
 def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
               max_queue=0, library=None, preload=False, cache_mib=512, idle_s=None,
-              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0, elastic=False):
+              warmup="Can we take a short break?", expert_profile=None, burst_after_ms=0, elastic=False, _policy=None):
     """A resident model by default. idle_s=0 releases lanes after the last borrower.
     elastic=True opts a single desktop session into idle resize() support on
     compatible runtimes. Strict budgets can leave no room for extra sessions.
@@ -624,7 +647,7 @@ def cuda_pool(model, *, positions, sessions=1, vram_mib=0, compact_tower=False,
         elastic = elastic and sessions == 1 and hasattr(host._lib, "fd3_sibling_mib")
 
         def create():
-            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic)
+            return _cuda_lanes(host, positions, sessions, vram_mib, compact_tower, warmup, expert_profile, elastic, _policy)
 
         pool = Pool(create(), max_queue, burst_after_ms=burst_after_ms)
         try:

@@ -273,7 +273,7 @@ int fd3_cuda_auto(fd3_model* model, fd3_cuda_plan* plan) {
     return fd3_cuda_auto_ex(model, plan, 0);
 }
 int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) try {
-    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE|FD3_CACHE_TEXT|FD3_ELASTIC)) return failed("unknown feedback flag");
+    if (feedback & ~uint32_t(FD3_PLAYBACK|FD3_OBSERVE|FD3_BALANCE|FD3_GUARD_L2|FD3_KV_LEASE|FD3_CACHE_TEXT|FD3_ELASTIC|FD3_UNIFORM_SLOTS)) return failed("unknown feedback flag");
     if (!model || !plan || plan->size!=sizeof(*plan) || plan->tower>1 ||
         !plan->positions || plan->positions>12288 || !plan->sessions)
         return failed("invalid automatic CUDA plan");
@@ -289,6 +289,20 @@ int fd3_cuda_auto_ex(fd3_model* model, fd3_cuda_plan* plan, uint32_t feedback) t
 #endif
 } catch(const std::exception& e) { return failed(e.what()); }
   catch(...) { return failed("automatic CUDA placement failed"); }
+
+int fd3_cuda_tune(fd3_model* model,unsigned op,const uint32_t* config,uint32_t length,double* value) try {
+    if (!model || !value || op>5 || !config || length!=8 || !config[0] || !config[1] || !config[7])
+        return failed("invalid tuning request");
+#ifdef FD3_CUDA
+    Operation use(*model);
+    if (!model->hybrid) return failed("CUDA placement required");
+    *value=model->hybrid->tune(op,config);
+    return FD3_OK;
+#else
+    return failed("built without FD3_CUDA");
+#endif
+} catch(const std::exception& e) { return failed(e.what()); }
+  catch(...) { return failed("expert tuning failed"); }
 
 int fd3_cuda_expert_profile(fd3_model* model, const uint32_t* counts, uint32_t length) try {
     if (!model || !counts || length!=40*256) return failed("expected 40 x 256 expert counts");
